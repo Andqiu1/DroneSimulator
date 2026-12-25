@@ -14,7 +14,7 @@ Each step the agent sends four numbers, one throttle per motor (0..1), and
 receives a dictionary observation:
 
     "camera"     (32, 32, 3) uint8   picture from the forward/downward depth camera
-    "telemetry"  (23,) float32       everything else, scaled to -1..1
+    "telemetry"  (25,) float32       everything else, scaled to -1..1
 
 Telemetry layout (see ``TELEMETRY_FIELDS``). Everything is in the drone's own
 axes (x = nose, y = left, z = up), the way the drone itself experiences it:
@@ -27,10 +27,15 @@ axes (x = nose, y = left, z = up), the way the drone itself experiences it:
     14-16  vel_x, vel_y, vel_z     optical-flow velocity / 5 m/s
     17-19  waypoint_x, _y, _z      vector to the waypoint / 2 m (direction kept when farther)
     20-22  drift_x, _y, _z         how long, and how far, it has been off the waypoint / 0.5 m*s
+    23-24  face_x, face_y          which way to point the nose: (1, 0) = as it is, (0, 1) = to the left,
+                                   (-1, 0) = right round; (0, 0) = nobody minds
 
 Motor order: 1 front-right, 2 rear-left, 3 front-left, 4 rear-right.
 
-The last three are the drone's only *memory*. The network itself forgets
+``face`` is how the drone is told where to look (``set_heading``). Its camera
+is fixed to its nose, so looking somewhere means turning the whole drone.
+
+``drift`` is the drone's only *memory*. The network itself forgets
 everything between one step and the next, so on its own it could never notice
 "I have been sitting 3 cm to the left for the last two seconds" (the sign of a
 slightly wrong idea of level, or of a steady wind). ``drift`` is a running
@@ -69,6 +74,7 @@ TELEMETRY_FIELDS = (
     "vel_x", "vel_y", "vel_z",
     "waypoint_x", "waypoint_y", "waypoint_z",
     "drift_x", "drift_y", "drift_z",
+    "face_x", "face_y",
 )  # fmt: skip
 GYRO_SCALE = 8.0  # rad/s
 ACCEL_SCALE = 3.0 * GRAVITY  # m/s^2
@@ -77,6 +83,7 @@ DISTANCE_SCALE = 2.0  # m
 DRIFT_SCALE = 0.5  # m*s; the drift memory is full at this much
 DRIFT_REACH = 0.25  # m; errors bigger than this count as this much
 DRIFT_SPEED = 0.4  # m/s; the drift memory only fills while the drone is slower than this
+LOOK_ROUND = 0.6  # rad; "keep turning" is asked for as a heading always this far ahead of the nose
 
 
 @dataclass
@@ -90,6 +97,9 @@ class RewardConfig:
     spin: float = 0.05  # per rad/s, per step
     speed: float = 0.1  # per m/s, per step
     jerk: float = 0.1  # per unit of throttle change (summed over motors), per step
+    face: float = 0.5  # per radian the nose is off the heading it was asked to face, per step
+    turn: float = 9.0  # per radian turned toward that heading...
+    turn_rate: float = 2.0  # rad/s: ...but turning faster than this earns nothing extra (no need to spin like a top)
     crash: float = -100.0
 
 
@@ -173,6 +183,14 @@ class DroneEnv(gym.Env):
         self.target = (cfg.arena[0] / 2, cfg.arena[1] / 2, cfg.arena[2] / 2)  # where the drone should end up
         self.waypoint = self.target  # the point it is steering toward right now
         self.drift = (0.0, 0.0, 0.0)  # m*s, world frame: the drift memory (see the top of this file)
+        #: The compass bearing (rad) the nose should point along. None: nobody minds.
+        self.heading: float | None = None
+        #: Training: keep handing out headings to face and turns to make (see _practise_turning).
+        self.turning_practice = False
+        self._turn_kind = "none"  # what the present practice is: "none", "face" or "round"
+        self._turn_until = 0.0
+        self._round = 1.0  # which way round: +1 left (anticlockwise from above), -1 right
+        self._prev_yaw = 0.0
         self.readings: SensorReadings | None = None
         self.steps = 0
         self.crash: str | None = None
@@ -192,7 +210,8 @@ class DroneEnv(gym.Env):
         ``euler`` (``(roll, pitch, yaw)`` in radians) and ``obstacles`` (a list
         of ``(xmin, ymin, zmin, xmax, ymax, zmax)``). ``terrain`` (a style) and
         ``terrain_seed`` (a number) choose the course for this episode only;
-        the same number always builds the same course. With landing switched on,
+        the same number always builds the same course. ``heading`` is a compass
+        bearing (rad) for the nose to point along. With landing switched on,
         ``on_ground`` (``(x, y)``, or ``True`` for a random spot) starts the
         drone standing on the floor with its motors stopped.
         """
@@ -264,6 +283,11 @@ class DroneEnv(gym.Env):
         self.drift = (0.0, 0.0, 0.0)
         self._prev_action = np.array(self.dyn.n)
         self._prev_distance = self.distance_to_waypoint()
+        self._prev_yaw = self.dyn.euler[2]
+        self.heading = opt.get("heading")
+        self._turn_kind, self._turn_until = "none", 0.0
+        if self.turning_practice and "heading" not in opt:
+            self._practise_turning()
         self.readings = self.sensors.read(self.dyn, self.world, self.waypoint, self.dt, rng)
         if self.render_mode == "human":
             self.render()
@@ -294,6 +318,8 @@ class DroneEnv(gym.Env):
         self._remember(self.readings)
         reward, terms = self._reward(throttle)
         self._prev_action = throttle
+        if self.turning_practice:
+            self._practise_turning()
 
         terminated = self.crash is not None
         truncated = not terminated and self.steps >= self.max_steps
@@ -337,6 +363,39 @@ class DroneEnv(gym.Env):
             self.spawn_radius = float(radius)
         if speed is not None:
             self.spawn_speed = float(speed)
+
+    def set_heading(self, bearing: float | None) -> None:
+        """Ask for the nose (and so the camera) to point along this compass bearing (rad). None: nobody minds."""
+        self.heading = None if bearing is None else float(bearing)
+
+    def set_turning_practice(self, on: bool = True) -> None:
+        """Training: from the next reset on, keep handing out headings to face and turns to make."""
+        self.turning_practice = bool(on)
+
+    def _practise_turning(self) -> None:
+        """Every few seconds, something new to do with the nose.
+
+        One time in five: nothing (nobody minds where it points). Otherwise
+        either "face this compass bearing" (any bearing), or "keep turning this
+        way round", which is asked for the way the navigator asks for it when
+        it wants to look right round: as a heading that always stays
+        ``LOOK_ROUND`` ahead of the nose.
+        """
+        rng, now = self.np_random, self.steps * self.dt
+        if now >= self._turn_until:
+            pick = rng.uniform()
+            self._turn_kind = "none" if pick < 0.2 else "round" if pick < 0.45 else "face"
+            self._turn_until = now + rng.uniform(2.0, 6.0)
+            self._round = 1.0 if rng.uniform() < 0.5 else -1.0
+            self.heading = None if self._turn_kind == "none" else float(rng.uniform(-math.pi, math.pi))
+        if self._turn_kind == "round":
+            self.heading = self.dyn.euler[2] + self._round * LOOK_ROUND
+
+    def facing(self, yaw: float) -> tuple[float, float]:
+        """Where the wanted heading is, seen from a drone whose nose points along ``yaw``: (ahead, to the left)."""
+        if self.heading is None:
+            return 0.0, 0.0
+        return math.cos(self.heading - yaw), math.sin(self.heading - yaw)
 
     def set_terrain(self, style: str) -> None:
         """From the next reset on, build courses of this style (see env/terrain.py)."""
@@ -426,9 +485,24 @@ class DroneEnv(gym.Env):
             "spin": -rw.spin * math.sqrt(dyn.wx**2 + dyn.wy**2 + dyn.wz**2),
             "speed": -rw.speed * math.sqrt(dyn.vx**2 + dyn.vy**2 + dyn.vz**2),
             "jerk": -rw.jerk * float(np.abs(throttle - self._prev_action).sum()),
+            "face": 0.0,
+            "turn": 0.0,
             "crash": rw.crash if self.crash is not None else 0.0,
         }
         self._prev_distance = distance
+        # Pointing the nose where it was asked to. Two parts: a steady cost for
+        # every moment it is off the heading, and something for each bit of
+        # turning toward it. (A drone asked to keep turning, by a heading that
+        # stays ahead of its nose however it turns, is paid only for turning.)
+        yaw = dyn.euler[2]
+        turned = math.atan2(math.sin(yaw - self._prev_yaw), math.cos(yaw - self._prev_yaw))
+        self._prev_yaw = yaw
+        if self.heading is not None:
+            off = math.atan2(math.sin(self.heading - yaw), math.cos(self.heading - yaw))
+            keep_turning = self.turning_practice and self._turn_kind == "round"
+            terms["face"] = 0.0 if keep_turning else -rw.face * abs(off)
+            toward = min(turned * math.copysign(1.0, off), rw.turn_rate * self.dt)
+            terms["turn"] = rw.turn * toward if abs(off) > 0.03 else 0.0
         return float(sum(terms.values())), terms
 
     def _observation(self, r: SensorReadings) -> dict:
@@ -436,6 +510,7 @@ class DroneEnv(gym.Env):
         vel = rotate_inverse(r.quat, r.velocity)
         way = rotate_inverse(r.quat, r.to_waypoint)
         drift = rotate_inverse(r.quat, self.drift)
+        face = self.facing(r.euler[2])  # worked out from the heading the AHRS reports, like everything else
         scale = max(DISTANCE_SCALE, math.sqrt(way[0] ** 2 + way[1] ** 2 + way[2] ** 2))  # beyond 2 m: direction only
         telemetry = np.array(
             [
@@ -447,6 +522,7 @@ class DroneEnv(gym.Env):
                 vel[0] / VELOCITY_SCALE, vel[1] / VELOCITY_SCALE, vel[2] / VELOCITY_SCALE,
                 way[0] / scale, way[1] / scale, way[2] / scale,
                 drift[0] / DRIFT_SCALE, drift[1] / DRIFT_SCALE, drift[2] / DRIFT_SCALE,
+                face[0], face[1],
             ],
             dtype=np.float32,
         )  # fmt: skip

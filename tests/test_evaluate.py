@@ -66,12 +66,27 @@ def test_the_supplied_network_loads_and_flies():
     env = DroneEnv()
     pilot = NetworkPilot(SUPPLIED, env)
     observation, _ = env.reset(seed=5001)
-    assert pilot.inputs in (20, len(observation["telemetry"]))  # an older network simply is not shown the newer inputs
+    assert pilot.inputs in (20, 23, len(observation["telemetry"]))  # an older network simply is not shown the newer inputs
     action = pilot.act(observation, env)
     assert action.shape == (4,) and ((action >= 0.0) & (action <= 1.0)).all()
     run = fly_episode(env, pilot, seed=5001)
     assert not run["crashed"] and run["error"] < 0.15
-    assert not hasattr(pilot, "look")  # it cannot be told where to point its camera (so it cannot explore)
+    # A network can explore only if it was taught to point its camera where it is told (lesson 4).
+    assert pilot.can_look == (pilot.inputs == len(observation["telemetry"]))
+    pilot.look(1.0)  # asking is always allowed; an older network just is not shown the request
+    assert pilot.act(observation, env).shape == (4,)
+
+
+def test_the_turning_test_measures_a_pilot_that_turns_where_it_is_told():
+    from evaluate import fly_turns
+
+    env = DroneEnv()
+    run = fly_turns(env, PidPilot(env), seed=5000)
+    assert not run["crashed"] and run["faced"]
+    assert math.radians(60.0) <= run["swing"] <= math.pi
+    assert 0.3 < run["facing_after"] < 2.5 and run["off"] < 3.0  # s to get within 10 degrees; degrees off at the end
+    assert run["wander_facing"] < 0.1 and run["wander_round"] < 0.1  # it turned on the spot
+    assert 1.5 < run["round_rate"] < 2.1  # rad/s: asked to keep turning, it kept turning
 
 
 def test_the_pid_pilot_holds_its_heading_unless_told_to_look_somewhere():

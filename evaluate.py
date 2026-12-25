@@ -14,6 +14,7 @@ Missions: a seeded obstacle course to cross, on a path the planner finds (see en
 Harder tests, for the later lessons (add them to the scoring line):
     --spawn-radius 1.5 --spawn-speed 2     thrown in from farther away and faster: does it stop dead on the target?
     --wind 4                               a different steady wind of up to 4 m/s, with gusts, in every episode
+    --turn                                 told to face a new heading, then to look right round: does it turn on the spot?
 
 Keys while watching:
     SPACE  knock the drone (a shove and a spin)     G  gust of wind
@@ -33,8 +34,11 @@ import time
 import numpy as np
 
 from controllers import FlightController, new_mission
-from env import DroneEnv, EnvConfig, terrain
+from env import TELEMETRY_FIELDS, DroneEnv, EnvConfig, terrain
+from env.drone_env import LOOK_ROUND
 from env.factory import hover_throttle, to_throttle
+
+FACE = TELEMETRY_FIELDS.index("face_x")  # where "which way to face" sits in the telemetry
 
 
 class NetworkPilot:
@@ -49,17 +53,31 @@ class NetworkPilot:
         torch.set_num_threads(1)  # one small picture at a time: extra threads only get in the way
         self.model = PPO.load(path, device="cpu")
         self.hover = hover_throttle(env.dyn)
-        # Networks trained before the drift memory existed take 20 telemetry
-        # numbers, not 23. They are simply not shown the new ones.
+        # Networks trained before an input existed (the drift memory, then
+        # "which way to face") take fewer telemetry numbers. They are simply
+        # not shown the newer ones.
         self.inputs = self.model.observation_space["telemetry"].shape[0]
+        self.bearing: float | None = None
+
+    @property
+    def can_look(self) -> bool:
+        """Was this network taught to point its nose (and so its camera) where it is told?"""
+        return self.inputs > FACE
 
     def reset(self) -> None:
-        pass
+        self.bearing = None
+
+    def look(self, bearing: float | None) -> None:
+        """Turn the nose to this compass bearing. None: nobody minds. (Only a network that ``can_look`` will.)"""
+        self.bearing = bearing
 
     def act(self, observation: dict, env: DroneEnv) -> np.ndarray:
-        if len(observation["telemetry"]) != self.inputs:
-            observation = {**observation, "telemetry": observation["telemetry"][: self.inputs]}
-        action, _ = self.model.predict(observation, deterministic=True)  # no exploration noise
+        telemetry = observation["telemetry"][: self.inputs]
+        if self.can_look:  # tell it where to face, the same way the simulator tells it everything else
+            env.set_heading(self.bearing)
+            telemetry = telemetry.copy()
+            telemetry[FACE : FACE + 2] = env.facing(env.readings.euler[2])
+        action, _ = self.model.predict({**observation, "telemetry": telemetry}, deterministic=True)  # no exploration noise
         return to_throttle(action, self.hover)
 
 
@@ -67,6 +85,7 @@ class PidPilot:
     """Flies with the hand-built cascaded PID flight controller (the baseline)."""
 
     name = "PID"
+    can_look = True
 
     def __init__(self, env: DroneEnv):
         self.controller = FlightController.for_drone(env.dyn)
@@ -148,6 +167,79 @@ def score(pilots, episodes: int, seed: int, spawn_radius=None, spawn_speed=None,
     print("final error / tilt: average over the last 5 s.  worst: the worst episode's final error.")
 
 
+def fly_turns(env: DroneEnv, pilot, seed: int) -> dict:
+    """One episode of turning on the spot: face a new heading, then look right round.
+
+    0 to 4 s    settle on the target, facing any way it likes
+    4 to 10 s   "face this compass bearing" (somewhere between 60 and 180 degrees away, either side)
+    10 to 16 s  "look right round": the heading asked for stays ahead of the nose however far it turns
+    """
+    observation, info = env.reset(seed=seed)
+    pilot.reset()
+    rng = np.random.default_rng(seed)
+    swing = float(rng.uniform(math.radians(60.0), math.pi) * rng.choice([-1.0, 1.0]))
+    way_round = float(rng.choice([-1.0, 1.0]))
+    wanted, off, distance, turned = None, [], [], 0.0
+    yaw_before = env.dyn.euler[2]
+    for step in range(int(16.0 / env.dt)):
+        now = step * env.dt
+        yaw = env.dyn.euler[2]
+        if step == int(4.0 / env.dt):
+            wanted = yaw + swing
+        if now >= 10.0:
+            turned += way_round * math.atan2(math.sin(yaw - yaw_before), math.cos(yaw - yaw_before))
+            pilot.look(env.readings.euler[2] + way_round * LOOK_ROUND)
+        elif wanted is not None:
+            pilot.look(wanted)
+            off.append(abs(math.atan2(math.sin(wanted - yaw), math.cos(wanted - yaw))))
+        yaw_before = yaw
+        observation, _, terminated, _, info = env.step(pilot.act(observation, env))
+        distance.append(info["distance"])
+        if terminated:
+            break
+    off, distance = np.array(off), np.array(distance)
+    away = np.flatnonzero(off > math.radians(10.0))  # "facing it" = within 10 degrees for good
+    return {
+        "crashed": info["crash"] is not None,
+        "swing": abs(swing),
+        "facing_after": (away[-1] + 1) * env.dt if len(away) else 0.0,
+        "faced": len(off) > 0 and (len(away) == 0 or away[-1] < len(off) - int(1.0 / env.dt)),
+        "off": float(np.degrees(off[-int(2.0 / env.dt) :].mean())) if len(off) else math.nan,
+        "wander_facing": float(distance[int(4.0 / env.dt) : int(10.0 / env.dt)].max(initial=0.0)),
+        "round_rate": turned / 6.0,
+        "wander_round": float(distance[int(10.0 / env.dt) :].max(initial=0.0)),
+    }
+
+
+def score_turning(pilots, episodes: int, seed: int) -> None:
+    env = DroneEnv()
+    print(f"{episodes} episodes: hover, then face a new heading (60 to 180 degrees away), then look right round\n")
+    print(
+        f"{'pilot':<9}{'crashes':>9}{'faced it':>10}{'within 10 deg after':>21}{'heading error':>15}"
+        f"{'moved off by':>14}{'looks round at':>16}{'moved off by':>14}"
+    )
+    for pilot in pilots:
+        if not pilot.can_look:
+            print(f"{pilot.name:<9}was not taught to turn where it is told")
+            continue
+        runs = [fly_turns(env, pilot, seed + i) for i in range(episodes)]
+        flown = [r for r in runs if not r["crashed"]]
+        row = f"{pilot.name:<9}{len(runs) - len(flown):>6}/{episodes:<2}"
+        if flown:
+            faced = [r for r in flown if r["faced"]]
+            after = f"{np.mean([r['facing_after'] for r in faced]):.1f} s" if faced else "never"
+            row += (
+                f"{len(faced):>7}/{episodes:<2}{after:>21}{np.mean([r['off'] for r in flown]):>11.1f} deg"
+                f"{100 * np.mean([r['wander_facing'] for r in flown]):>11.1f} cm"
+                f"{np.degrees(np.mean([r['round_rate'] for r in flown])):>10.0f} deg/s"
+                f"{100 * np.mean([r['wander_round'] for r in flown]):>11.1f} cm"
+            )
+        print(row)
+    print("\nfaced it: ended up within 10 degrees of the heading asked for.  within 10 deg after: how long that took.")
+    print("heading error: average over the last 2 s of facing.  moved off by: the furthest it strayed from its")
+    print("target while turning.  looks round at: how fast it turns when asked to keep turning.")
+
+
 # ---------------------------------------------------------------------- missions
 MISSION_SECONDS = 45.0
 EXPLORE_SECONDS = 90.0  # finding the way with a camera takes longer than being told it
@@ -172,7 +264,7 @@ def fly_mission(env: DroneEnv, pilot, seed: int, style: str, explore: bool = Fal
     before = np.array(env.dyn.position)
     while True:
         navigator.update()  # move the carrot along the path (and plan again if the way is blocked)
-        if hasattr(pilot, "look"):
+        if pilot.can_look:
             pilot.look(navigator.heading())  # face the way it is going, so the camera sees what is coming
         _, reward, terminated, truncated, info = env.step(pilot.act(env.observe(), env))
         total_reward += reward
@@ -318,7 +410,7 @@ def watch(pilots, seed: int | None, max_frames: int, screenshot: str, mission: s
             if navigator:
                 navigator.update()  # move the carrot along the path
                 renderer.path = navigator.path
-                if hasattr(pilots[current], "look"):
+                if pilots[current].can_look:
                     pilots[current].look(navigator.heading())
                 observation = env.observe()
             observation, reward, terminated, truncated, _ = env.step(pilots[current].act(observation, env))
@@ -397,6 +489,7 @@ def main() -> None:
     parser.add_argument("--spawn-radius", type=float, default=None, help="scoring: throw it in from up to this far (m)")
     parser.add_argument("--spawn-speed", type=float, default=None, help="scoring: throw it in at up to this speed (m/s)")
     parser.add_argument("--wind", type=float, default=0.0, help="scoring: wind of up to this speed (m/s)")
+    parser.add_argument("--turn", action="store_true", help="scoring: face a new heading, then look right round")
     parser.add_argument("--mission", action="store_true", help="cross a seeded obstacle course on a planned path")
     parser.add_argument("--terrain", default="any", choices=terrain.STYLES + ("any",), help="missions: the kind of course")
     parser.add_argument(
@@ -414,14 +507,16 @@ def main() -> None:
     pilots.append(PidPilot(probe))
     if args.explore:
         # Exploring means turning the nose to point the camera at what is coming.
-        # The network was never taught to turn on request, so only the PID can explore.
-        if len(pilots) > 1:
-            print("(exploring needs a pilot that can turn to look where it is told: flying the PID controller only)\n")
-        pilots = [pilot for pilot in pilots if hasattr(pilot, "look")]
+        # A network that was never taught to turn on request cannot explore.
+        if not all(pilot.can_look for pilot in pilots):
+            print("(exploring needs a pilot that can turn to look where it is told; this network was not taught to)\n")
+        pilots = [pilot for pilot in pilots if pilot.can_look]
     if args.episodes:
         seed = 1000 if args.seed is None else args.seed
         if args.mission:
             score_missions(pilots, args.episodes, seed, args.terrain, args.explore)
+        elif args.turn:
+            score_turning(pilots, args.episodes, seed)
         else:
             score(pilots, args.episodes, seed, args.spawn_radius, args.spawn_speed, args.wind)
     else:

@@ -457,7 +457,7 @@ Stable-Baselines3's `check_env`.
 **Observation:** a dictionary.
 
 - `camera`: the 32×32×3 picture.
-- `telemetry`: 23 numbers scaled to −1..1, all in the drone's own axes:
+- `telemetry`: 25 numbers scaled to −1..1, all in the drone's own axes:
 
 | Index | Name | Meaning |
 | --- | --- | --- |
@@ -469,6 +469,7 @@ Stable-Baselines3's `check_env`.
 | 14-16 | `vel_x, vel_y, vel_z` | velocity ÷ 5 m/s |
 | 17-19 | `waypoint_x, waypoint_y, waypoint_z` | vector to the waypoint ÷ 2 m |
 | 20-22 | `drift_x, drift_y, drift_z` | the drift memory (below) ÷ 0.5 m·s |
+| 23-24 | `face_x, face_y` | which way to point the nose (below) |
 
 **The drift memory** is the network's only memory. The network itself forgets
 everything between one step and the next, so on its own it could never notice
@@ -478,6 +479,14 @@ running total of the waypoint error, kept while the drone is nearly stopped:
 3 cm off for 2 s reads the same as 6 cm off for 1 s. It is what the "I" in a
 PID controller is, handed to the network as one more sensor. It is worked out
 from sensor readings only.
+
+**Which way to face.** The camera is fixed to the nose, so looking somewhere
+means turning the whole drone. `face` says where the wanted heading is, seen
+from the drone: `(1, 0)` is dead ahead (it is already facing the right way),
+`(0, 1)` is to the left, `(−1, 0)` is right behind, and `(0, 0)` means nobody
+minds. `env.set_heading(bearing)` asks for a heading. A network trained
+before this input existed is simply not shown it, and keeps whatever heading
+it starts with.
 
 **Each episode** the drone is dropped within 0.6 m of a target, tilted up to
 20°, spinning and drifting. It has 20 seconds to steady itself and hold over the
@@ -495,6 +504,8 @@ obstacles, and add wind: see [Training](#training-the-neural-network).)
 | Spinning | −0.05 per rad/s |
 | Moving | −0.1 per m/s |
 | Twitchy throttle | −0.1 per unit of change |
+| Nose off the heading it was asked to face | −0.5 per radian |
+| Turning toward that heading | +9 per radian (nothing extra for turning faster than 2 rad/s) |
 | Crash (wall, floor, obstacle, or flipping past 90°) | −100 and the episode ends |
 
 A perfect hover on the target earns about +2 per step: 2400 per episode.
@@ -591,6 +602,7 @@ Useful options:
 | `--terrain any` | what the practice courses are made of (see [Courses from a seed](#courses-from-a-seed)) |
 | `--max-wind 4` | wind curriculum: still air at first, rising to 4 m/s |
 | `--start-noise 0.08` | exploration noise to start with, when resuming for a new lesson |
+| `--turning` | practise pointing the nose where it is told: every few seconds a new heading to face, or "keep turning" |
 | `--run-name windy` | names the log folder and the checkpoints |
 
 While it trains, `python plot_training.py` draws the learning curves into
@@ -732,6 +744,28 @@ The dotted lines mark where each lesson begins. The reward dips at the start
 of a lesson because the task has just been made harder, and because the
 exploration noise has been turned back up.
 
+Saved checkpoints, each flown on the same 12 episodes (standard throws, still
+air):
+
+| Training steps | Lesson | Crashes | Reward | Error over the last 5 s | Tilt |
+| --- | --- | --- | --- | --- | --- |
+| 0 (untrained) | | every episode, within about 1.2 s | −135 | | |
+| 250,000 | 1 | 0 / 12 | 407 | 54.8 cm | 0.8° |
+| 500,000 | 1 | 0 / 12 | 1234 | 6.0 cm | 0.4° |
+| 1,000,000 | 1 | 0 / 12 | 1252 | 8.8 cm | 0.8° |
+| 1,500,000 | 1 | 0 / 12 | 1508 | 5.2 cm | 0.7° |
+| 2,000,000 | 1 | 0 / 12 | 1318 | 7.6 cm | 0.5° |
+| 2,500,000 | 1 | 0 / 12 | 1777 | 2.3 cm | 0.6° |
+| 3,000,000 | 1 | 0 / 12 | 1800 | 1.8 cm | 0.4° |
+| 4,000,000 | 2 | 0 / 12 | 1814 | 1.2 cm | 0.5° |
+| 5,000,000 | 2 | 0 / 12 | 1802 | 1.7 cm | 0.5° |
+| 6,000,000 | 2 | 0 / 12 | 1808 | 1.4 cm | 0.5° |
+
+It had stopped crashing after about 300,000 steps (8 minutes), while still
+parking half a metre from the target. By 500,000 steps it was within 6 cm.
+The last few centimetres took longest: they arrived between 2 and 3 million
+steps, as the exploration noise was turned down.
+
 Training saves a checkpoint every 250,000 steps into `checkpoints/`, so after
 a run of your own you can watch any stage fly, for example
 `evaluate.py checkpoints/mine_249996_steps.zip`. Only the finished network,
@@ -754,7 +788,7 @@ frame).
 
 ## Tests
 
-`pytest` runs 165 checks (two to three minutes on a laptop). Some of what they
+`pytest` runs 376 checks (about five minutes on a laptop). Some of what they
 pin down:
 
 - Free fall matches the textbook; a tumbling drone conserves angular momentum.
@@ -795,7 +829,7 @@ pin down:
 ## Changes from the original brief
 
 - **3D, not 2D.** A standard X quadcopter with four motors, so the action is
-  four throttles and the telemetry has 23 values.
+  four throttles and the telemetry has 25 values.
 - **`pygame-ce`** instead of `pygame` (see Setup).
 - **The camera is a depth camera** with colour-coded surfaces, so that a map
   can be rebuilt from the picture alone.
@@ -817,8 +851,10 @@ What could come next (there is no fixed schedule):
 
 1. **Teach the network to turn.** It holds whatever heading it starts with.
    Exploring needs the nose (and the camera) pointed along the path, so for now
-   only the PID controller can explore. A "wanted heading" input and a reward
-   for facing it would fix that.
+   only the PID controller can explore. The simulator now has what that takes:
+   a "which way to face" input, a reward for facing it, turning practice
+   (`train.py --turning`), and a turning test (`evaluate.py --turn`). The
+   supplied network has not had that lesson yet.
 2. **Wind on missions.** Missions and exploring are flown in still air. The
    PID's integral terms turn with the drone, which is right for the errors they
    were designed to cancel and wrong for wind.

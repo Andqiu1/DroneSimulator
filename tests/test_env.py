@@ -38,7 +38,7 @@ def test_spaces_are_as_documented(env):
     assert env.action_space.shape == (4,)  # one throttle per motor
     assert env.action_space.low.min() == 0.0 and env.action_space.high.max() == 1.0
     assert env.observation_space["camera"].shape == (32, 32, 3)
-    assert env.observation_space["telemetry"].shape == (len(TELEMETRY_FIELDS),) == (23,)
+    assert env.observation_space["telemetry"].shape == (len(TELEMETRY_FIELDS),) == (25,)
 
 
 def test_observations_stay_inside_the_space_even_when_tumbling(env):
@@ -198,7 +198,8 @@ def test_time_limit_truncates_without_terminating():
 def test_reward_terms_add_up(env):
     env.reset(seed=0)
     _, reward, _, _, info = env.step(env.action_space.sample())
-    assert set(info["reward_terms"]) == {"progress", "hold", "exact", "tilt", "spin", "speed", "jerk", "crash"}
+    assert set(info["reward_terms"]) == {"progress", "hold", "exact", "tilt", "spin", "speed", "jerk", "face", "turn", "crash"}  # fmt: skip
+    assert info["reward_terms"]["face"] == info["reward_terms"]["turn"] == 0.0  # nobody asked it to face anywhere
     assert reward == pytest.approx(sum(info["reward_terms"].values()))
 
 
@@ -251,12 +252,12 @@ def test_feature_extractor_fuses_camera_and_telemetry():
                 n_steps=32, batch_size=32, n_epochs=1, device="cpu")
     extractor = model.policy.features_extractor
     assert isinstance(extractor, DroneFeatureExtractor)
-    obs = {"camera": torch.rand(5, 3, 32, 32), "telemetry": torch.rand(5, 23)}
+    obs = {"camera": torch.rand(5, 3, 32, 32), "telemetry": torch.rand(5, len(TELEMETRY_FIELDS))}
     assert extractor(obs).shape == (5, 128)
     # Both branches matter: changing either input changes the features.
     base = extractor(obs)
     assert not torch.allclose(base, extractor({**obs, "camera": torch.rand(5, 3, 32, 32)}))
-    assert not torch.allclose(base, extractor({**obs, "telemetry": torch.rand(5, 23)}))
+    assert not torch.allclose(base, extractor({**obs, "telemetry": torch.rand(5, len(TELEMETRY_FIELDS))}))
     model.learn(total_timesteps=64)  # two tiny rounds of training run end to end
     action, _ = model.predict(model.get_env().reset(), deterministic=True)
     assert action.shape == (1, 4)
@@ -575,3 +576,88 @@ def test_drawing_survives_being_pressed_against_a_wall():
             renderer.view_mode = view
             renderer.draw()
     renderer.close()
+
+
+# ---------------------------------------------------------------- being told which way to face
+FACE = slice(FIELD["face_x"], FIELD["face_y"] + 1)
+
+
+def test_face_says_where_the_wanted_heading_is_from_the_nose():
+    env = DroneEnv(EnvConfig(noise=SensorNoise.none()))
+    obs, _ = env.reset(seed=0, options=dict(ON_TARGET, euler=(0.0, 0.0, 0.5)))  # nose pointing along bearing 0.5 rad
+    assert obs["telemetry"][FACE] == pytest.approx([0.0, 0.0])  # nobody has asked for a heading
+    for bearing, face in [(0.5, (1, 0)), (0.5 + math.pi / 2, (0, 1)), (0.5 - math.pi / 2, (0, -1)), (0.5 + math.pi, (-1, 0))]:
+        env.set_heading(bearing)
+        assert env.observe()["telemetry"][FACE] == pytest.approx(face, abs=1e-3)
+    env.set_heading(None)
+    assert env.observe()["telemetry"][FACE] == pytest.approx([0.0, 0.0])
+    obs, _ = env.reset(seed=0, options=dict(ON_TARGET, euler=(0.0, 0.0, 0.5), heading=0.5 + 0.3))
+    assert obs["telemetry"][FACE] == pytest.approx([math.cos(0.3), math.sin(0.3)], abs=1e-3)  # a little to the left
+
+
+def test_turning_toward_the_heading_is_rewarded_and_being_off_it_costs(env):
+    def turning(rate, steps=45):
+        env.reset(seed=0, options=dict(ON_TARGET, heading=1.0))  # asked to face 1 rad to the left
+        controller = FlightController.for_drone(env.dyn)
+        face = turn = 0.0
+        for _ in range(steps):
+            _, _, _, _, info = env.step(np.array(controller.hold_position(env.readings, env.dt, rate), dtype=np.float32))
+            face, turn = face + info["reward_terms"]["face"], turn + info["reward_terms"]["turn"]
+        return face, turn, env.dyn.euler[2]
+
+    face_still, turn_still, _ = turning(0.0)
+    face_toward, turn_toward, yaw = turning(+1.2)
+    _, turn_away, _ = turning(-1.2)
+    assert 0.6 < yaw < 1.0  # it did turn most of the way there
+    assert abs(turn_still) < 0.3 and face_still == pytest.approx(-0.5 * 1.0 * 45, rel=0.05)  # 0.5 per radian, per step
+    assert turn_toward == pytest.approx(9.0 * yaw, rel=0.1)  # 9 per radian turned toward it
+    assert turn_away == pytest.approx(-turn_toward, rel=0.2)
+    assert face_toward > face_still  # and being closer to the heading costs less
+
+
+def test_with_nobody_asking_there_is_no_heading_and_no_reward_for_one(env):
+    env.reset(seed=1)
+    controller = FlightController.for_drone(env.dyn)
+    for _ in range(120):
+        _, _, _, _, info = env.step(np.array(controller.hold_position(env.readings, env.dt, 1.0), dtype=np.float32))
+        assert env.heading is None and info["reward_terms"]["face"] == info["reward_terms"]["turn"] == 0.0
+
+
+def test_turning_practice_keeps_handing_out_things_to_do_with_the_nose():
+    from env.drone_env import LOOK_ROUND
+
+    env = DroneEnv(EnvConfig(episode_seconds=60.0))
+    env.set_turning_practice()
+    controller = FlightController.for_drone(env.dyn)
+    kinds, bearings = set(), set()
+    for seed in range(3):
+        env.reset(seed=seed)
+        for _ in range(60 * 60):
+            asked = env._turn_kind  # what it was asked to do during this step
+            _, _, terminated, truncated, info = env.step(np.array(controller.hold_position(env.readings, env.dt), dtype=np.float32))
+            if asked == "round":
+                assert info["reward_terms"]["face"] == 0.0  # it is not charged for an error it can never close
+            kinds.add(env._turn_kind)
+            if env._turn_kind == "none":
+                assert env.heading is None
+            elif env._turn_kind == "round":  # "keep turning": the heading stays ahead of the nose, whichever way it turns
+                ahead = env.heading - env.dyn.euler[2]
+                assert abs(math.atan2(math.sin(ahead), math.cos(ahead))) == pytest.approx(LOOK_ROUND)
+            else:
+                bearings.add(round(env.heading, 3))
+            if terminated or truncated:
+                break
+    assert kinds == {"none", "face", "round"} and len(bearings) > 10
+    assert min(bearings) < -2.0 and max(bearings) > 2.0  # all round the compass
+
+
+def test_practice_is_off_unless_asked_for_and_the_throw_is_the_same_either_way():
+    plain, practising = DroneEnv(), DroneEnv()
+    practising.set_turning_practice()
+    plain.reset(seed=4)
+    practising.reset(seed=4)
+    assert plain.heading is None and not plain.turning_practice
+    assert plain.dyn.position == practising.dyn.position and plain.dyn.velocity == practising.dyn.velocity
+    assert plain.dyn.quat == practising.dyn.quat and plain.target == practising.target
+    assert np.array_equal(plain.world.obstacles, practising.world.obstacles)
+

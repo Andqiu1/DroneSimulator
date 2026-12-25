@@ -1,0 +1,83 @@
+"""Does a lesson carry on properly from the lesson before it?"""
+
+import gymnasium as gym
+import numpy as np
+import pytest
+from gymnasium import spaces
+from stable_baselines3 import PPO
+from stable_baselines3.common.vec_env import DummyVecEnv
+
+from env import TELEMETRY_FIELDS
+from env.factory import make_env
+from models import DroneFeatureExtractor
+from train import load_to_resume, reward_stats_file
+
+OLD = 23  # telemetry numbers before "which way to face" was added
+
+
+class WithoutTheNewInputs(gym.ObservationWrapper):
+    """The simulator as an older network knew it: only the first 23 telemetry numbers."""
+
+    def __init__(self, env):
+        super().__init__(env)
+        self.observation_space = spaces.Dict(
+            {"camera": env.observation_space["camera"], "telemetry": spaces.Box(-1.0, 1.0, shape=(OLD,), dtype=np.float32)}
+        )
+
+    def observation(self, observation):
+        return {"camera": observation["camera"], "telemetry": observation["telemetry"][:OLD]}
+
+
+def tiny_network(venv):
+    return PPO(
+        "MultiInputPolicy", venv, n_steps=16, batch_size=16, n_epochs=1, device="cpu", seed=3,
+        policy_kwargs=dict(features_extractor_class=DroneFeatureExtractor, net_arch=dict(pi=[64, 64], vf=[64, 64])),
+    )  # fmt: skip
+
+
+@pytest.fixture(scope="module")
+def old_network(tmp_path_factory):
+    """A (hardly trained) network saved when the telemetry had 23 numbers."""
+    path = tmp_path_factory.mktemp("lesson") / "old_latest.zip"
+    model = tiny_network(DummyVecEnv([lambda: WithoutTheNewInputs(make_env())]))
+    model.learn(total_timesteps=32)
+    model.save(str(path))
+    return str(path), model
+
+
+def test_an_older_network_is_widened_and_flies_exactly_as_it_did(old_network):
+    path, old = old_network
+    venv = DummyVecEnv([make_env])
+    assert venv.observation_space["telemetry"].shape == (len(TELEMETRY_FIELDS),) and len(TELEMETRY_FIELDS) > OLD
+    new = load_to_resume(path, venv, lambda remaining: 3e-4)
+    assert new.observation_space["telemetry"].shape == (len(TELEMETRY_FIELDS),)
+    assert new.num_timesteps == old.num_timesteps  # the step count carries on from where it was
+    observation = venv.reset()
+    venv.env_method("set_heading", 2.0)  # so that the new inputs are not just zeros
+    faces = []
+    for _ in range(40):
+        before, _ = old.predict({"camera": observation["camera"], "telemetry": observation["telemetry"][:, :OLD]}, deterministic=True)
+        after, _ = new.predict(observation, deterministic=True)
+        assert np.allclose(before, after, atol=1e-5)  # whatever the new inputs say: their weights start at zero
+        faces.append(observation["telemetry"][0, OLD:].copy())
+        observation, *_ = venv.step(after)
+    assert np.abs(faces).max() > 0.5
+    new.learn(total_timesteps=32)  # and it can be trained on from there
+    first_layer = new.policy.features_extractor.mlp[0].weight
+    assert first_layer.shape[1] == len(TELEMETRY_FIELDS)
+
+
+def test_a_network_that_already_fits_is_loaded_as_it_is(tmp_path):
+    venv = DummyVecEnv([make_env])
+    model = tiny_network(venv)
+    model.learn(total_timesteps=32)
+    model.save(str(tmp_path / "now_latest.zip"))
+    again = load_to_resume(str(tmp_path / "now_latest.zip"), venv, lambda remaining: 3e-4)
+    observation = venv.reset()
+    assert np.allclose(model.predict(observation, deterministic=True)[0], again.predict(observation, deterministic=True)[0])
+    assert again.num_timesteps == model.num_timesteps
+
+
+def test_reward_statistics_are_looked_for_next_to_the_network():
+    assert reward_stats_file("checkpoints/brake_latest.zip").name == "brake_latest_vecnormalize.pkl"
+    assert reward_stats_file("checkpoints/brake_250000_steps.zip").name == "brake_vecnormalize_250000_steps.pkl"

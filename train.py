@@ -11,6 +11,8 @@
                     --spawn-radius 1.5 --spawn-speed 2.0 --terrain any --timesteps 3000000
     python train.py --run-name windy --resume checkpoints/brake_latest.zip --start-noise 0.08 \
                     --spawn-radius 1.5 --spawn-speed 2.0 --terrain any --max-wind 4 --timesteps 4000000
+    python train.py --run-name look --resume checkpoints/windy_latest.zip --start-noise 0.08 --turning \
+                    --spawn-radius 1.5 --spawn-speed 2.0 --terrain any --max-wind 4 --timesteps 3000000
 
 Without --run-name the run is called "hover", and overwrites checkpoints/hover_latest.zip.
 
@@ -165,6 +167,37 @@ class WindCurriculum(BaseCallback):
         self.logger.record("curriculum/wind", wind)
 
 
+def load_to_resume(path: str, venv, learning_rate) -> PPO:
+    """Load a saved network to carry on training it.
+
+    A network saved before an input was added to the telemetry (the "which way
+    to face" pair, say) has too few inputs for today's simulator. It is given
+    the missing ones with all their weights at zero. So it starts out flying
+    exactly as it did, ignoring the new inputs, and can now learn to use them.
+    """
+    saved = PPO.load(path, device="cpu")
+    had, has = saved.observation_space["telemetry"].shape[0], venv.observation_space["telemetry"].shape[0]
+    if had == has:
+        return PPO.load(path, env=venv, device="cpu", custom_objects=dict(learning_rate=learning_rate))
+    print(f"{path} takes {had} telemetry numbers and the simulator now gives {has}: widening its first layer.")
+    model = PPO(
+        "MultiInputPolicy", venv, policy_kwargs=saved.policy_kwargs, learning_rate=learning_rate,
+        n_steps=saved.n_steps, batch_size=saved.batch_size, n_epochs=saved.n_epochs, gamma=saved.gamma,
+        gae_lambda=saved.gae_lambda, clip_range=0.2, ent_coef=saved.ent_coef, seed=saved.seed, device="cpu", verbose=1,
+    )  # fmt: skip
+    weights = model.policy.state_dict()
+    for name, old in saved.policy.state_dict().items():
+        if old.shape == weights[name].shape:
+            weights[name] = old
+        else:  # the first layer of the telemetry branch: one column of weights per input
+            wider = torch.zeros_like(weights[name])
+            wider[:, :had] = old
+            weights[name] = wider
+    model.policy.load_state_dict(weights)
+    model.num_timesteps = saved.num_timesteps
+    return model
+
+
 def reward_stats_file(model_path: str) -> Path:
     """Where the reward-rescaling statistics that belong to a saved model live."""
     model = Path(model_path)
@@ -185,6 +218,7 @@ def main() -> None:
     parser.add_argument("--spawn-radius", type=float, default=None, help="m; throw the drone in from this far by the end")
     parser.add_argument("--spawn-speed", type=float, default=None, help="m/s; throw it in this fast by the end")
     parser.add_argument("--start-noise", type=float, default=0.0, help="exploration noise to start with (see below)")
+    parser.add_argument("--turning", action="store_true", help="practise pointing the nose where it is told to")
     parser.add_argument(
         "--terrain", default="scatter", choices=TERRAINS,
         help="what the practice courses are made of (see env/terrain.py); any = a different kind every episode",
@@ -203,6 +237,7 @@ def main() -> None:
     # to a steady size makes learning much more stable. (Observations are
     # already scaled by the environment, so they are left alone.)
     venv.env_method("set_terrain", args.terrain)
+    venv.env_method("set_turning_practice", args.turning)
     stats_path = reward_stats_file(args.resume) if args.resume else None
     if stats_path and stats_path.exists():
         venv = VecNormalize.load(str(stats_path), venv)
@@ -215,7 +250,7 @@ def main() -> None:
         return args.lr * (0.1 + 0.9 * remaining)
 
     if args.resume:
-        model = PPO.load(args.resume, env=venv, device="cpu", custom_objects=dict(learning_rate=learning_rate))
+        model = load_to_resume(args.resume, venv, learning_rate)
     else:
         model = PPO(
             "MultiInputPolicy",

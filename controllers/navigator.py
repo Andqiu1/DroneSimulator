@@ -30,6 +30,7 @@ import math
 import numpy as np
 
 from env import terrain
+from env.drone_env import LOOK_ROUND
 from env.pathfinder import Map, Point, path_length
 from env.world import World
 
@@ -141,7 +142,7 @@ class Navigator:
     REPLAN_EVERY = 0.3  # s: while looking for a way, plan again at most this often
     WORTH_A_LOOK = 20  # newly seen cubes that make it worth planning again
     PATIENCE = 2.0  # s: how long to wait at the edge of unseen space before going another way
-    SCAN_AHEAD = 0.6  # rad: while turning to look round, aim this far ahead of the nose
+    SCAN_AHEAD = LOOK_ROUND  # rad: while turning to look round, aim this far ahead of the nose
     CLIMBS = 6  # how many times it may try from "the highest spot it can reach"
 
     def __init__(self, env, course: Map | None = None, mapper=None, margin: float = 0.5, cell: float = 0.25, **follow):
