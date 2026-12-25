@@ -8,6 +8,12 @@ the motors switch themselves off. Landing gently, in the middle of the pad and
 quickly scores more. Hit something, flip over or land too hard and you lose a
 drone. You have three.
 
+Watch the battery. It is a small one: about two and a half minutes of flying.
+Somewhere in every room there is a charging station, the yellow pad with the
+lightning bolt. Land on it and stay put: the battery is full again in five
+seconds. If the battery runs out in the air, the motors stop and the drone
+falls.
+
     W / S        fly forward / back
     A / D        slide left / right
     SPACE        climb (this is also how you take off)
@@ -23,6 +29,7 @@ drone. You have three.
                    1  EASY     you pick a direction; let go and the drone brakes and hovers on the spot
                    2  SPORT    you pick how far to lean; let go and it levels out, but it keeps drifting
     F            autopilot: the computer plans a path round the obstacles, flies it and lands.
+                 When the battery gets low it goes to the charging station first.
                  Touch any flight key to take over again
     P            show / hide the planned path to the pad (the yellow line)
     R            put the drone back on its pad (after a crash: bring out the next drone)
@@ -59,8 +66,10 @@ import pygame
 
 from controllers import FlightController, PathFollower
 from env import DroneEnv, EnvConfig, terrain
+from env.drone_env import CHARGE_SECONDS, CHARGER_RADIUS
+from env.dynamics import BatteryParams
 from env.pathfinder import Map
-from env.rendering import CHASE, FPV, ROOM, TARGET, TEXT, VIEW_NAMES, Renderer
+from env.rendering import CHARGER, CHASE, FPV, ROOM, TARGET, TEXT, VIEW_NAMES, Renderer
 from env.rotations import rotate
 from env.sensors import SensorNoise
 
@@ -92,6 +101,8 @@ MAX_LEAD = math.radians(150.0)  # the heading you ask for can be at most this fa
 MANUAL_IDLE = 0.35  # manual mode: below this throttle a drone on the floor counts as landed
 
 PAD_RADIUS = 0.5  # m
+DRAIN = 6.0  # the game's battery runs down this many times faster than a real one: about 2.5 minutes of flying
+LOW_BATTERY = 0.25  # below this the pilot is told to go and charge
 HOME_PAD = (110, 124, 150)
 RED = (255, 96, 96)
 MOTORS_OFF = np.zeros(4, dtype=np.float32)
@@ -101,11 +112,12 @@ CRASH_REASONS = {
     "flip": "flipped over",
     "ground": "a propeller hit the floor",
     "hard landing": "landed too hard",
+    "battery": "the battery ran out",
 }
 HELP = (
     "MOUSE turn   W/S forward/back   A/D left/right   SPACE up   SHIFT down   Q/E turn   M free the mouse",
     "V first/third person   B room view   1 easy  2 sport   R back to pad   N next course   K knock   C camera",
-    "F autopilot (flies the path for you)   P show the path   H hide these lines",
+    f"F autopilot (flies the path for you)   P show the path   H hide these lines   yellow pad: recharge in {CHARGE_SECONDS:.0f} s",
 )
 FLIGHT_KEYS = (
     pygame.K_w, pygame.K_s, pygame.K_a, pygame.K_d, pygame.K_SPACE, pygame.K_LSHIFT, pygame.K_RSHIFT,
@@ -133,6 +145,7 @@ class Game:
         mode: str = EASY,
         drones: int = 3,
         terrain: str = "scatter",
+        drain: float = DRAIN,
     ):
         config = EnvConfig(
             num_obstacles=obstacles,
@@ -140,6 +153,7 @@ class Game:
             noise=SensorNoise() if noise else SensorNoise.none(),
             episode_seconds=1e9,  # no time limit when a human is flying
             landing=True,  # the legs can stand on the floor
+            battery=BatteryParams(drain_scale=drain),  # a small battery, so that charging matters
         )
         self.env = DroneEnv(config)
         self.controller = FlightController.for_drone(self.env.dyn)
@@ -148,6 +162,8 @@ class Game:
         self.drones_per_game = drones
         self.best = 0
         self.course: int | None = None  # the number that names the room being flown
+        self.charger: tuple[float, float] | None = None  # where the charging station is
+        self.lost_to: str | None = None  # why the last drone was lost, when it was not a crash into something
         self.autopilot = AutoPilot(self)
         self.new_game(seed)
 
@@ -156,8 +172,9 @@ class Game:
         """A new room, a full set of drones, and the score back to zero.
 
         Every room has a number, ``course``. The same number always builds the
-        same room, with its pads in the same places. With no number given, the
-        next game is the next course (or, the first time, one picked at random).
+        same room, with its pads and its charging station in the same places.
+        With no number given, the next game is the next course (or, the first
+        time, one picked at random).
         """
         if seed is None:
             seed = int(np.random.default_rng().integers(100000)) if self.course is None else self.course + 1
@@ -166,9 +183,12 @@ class Game:
         self.score = 0
         self.deliveries = 0
         self.drones = self.drones_per_game
+        self.charger = None
+        self.env.set_charger(None)
         self.env.reset(seed=seed, options={"on_ground": True})
         self.home = (self.env.dyn.x, self.env.dyn.y)  # the pad the drone is standing on
         self._choose_pad()
+        self._choose_charger()
         self._stand()
         self.say("", "", TEXT, 0.0)
 
@@ -214,16 +234,22 @@ class Game:
             return  # nothing moves until the pilot presses R
 
         if self.state == LANDED:
-            if c.up > 0.0:
+            if c.up > 0.0 and env.dyn.charge > 0.0:
                 self._take_off()
             else:
+                was_charging = env.charging
                 env.step(MOTORS_OFF)  # the world carries on, with the drone standing in it
+                if was_charging and not env.charging and env.on_charger:
+                    self.say("FULLY CHARGED", "hold SPACE to take off", CHARGER, 3.0)
+                elif env.dyn.charge <= 0.0 and not env.on_charger:
+                    self._crashed("battery")  # stranded: it cannot take off again
                 return
 
         env.step(np.array(self._pilot(c), dtype=np.float32))
         self.pad_time += dt
+        flat = env.dyn.charge <= 0.0  # the motors have stopped
         if env.crash is not None:
-            self._crashed()
+            self._crashed("battery" if flat else None)
             return
         if env.dyn.feet_on_ground == 0:
             self._flown = True
@@ -233,7 +259,7 @@ class Game:
         # Landing: the legs are on the floor, the drone has stopped, and the
         # pilot is not asking to climb. After a moment the motors are cut.
         settling = self.throttle < MANUAL_IDLE if self.mode == MANUAL else c.up <= 0.0
-        if env.landed and settling:
+        if env.landed and (settling or flat):
             self._on_floor += dt
             if self._on_floor >= 0.2:
                 self._touch_down()
@@ -248,7 +274,9 @@ class Game:
 
     def banner(self) -> tuple[str | None, str | None, tuple[int, int, int]]:
         """The big message for the middle of the screen: (headline, smaller line under it, colour)."""
-        reason = CRASH_REASONS.get(self.env.crash, self.env.crash)
+        reason = self.lost_to or self.env.crash
+        reason = CRASH_REASONS.get(reason, reason)
+        battery = round(100 * max(0.0, self.env.dyn.charge))
         if self.state == CRASHED:
             left = "1 drone left" if self.drones == 1 else f"{self.drones} drones left"
             return f"CRASHED: {reason}", f"press R for the next drone  ({left})", RED
@@ -257,7 +285,11 @@ class Game:
         if self._message_left > 0.0:
             return self.message
         if self.state == LANDED:
+            if self.env.charging:
+                return f"CHARGING  {battery}%", "stay on the pad until it is full", CHARGER
             return None, "hold SPACE to take off, then land on the green pad", TEXT
+        if self.charger is not None and self.env.dyn.charge < LOW_BATTERY:
+            return None, f"BATTERY LOW ({battery}%): land on the yellow charging station", RED
         return None, None, TEXT
 
     def measured_position(self) -> tuple[float, float, float]:
@@ -387,6 +419,7 @@ class Game:
     def _stand(self) -> None:
         """Motors off, standing on the legs."""
         self.state = LANDED
+        self.lost_to = None
         self.controller.reset()
         self.throttle = 0.0
         self._forget()
@@ -400,6 +433,8 @@ class Game:
         self._stand()
         if not flown:
             return  # the pilot changed their mind before leaving the floor
+        if self.over_charger:
+            return  # on the charging station: the battery fills (the screen shows it), and nothing is scored
         off_centre = math.hypot(dyn.x - self.pad[0], dyn.y - self.pad[1])
         if off_centre > PAD_RADIUS:
             self.say("LANDED", f"the green pad is {off_centre:.1f} m from here", TEXT, 3.0)
@@ -415,7 +450,8 @@ class Game:
         self._choose_pad()
         self.say(f"DELIVERED  +{gained}", f"soft landing {soft}    on target {aim}    quick {quick}", TARGET, 4.0)
 
-    def _crashed(self) -> None:
+    def _crashed(self, lost_to: str | None = None) -> None:
+        self.lost_to = lost_to
         self.drones -= 1
         self.state = CRASHED if self.drones > 0 else GAME_OVER
         self.best = max(self.best, self.score)
@@ -430,7 +466,11 @@ class Game:
         for attempt in range(600):
             far_enough = 2.5 if attempt < 300 else 1.2  # a crowded room: settle for a shorter hop
             x, y = rng.uniform(edge, width - edge), rng.uniform(edge, depth - edge)
-            if math.hypot(x - self.home[0], y - self.home[1]) >= far_enough and not self._blocked(x, y):
+            if (
+                math.hypot(x - self.home[0], y - self.home[1]) >= far_enough
+                and not self._blocked(x, y)
+                and self._off_the_charger(x, y)
+            ):
                 spot = (float(x), float(y))
                 break
         else:
@@ -438,16 +478,68 @@ class Game:
             # Only low ground is cleared; walls and columns are left standing.
             for _ in range(200):
                 x, y = rng.uniform(edge, width - edge), rng.uniform(edge, depth - edge)
-                if math.hypot(x - self.home[0], y - self.home[1]) >= 1.2 and not self._blocked(x, y, tall_only=True):
+                if (
+                    math.hypot(x - self.home[0], y - self.home[1]) >= 1.2
+                    and not self._blocked(x, y, tall_only=True)
+                    and self._off_the_charger(x, y)
+                ):
                     spot = (float(x), float(y))
                     break
-            keep = [box for box in world.obstacles.tolist() if not self._over(spot[0], spot[1], box)]
-            world.clear()
-            for box in keep:
-                world.add_obstacle(*box)
+            self._level(spot)
         self.pad = spot
         self.pad_time = 0.0
         self.env.set_waypoint(*spot, 0.0)  # the drone's "to waypoint" sensor and camera now point at the pad
+
+    def _choose_charger(self) -> None:
+        """Put the charging station on clear floor, away from both pads.
+
+        It has its own dice, seeded by the course number, so the same course
+        always has it in the same place, and the pads fall where they would
+        have fallen without it.
+        """
+        world = self.env.world
+        rng = np.random.default_rng([int(self.course), 77])
+        width, depth, _ = world.size
+        edge = PAD_RADIUS + 0.4
+        apart = 2 * PAD_RADIUS + 0.5  # m between the middle of the station and the middle of a pad
+
+        def free(x: float, y: float, tall_only: bool) -> bool:
+            return (
+                math.hypot(x - self.home[0], y - self.home[1]) >= apart
+                and math.hypot(x - self.pad[0], y - self.pad[1]) >= apart
+                and not self._blocked(x, y, tall_only=tall_only)
+            )
+
+        spot = None
+        for attempt in range(1000):
+            levelling = attempt >= 600  # nowhere is clear (hills everywhere): level a site, as for a pad
+            x, y = rng.uniform(edge, width - edge), rng.uniform(edge, depth - edge)
+            if free(x, y, tall_only=levelling):
+                spot = (float(x), float(y))
+                if levelling:
+                    self._level(spot)
+                break
+        self.charger = spot  # None only in a room with no floor to spare at all
+        self.env.set_charger(spot)
+
+    @property
+    def over_charger(self) -> bool:
+        """Is the drone above (or standing on) the charging station?"""
+        dyn, spot = self.env.dyn, self.charger
+        return spot is not None and math.hypot(dyn.x - spot[0], dyn.y - spot[1]) <= CHARGER_RADIUS
+
+    def _off_the_charger(self, x: float, y: float) -> bool:
+        """Is this spot far enough from the charging station for a pad?"""
+        spot = self.charger
+        return spot is None or math.hypot(x - spot[0], y - spot[1]) >= 2 * PAD_RADIUS + 0.5
+
+    def _level(self, spot: tuple[float, float]) -> None:
+        """Clear away whatever stands on, or low over, this bit of floor."""
+        world = self.env.world
+        keep = [box for box in world.obstacles.tolist() if not self._over(spot[0], spot[1], box)]
+        world.clear()
+        for box in keep:
+            world.add_obstacle(*box)
 
     def _blocked(self, x: float, y: float, clear: float = PAD_RADIUS + 0.45, tall_only: bool = False) -> bool:
         """Is there an obstacle on, or low over, this bit of floor? (``tall_only``: ignore low ground.)"""
@@ -477,8 +569,13 @@ class AutoPilot:
     controller, exactly as you do.
 
     It only uses what the drone's sensors report, plus the map of the room.
+
+    It also minds the battery. When the charge drops below ``LOW`` it leaves
+    whatever it was doing, flies to the charging station, lands on it and
+    waits there until the battery is full. Then it carries on to the pad.
     """
 
+    LOW = 0.3  # go and charge when the battery is below this
     CRUISE = 0.9  # m: the path ends this high above the middle of the pad
     REACH = 1.5  # m: carrot this far away (or more) = stick fully forward
     LOOKAHEAD = 1.2  # m: how far ahead of the drone the carrot runs
@@ -487,6 +584,7 @@ class AutoPilot:
         self.game = game
         self.follower: PathFollower | None = None
         self.landing = False  # over the pad and coming down
+        self.to_charger = False  # on its way to the charging station (or standing on it)
         self._planned_for = None  # the pad (and room) the present path leads to
         self._on_floor = False  # a fresh path has been planned since the last landing
         self._since_plan = 0.0
@@ -495,26 +593,43 @@ class AutoPilot:
     def path(self) -> list:
         return self.follower.path if self.follower else []
 
-    def plan(self) -> bool:
-        """Plan a path from where the drone is to just above the pad. False if there is no way."""
+    @property
+    def goal(self) -> tuple[float, float]:
+        """Where it is going to land next: the green pad, or the charging station when the battery is low."""
+        return self.game.charger if self.to_charger else self.game.pad
+
+    def _mind_the_battery(self) -> None:
+        """Decide whether to go and charge. Once on its way it stays with that until the battery is full."""
         game = self.game
-        goal = (*game.pad, self.CRUISE)
+        battery = game.env.readings.battery  # what the drone's own gauge says
+        if game.charger is None:
+            self.to_charger = False
+        elif self.to_charger:
+            self.to_charger = battery < 0.995
+        else:
+            self.to_charger = battery < self.LOW
+
+    def plan(self) -> bool:
+        """Plan a path from where the drone is to just above where it will land. False if there is no way."""
+        game = self.game
+        goal = (*self.goal, self.CRUISE)
         path = Map.of_world(game.env.world).find_path(game.measured_position(), goal)
         self.follower = PathFollower(path, lookahead=self.LOOKAHEAD, corner=0.5) if path else None
         self.landing = False
-        self._planned_for = (game.pad, game.course, len(game.env.world.obstacles))
+        self._planned_for = (self.goal, game.course, len(game.env.world.obstacles))
         self._since_plan = 0.0
         return path is not None
 
     def refresh(self) -> None:
         """Keep the path up to date: plan again for a new pad, after landing, or when knocked far off it."""
         game = self.game
+        self._mind_the_battery()
         self._since_plan += game.env.dt
         landed = game.state == LANDED
         strayed = (  # (coming down on the pad is leaving the path on purpose)
             self.follower is not None and not self.landing and self.follower.off_path > 0.8 and self._since_plan > 1.0
         )
-        wanted = (game.pad, game.course, len(game.env.world.obstacles))
+        wanted = (self.goal, game.course, len(game.env.world.obstacles))
         if wanted != self._planned_for or (landed and not self._on_floor) or strayed:
             self.plan()
         self._on_floor = landed
@@ -531,6 +646,8 @@ class AutoPilot:
         if f is None:
             return c  # no way to the pad: stay where it is
         x, y, z = game.measured_position()
+        if game.state == LANDED and self.to_charger and game.env.on_charger:
+            return c  # standing on the charging station: wait for a full battery
         if game.state == LANDED or (z < 0.35 and not self.landing):
             c.up = 1.0  # take off, and get clear of the floor before going anywhere
             return c
@@ -544,14 +661,15 @@ class AutoPilot:
             ahead, leftward = cos * dx + sin * dy, -sin * dx + cos * dy
             return max(-1.0, min(1.0, ahead / reach)), max(-1.0, min(1.0, -leftward / reach))
 
-        off_pad = math.hypot(game.pad[0] - x, game.pad[1] - y)
+        goal = self.goal
+        off_pad = math.hypot(goal[0] - x, goal[1] - y)
         if f.arrived:
             self.landing = True
         elif off_pad > 0.5:
             self.landing = False  # blown away from the pad on the way down: fly back first
         if self.landing:
             c.up = -1.0
-            c.forward, c.right = toward(*game.pad, 0.8)
+            c.forward, c.right = toward(*goal, 0.8)
             return c
 
         cx, cy, cz = f.carrot
@@ -695,14 +813,17 @@ class App:
             hud.append("mouse steers (M frees it)" if self.mouse_look else "click to steer with the mouse")
         renderer.path = game.autopilot.path if self.show_path else []
         renderer.pads = [(*game.home, PAD_RADIUS, HOME_PAD), (*game.pad, PAD_RADIUS, TARGET)]
+        renderer.charger = None if game.charger is None else (*game.charger, CHARGER_RADIUS)
         renderer.beacon = game.pad
+        battery = f"BATTERY {round(100 * max(0.0, game.env.dyn.charge))}%"
         renderer.draw(
             hud=hud,
-            status=(f"SCORE {game.score}", f"DRONES {game.drones}", f"BEST {game.best}"),
+            status=(f"SCORE {game.score}", f"DRONES {game.drones}", battery, f"BEST {game.best}"),
             footer=HELP if self.show_help else ("H  show the keys",),
             banner=headline or None,
             banner_colour=colour,
             note=note or None,
+            note_colour=TEXT if headline else colour,  # a note with no headline over it takes the colour
         )
 
     def close(self) -> None:
@@ -725,6 +846,11 @@ def main() -> None:
         help="what the course is made of; with --seed, the same course every time",
     )  # fmt: skip
     parser.add_argument("--drones", type=int, default=3, help="how many crashes before the game is over")
+    parser.add_argument(
+        "--drain", type=float, default=DRAIN,
+        help="how many times faster than a real battery the game's battery runs down "
+        "(6 = about two and a half minutes of flying, 1 = a real one: about a quarter of an hour)",
+    )  # fmt: skip
     parser.add_argument("--no-noise", action="store_true", help="perfect sensors")
     parser.add_argument("--mouse", type=float, default=MOUSE_TURN, help="degrees of turn per pixel of mouse movement")
     parser.add_argument("--demo", action="store_true", help="the computer flies: it plans a path and follows it")
@@ -732,7 +858,7 @@ def main() -> None:
     parser.add_argument("--screenshot", default="", help="save the last frame to this file")
     args = parser.parse_args()
 
-    game = Game(args.seed, args.obstacles, not args.no_noise, args.mode.upper(), args.drones, args.terrain)
+    game = Game(args.seed, args.obstacles, not args.no_noise, args.mode.upper(), args.drones, args.terrain, args.drain)
     app = App(game, {"third": CHASE, "first": FPV, "room": ROOM}[args.view], demo=args.demo, mouse_turn=args.mouse)
 
     tick = game.env.dt  # one tick of the game: 1/60 s

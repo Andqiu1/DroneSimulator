@@ -819,3 +819,98 @@ def test_the_flight_controller_hovers_on_a_nearly_flat_battery():
             _, _, terminated, _, info = env.step(np.array(controller.hold_position(env.readings, env.dt), dtype=np.float32))
             assert not terminated, f"charge {charge}: {info['crash']}"
         assert info["distance"] < 0.05, f"charge {charge}: {info['distance']:.3f} m off"
+
+
+# ------------------------------------------------------ the charging station
+STATION = (3.0, 2.0)
+
+
+def standing(charge, spot=STATION, charger=STATION):
+    """A drone standing on the floor at ``spot`` with its motors off, in a room with a charging station."""
+    env = landing_env()
+    env.reset(seed=0, options={"on_ground": spot, "charge": charge, "charger": charger})
+    return env
+
+
+@pytest.mark.parametrize("start", [0.0, 0.2, 0.9])
+def test_five_seconds_on_the_charging_station_fill_the_battery(start):
+    env = standing(start)
+    for _ in range(150):  # two and a half seconds: halfway there
+        _, _, _, _, info = env.step(OFF)
+    assert env.on_charger and info["charging"]
+    assert env.dyn.charge == pytest.approx(start + (1.0 - start) / 2, abs=0.01)
+    for _ in range(152):
+        _, _, _, _, info = env.step(OFF)
+    assert env.dyn.charge == 1.0 and env.on_charger
+    assert not info["charging"]  # full: nothing more to do
+    assert env.readings.battery == pytest.approx(1.0, abs=0.02)  # and the drone's own gauge says so
+    for _ in range(120):  # it stays topped up for as long as it stands there
+        env.step(OFF)
+    assert env.dyn.charge == 1.0
+
+
+def test_the_battery_only_charges_on_the_station():
+    beside = standing(0.3, spot=(STATION[0] + 0.8, STATION[1]))  # standing next to it
+    nowhere = standing(0.3, charger=None)  # no station in this room
+    for env in (beside, nowhere):
+        for _ in range(180):
+            _, _, _, _, info = env.step(OFF)
+        assert not env.on_charger and not info["charging"]
+        assert env.dyn.charge < 0.3  # the electronics are still drawing a little
+
+
+def test_hovering_over_the_station_does_not_charge():
+    """It has to land: touch down, and stay."""
+    env = landing_env()
+    over = (*STATION, 0.6)
+    env.reset(seed=0, options=dict(CALM, target=over, position=over, charge=0.3, charger=STATION))
+    controller = FlightController.for_drone(env.dyn)
+    for _ in range(180):
+        _, _, terminated, _, info = env.step(np.array(controller.hold_position(env.readings, env.dt), dtype=np.float32))
+        assert not terminated and not info["charging"]
+    assert math.hypot(env.dyn.x - STATION[0], env.dyn.y - STATION[1]) < 0.1 and env.dyn.z > 0.4
+    assert env.dyn.charge < 0.3
+
+
+def test_leaving_the_station_early_keeps_what_it_has_taken_on():
+    env = standing(0.2)
+    for _ in range(120):  # two of the five seconds
+        env.step(OFF)
+    assert env.dyn.charge == pytest.approx(0.52, abs=0.01)
+    for _ in range(45):  # take off
+        _, _, terminated, _, _ = env.step(np.full(4, 0.85, dtype=np.float32))
+        assert not terminated
+    assert env.dyn.z > 0.5 and not env.on_charger
+    assert 0.51 < env.dyn.charge < 0.55  # (it went on charging for the moment it took to leave the floor)
+
+
+def test_the_station_stays_where_it_is_put_until_it_is_moved():
+    env = standing(0.5)
+    env.reset(seed=1, options={"on_ground": STATION, "charge": 0.5})  # a new episode, nothing said about the station
+    assert env.charger == STATION
+    for _ in range(60):
+        env.step(OFF)
+    assert env.dyn.charge > 0.55
+    env.set_charger(None)
+    left = env.dyn.charge
+    for _ in range(60):
+        env.step(OFF)
+    assert not env.on_charger and env.dyn.charge <= left
+
+
+@pytest.mark.parametrize("style", ["scatter", "pillars", "walls", "hills", "mixed"])
+def test_no_course_is_built_on_the_charging_station(style):
+    env = DroneEnv(EnvConfig(landing=True, num_obstacles=8))
+    for seed in range(6):
+        env.reset(seed=seed, options={"charger": STATION, "terrain": style})
+        for x0, y0, z0, x1, y1, _ in env.world.obstacles.tolist():
+            gap = math.hypot(max(x0 - STATION[0], 0.0, STATION[0] - x1), max(y0 - STATION[1], 0.0, STATION[1] - y1))
+            assert gap > 0.6 or z0 > 1.0, f"{style} seed {seed}"
+
+
+def test_without_landing_legs_the_station_does_nothing(env):
+    """The hover network's world has no floor to stand on, so nothing about it changes."""
+    env.reset(seed=0, options=dict(ON_TARGET, charge=0.5, charger=(4.0, 3.0)))
+    for _ in range(30):
+        _, _, _, _, info = env.step(trim(env))
+    assert not info["charging"] and env.dyn.charge < 0.5

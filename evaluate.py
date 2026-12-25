@@ -17,6 +17,8 @@ Harder tests, for the later lessons (add them to the scoring line):
     --turn                                 told to face a new heading, then to look right round: does it turn on the spot?
     --knock                                knocked hard in mid-hover: how soon is it back on its target?
     --charge 0.5                           the battery starts half used: the same throttle lifts less (hover scoring only)
+    --whole-battery                        one hover from a full battery until it is flat, about 15 minutes of flying
+                                           (no --episodes needed; --drain 10 uses the battery up ten times as fast)
 
 Keys while watching:
     SPACE  knock the drone (a shove and a spin)     G  gust of wind
@@ -38,6 +40,7 @@ import numpy as np
 from controllers import FlightController, new_mission
 from env import TELEMETRY_FIELDS, DroneEnv, EnvConfig, terrain
 from env.drone_env import LOOK_ROUND
+from env.dynamics import BatteryParams
 from env.factory import hover_throttle, to_throttle
 
 FACE = TELEMETRY_FIELDS.index("face_x")  # where "which way to face" sits in the telemetry
@@ -170,6 +173,47 @@ def score(
     print("\nreward: total per episode (higher is better).  settles in: time until it stays within 15 cm.")
     print("flies past by: how far beyond the target it goes before coming back, along the line it flew in on.")
     print("final error / tilt: average over the last 5 s.  worst: the worst episode's final error.")
+
+
+BATTERY_MARKS = (0.9, 0.8, 0.6, 0.4, 0.2, 0.1, 0.05, 0.02)  # how full the battery is when the distance is noted
+
+
+def fly_battery(pilot, seed: int, drain: float = 1.0) -> dict:
+    """One hover from a full battery until it is flat: how well does the pilot hold its place as the voltage falls?
+
+    ``drain``: use the battery up this many times as fast (1 = the real thing, about 15 minutes in the air).
+    """
+    env = DroneEnv(EnvConfig(num_obstacles=0, episode_seconds=1e9, battery=BatteryParams(drain_scale=drain)))
+    observation, info = env.reset(seed=seed)
+    pilot.reset()
+    marks, noted = list(BATTERY_MARKS), {}
+    steps, recent, furthest = 0, [], 0.0
+    last = int(5.0 / env.dt)  # each note is the average of the five seconds before it
+    while env.dyn.charge > 0.0:
+        observation, _, terminated, truncated, info = env.step(pilot.act(observation, env))
+        steps += 1
+        recent = (recent + [info["distance"]])[-last:]
+        if steps * env.dt > 10.0:  # after it has had time to arrive
+            furthest = max(furthest, info["distance"])
+        if marks and env.dyn.charge <= marks[0]:
+            noted[marks.pop(0)] = float(np.mean(recent))
+        if terminated or truncated:
+            break
+    return {"crashed": info["crash"] is not None, "seconds": steps * env.dt, "noted": noted, "furthest": furthest}
+
+
+def score_battery(pilots, seed: int, drain: float = 1.0) -> None:
+    print("one hover each, from a full battery until it is flat" + (f" (used up {drain:g} times as fast)" if drain != 1.0 else ""))
+    runs = [fly_battery(pilot, seed, drain) for pilot in pilots]
+    print(f"\n{'battery at':<16}" + "".join(f"{pilot.name:>14}" for pilot in pilots))
+    for mark in BATTERY_MARKS:
+        row = [f"{100 * run['noted'][mark]:.1f} cm" if mark in run["noted"] else "crashed" for run in runs]
+        print(f"{f'{100 * mark:.0f}%':<16}" + "".join(f"{cell:>14}" for cell in row))
+    print(f"{'furthest away':<16}" + "".join(f"{f'{100 * run['furthest']:.1f} cm':>14}" for run in runs))
+    print(f"{'in the air for':<16}" + "".join(f"{f'{run['seconds'] / 60:.1f} min':>14}" for run in runs))
+    print(f"{'crashed':<16}" + "".join(f"{'yes' if run['crashed'] else 'no':>14}" for run in runs))
+    print("\nat each battery level: the distance from the target, averaged over the five seconds before it.")
+    print("furthest away: the furthest from the target at any moment after the first 10 s.")
 
 
 KNOCK_AT = 8.0  # s into the episode: long enough for either pilot to be hovering steadily
@@ -554,6 +598,8 @@ def main() -> None:
     parser.add_argument("--spawn-speed", type=float, default=None, help="scoring: throw it in at up to this speed (m/s)")
     parser.add_argument("--wind", type=float, default=0.0, help="wind of up to this speed (m/s), new every episode")
     parser.add_argument("--charge", type=float, default=1.0, help="scoring a hover: how full the battery starts (0.5 = half)")
+    parser.add_argument("--whole-battery", action="store_true", help="scoring: one hover until the battery is flat")
+    parser.add_argument("--drain", type=float, default=1.0, help="--whole-battery: use it up this many times as fast")
     parser.add_argument("--turn", action="store_true", help="scoring: face a new heading, then look right round")
     parser.add_argument("--knock", action="store_true", help="scoring: knocked hard in mid-hover, how soon is it back?")
     parser.add_argument("--mission", action="store_true", help="cross a seeded obstacle course on a planned path")
@@ -578,7 +624,9 @@ def main() -> None:
             print("(exploring needs a pilot that can turn to look where it is told. This network was not taught to,")
             print(" so only the PID controller flies.)\n")
         pilots = [pilot for pilot in pilots if pilot.can_look]
-    if args.episodes:
+    if args.whole_battery:
+        score_battery(pilots, 1000 if args.seed is None else args.seed, args.drain)
+    elif args.episodes:
         seed = 1000 if args.seed is None else args.seed
         if args.mission:
             score_missions(pilots, args.episodes, seed, args.terrain, args.explore, args.wind)

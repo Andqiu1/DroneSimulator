@@ -4,7 +4,7 @@
     python train.py --run-name mine --timesteps 500000       # a shorter run
     python train.py --run-name more --resume checkpoints/mine_latest.zip --timesteps 1000000
 
-    # The five lessons, each carrying on from the one before:
+    # The practice lessons, each carrying on from the one before (lesson 6 is taught, not practised: teach.py):
     python train.py --run-name exact --timesteps 3000000
     python train.py --run-name brake --resume checkpoints/exact_latest.zip --start-noise 0.08 --lr 0.000165 \
                     --spawn-radius 1.5 --spawn-speed 2.0 --terrain any --timesteps 3000000
@@ -14,6 +14,7 @@
                     --spawn-radius 1.5 --spawn-speed 2.0 --terrain any --max-wind 4 --timesteps 4000000
     python train.py --run-name steady --resume checkpoints/look_latest.zip --start-noise 0.05 --lr 0.0001 --turning 0.5 \
                     --spawn-radius 1.5 --spawn-speed 2.0 --terrain any --max-wind 4 --timesteps 2500000
+    python teach.py --student checkpoints/steady_latest.zip --run-name taught
 
 Without --run-name the run is called "hover", and overwrites checkpoints/hover_latest.zip.
 
@@ -169,6 +170,55 @@ class WindCurriculum(BaseCallback):
         self.logger.record("curriculum/wind", wind)
 
 
+def lowest_charge(lowest: float, progress: float, start: float = 0.0, end: float = 0.5) -> float:
+    """The battery curriculum: how empty a battery an episode may start on, this far through the run.
+
+    Full (1.0) at ``start``, sliding steadily down to ``lowest`` at ``end``,
+    and staying there. With ``end`` no later than ``start`` there is no
+    slide: every level from the first step.
+    """
+    if end <= start:
+        return lowest
+    fraction = float(np.clip((progress - start) / max(1e-9, end - start), 0.0, 1.0))
+    return 1.0 + fraction * (lowest - 1.0)
+
+
+class BatteryCurriculum(BaseCallback):
+    """Starts every episode on a full battery, then lets it start on emptier and emptier ones.
+
+    A part-used battery has a lower voltage, so the same throttle lifts less.
+    Thrown in at the deep end (any charge from the first step), the network
+    spends most of its time hanging a metre below its target, where the
+    reward is almost flat and there is little to learn from. So the lowest
+    charge an episode may start on slides down from full, reaching
+    ``lowest`` halfway through the run: the drone is always practising just
+    beyond what it can already do, close to its target, where every
+    centimetre counts. With ``lowest = 1`` (the default) the battery is
+    always full.
+
+    (For a network that has never flown on a part-used battery, even this was
+    far too slow: see teach.py, which shows it what to do instead. A network
+    that has had that lesson can practise on every level from the first step:
+    ``end = 0``.)
+    """
+
+    def __init__(self, lowest: float, total_timesteps: int, start: float = 0.0, end: float = 0.5):
+        super().__init__()
+        self.lowest, self.total, self.start, self.end = lowest, total_timesteps, start, end
+        self._first = None
+
+    def _on_step(self) -> bool:
+        return True
+
+    def _on_rollout_start(self) -> None:
+        if self._first is None:
+            self._first = self.num_timesteps
+        progress = (self.num_timesteps - self._first) / max(1, self.total)
+        lowest = lowest_charge(self.lowest, progress, self.start, self.end)
+        self.training_env.env_method("set_battery_practice", lowest)
+        self.logger.record("curriculum/lowest_charge", lowest)
+
+
 def sliding_rate(start: float, end: float, already: list[int], timesteps: int):
     """The learning rate for a run of ``timesteps`` steps: ``start`` at its beginning, sliding to ``end``.
 
@@ -258,7 +308,12 @@ def main() -> None:
     )  # fmt: skip
     parser.add_argument(
         "--low-battery", type=float, default=1.0, metavar="LOWEST",
-        help="practise on a part-used battery: every episode starts between this charge and full (0.2 = from 20%%)",
+        help="practise on a part-used battery: episodes start anywhere between this charge and full (0.05 = from 5%%)",
+    )  # fmt: skip
+    parser.add_argument(
+        "--battery-ramp", type=float, default=0.5, metavar="SHARE",
+        help="with --low-battery: the share of the run over which the lowest charge slides down from full "
+        "(0.5 = it gets there halfway through; 0 = every level from the first step)",
     )  # fmt: skip
     parser.add_argument(
         "--terrain", default="scatter", choices=TERRAINS,
@@ -279,7 +334,6 @@ def main() -> None:
     # already scaled by the environment, so they are left alone.)
     venv.env_method("set_terrain", args.terrain)
     venv.env_method("set_turning_practice", args.turning > 0.0, args.turning)
-    venv.env_method("set_battery_practice", args.low_battery)
     stats_path = reward_stats_file(args.resume) if args.resume else None
     if stats_path and stats_path.exists():
         venv = load_reward_stats(stats_path, venv)
@@ -334,6 +388,7 @@ def main() -> None:
             EpisodeStats(),
             SpawnCurriculum(args.spawn_radius, args.spawn_speed, args.timesteps, *widen),
             WindCurriculum(args.max_wind, args.timesteps),
+            BatteryCurriculum(args.low_battery, args.timesteps, end=args.battery_ramp),
             CalmDown(args.final_noise, args.timesteps, *calm),
             CheckpointCallback(
                 save_freq=max(1, args.checkpoint_every // args.n_envs),

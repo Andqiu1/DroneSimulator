@@ -11,9 +11,10 @@ room it has been told nothing about, using only its camera.
 - **A flight controller** (classical PID) keeps it level, holds it on the spot,
   leans against a wind it can feel, and flies it where it is told. This is the
   baseline, and it is what flies the game.
-- **A neural network**, trained with PPO in five lessons, does the same job
-  from nothing but its sensor readings: hover, fly in and stop dead, hold
-  against wind, and turn its nose where it is told. See [Results](#results).
+- **A neural network**, trained in six lessons, does the same job from nothing
+  but its sensor readings: hover, fly in and stop dead, hold against wind,
+  turn its nose where it is told, and do all of it on any battery from full
+  down to nearly flat. See [Results](#results).
 - **Obstacle courses grown from a seed number**: pillars, walls with doorways,
   hills. The same number always builds the same course. See
   [Courses from a seed](#courses-from-a-seed).
@@ -111,6 +112,8 @@ Run the tests:
 `play_manual.py` is a small game. The drone starts standing on a pad with its
 motors off. Hold `Space` to take off, fly to the green pad and land on it. The
 column of light and the green marker on the compass show where the pad is.
+Keep an eye on the battery: when it runs low, land on the yellow charging
+station for five seconds.
 
 Every room is a numbered obstacle course (the number is at the top left). `N`
 moves on to the next one.
@@ -127,7 +130,7 @@ moves on to the next one.
 | `V` | Switch between third person and first person |
 | `B` | Room view: stand outside and look in. `[` and `]` walk around the room |
 | `1` / `2` | Easy / Sport flying (see below) |
-| `F` | Autopilot: the computer plans a path, flies it and lands. Any flight key takes over again |
+| `F` | Autopilot: the computer plans a path, flies it and lands, and goes to charge when the battery is low. Any flight key takes over again |
 | `P` | Show or hide the planned path to the pad (the yellow line) |
 | `R` | Put the drone back on its pad. After a crash: bring out the next drone |
 | `N` | New game on the next course |
@@ -163,6 +166,31 @@ touchdown (full marks at 0.3 m/s or slower), for landing in the middle, and for
 getting there within 10 seconds. A new pad then appears. The third crash ends
 the game.
 
+**The battery.** The game's drone carries a small battery: a full one lasts
+about two and a half minutes of flying. (The real one would last a quarter of
+an hour, which is a long time to wait for something to happen.) The level is
+shown at the top right, and at the bottom of the panel with the voltage. Below
+25% the screen tells you to go and charge.
+
+Every course has one **charging station**: the yellow pad with the lightning
+bolt, drawn in yellow on the map too. Land on it and stay there. The battery
+fills at a steady rate and is full five seconds after you touch down, however
+empty it was. The screen counts up and says when it is full.
+
+- Landing on the station scores nothing and costs nothing.
+- Take off early and you keep what the battery has taken on.
+- Hovering over the station does nothing. The legs have to be on the pad.
+- If the battery runs out in the air, the motors stop, the drone falls, and
+  that drone is lost. A drone standing on the floor with a flat battery is
+  lost too, unless it is standing on the station.
+
+As a battery empties its voltage falls and the motors get weaker. The flight
+controller makes up for that by itself, so the drone handles the same, with
+less power to spare: at full throttle a full battery lifts 2.3 times the
+drone's weight, and a nearly flat one about 1.5 times.
+
+![Charging](docs/game_charging.png)
+
 **Views.** In both views the viewer is fixed to the drone and turns exactly as
 the drone turns, so "forward" is always into the screen.
 
@@ -196,16 +224,21 @@ simulator.
 **The autopilot** (`F`) uses the planner described under
 [Finding a path](#finding-a-path): it takes off, follows the yellow line round
 the obstacles and lands on the pad, steering with the same forward, sideways,
-climb and turn controls as your keys. In 20 one-minute games across all five
-kinds of course it made 214 deliveries without a crash.
+climb and turn controls as your keys. When the battery falls below 30% it
+breaks off, flies to the charging station, lands there, waits the five seconds
+for a full battery and goes back to work. In 20 six-minute games across all
+five kinds of course it made 1,174 deliveries and charged 60 times without
+losing a drone, and its battery never fell below 25%.
 
-![The autopilot flying course 12](docs/game_autopilot.png)
+![The autopilot taking off on course 10. The yellow line is its plan: through the window in the wall, to the pad](docs/game_autopilot.png)
 
 Options: `--view first`, `--mode sport`, `--mouse 0.3` (mouse sensitivity),
 `--seed 7` (start on course 7), `--terrain hills` (what the courses are made
 of: `scatter`, `pillars`, `walls`, `hills`, `mixed`, or `any`, the default),
 `--obstacles 8` (how much to build; 0 is an empty room), `--drones 5`,
-`--no-noise` (perfect sensors), `--demo` (the autopilot flies from the start).
+`--drain 3` (how many times faster than a real battery the game's runs down:
+6 unless told otherwise, 1 for a real one), `--no-noise` (perfect sensors),
+`--demo` (the autopilot flies from the start).
 
 On Windows, pressing `Shift` five times in a row brings up the "Sticky Keys"
 offer. Say no and switch that shortcut off (Settings, Accessibility, Keyboard),
@@ -367,7 +400,8 @@ controllers/
 models/
   custom_drone_net.py    the network's CNN + MLP "front end"
 play_manual.py     fly it yourself: the game
-train.py           train a network with PPO
+train.py           train a network by practice (PPO, reinforcement learning)
+teach.py           teach a network by showing it what a teacher does (imitation learning)
 evaluate.py        watch or score a pilot: hovering, missions, exploring
 plot_training.py   draw the learning curves from a training run
 checkpoints/       the supplied network (hover_latest.zip), and lessons/ with the network after each lesson
@@ -425,7 +459,8 @@ at 62.7% and the rear at 61.5%. With equal throttle the nose slowly drops.
   0.016 N·m per newton of thrust, plus a kick whenever it changes speed.
 - **Spinning propellers act as gyroscopes** and resist being tilted.
 - **Battery.** A 4-cell 2200 mAh pack. Voltage sags under load and as it
-  drains, and thrust falls with it. Hovering draws 130 W (about 17 minutes).
+  drains, and thrust falls with it. Hovering draws 130 W, which empties a full
+  battery in just under 15 minutes.
 - **Air.** Body drag that depends on which way the drone is moving (flat-on is
   draggier than edge-on), rotor drag, and damping of spin. All of it uses speed
   relative to the air, so wind is simply air that moves.
@@ -440,6 +475,11 @@ at 62.7% and the rear at 61.5%. With equal throttle the nose slowly drops.
   The four ends of the two skids are stiff springs with dampers: the floor
   pushes back harder the deeper and the faster a foot goes into it, and
   friction resists sliding. The drone's weight squashes the legs by 2 mm.
+- **Charging station** (`env/drone_env.py`; only where one has been put, as
+  in the game). A round pad on the floor, half a metre in radius. While the
+  drone stands on it, the battery fills at a steady rate and is full after
+  five seconds, however empty it was. A real battery takes most of an hour.
+  This is the game's short cut.
 
 ## The sensors
 
@@ -618,7 +658,7 @@ Three choices matter:
    it was switched off for real flying. Shrinking the jitter late in training
    lets the network re-learn the exact hover throttle.
 
-**Five lessons.** The network is taught in stages, each carrying on from the
+**Six lessons.** The network is taught in stages, each carrying on from the
 network the stage before produced. This is called a *curriculum*: learn the
 easy version first, then make it harder.
 
@@ -629,6 +669,7 @@ easy version first, then make it harder.
 | 3. `windy` | The same, in wind that rises to 4 m/s with gusts | `train.py --run-name windy --resume checkpoints/brake_latest.zip --start-noise 0.08 --lr 0.000138 --spawn-radius 1.5 --spawn-speed 2.0 --terrain any --max-wind 4 --timesteps 4000000` |
 | 4. `look` | The same, and every few seconds a new heading to face, or a request to keep turning. Leaning hard and losing height now cost extra | `train.py --run-name look --resume checkpoints/windy_latest.zip --start-noise 0.08 --lr 0.0002 --turning --spawn-radius 1.5 --spawn-speed 2.0 --terrain any --max-wind 4 --timesteps 4000000` |
 | 5. `steady` | Lesson 4 again, but with turning practice in only half of the episodes. The other half are left alone, so that a long, undisturbed hover is practised again | `train.py --run-name steady --resume checkpoints/look_latest.zip --start-noise 0.05 --lr 0.0001 --turning 0.5 --spawn-radius 1.5 --spawn-speed 2.0 --terrain any --max-wind 4 --timesteps 2500000` |
+| 6. `taught` | Everything so far, on any battery from full down to 5%. This lesson is not practice: a teacher shows the network what to do (see below) | `teach.py --student checkpoints/steady_latest.zip --run-name taught` |
 
 Within a lesson the difficulty is also turned up gradually: the throws widen
 over the first quarter of the run, and the wind stays at zero for the first
@@ -647,6 +688,43 @@ Lesson 5 exists because lesson 4 had a flaw: while it taught the network to
 turn, it let it forget how to hover exactly. What went wrong, and why half
 the practice works better than all of it, is told under
 [How it learned](#how-it-learned).
+
+**Lesson 6 is a different kind of lesson.** Lessons 1 to 5 are practice: the
+network tries things, and whatever earns reward is kept. Practice turned out
+to be a very slow way to learn one thing: to push the throttles up as the
+battery runs down. Millions of steps of it helped a little on low batteries
+and made a full one worse (the story is under
+[How it learned](#how-it-learned)). So `teach.py` shows the network instead.
+A *teacher* flies, and the network (the *student*) learns to give the
+teacher's answers. This is called *imitation learning*. It is supervised
+learning: for every moment there is a right answer to copy.
+
+The teacher is the network itself as lesson 5 left it, which flies well on a
+full battery and on nothing else, with two bits of help:
+
+- it is shown a full battery whatever the real one says, and its rotors
+  turning as fast as they would have to on a full battery;
+- its throttles are then topped up by as much as the real battery calls for:
+  10% more at 60% charge, 22% more at 20%, 27% more at 5%
+  (`battery_boost` in `env/factory.py`).
+
+So the teacher flies on any battery just as lesson 5's network flies on a
+full one. The student is shown the real readings, and has to come up with the
+teacher's throttles by itself.
+
+The lesson goes in rounds of 120,000 steps. In the first round the teacher
+flies. In the others the student flies, a little clumsily on purpose, and the
+teacher only says what it would have done at each moment. So the student also
+learns what to do in places the teacher would never have got itself into.
+After each round the network is nudged towards the teacher's answers for
+everything seen so far.
+
+Lesson 6 was six rounds, in two runs of `teach.py`: the three rounds in the
+table, then three more with smaller steps, to copy the teacher more exactly
+(`teach.py --student checkpoints/taught_latest.zip --teacher checkpoints/steady_latest.zip --run-name taught2 --rounds 3 --epochs 6 --lr 0.00005 --seed 1`).
+Together they took 42 minutes.
+`teach.py --student checkpoints/steady_latest.zip --try-teacher 20` scores
+the teacher by itself.
 
 The network each lesson ended with is kept in `checkpoints/lessons/`, together
 with the reward statistics `--resume` needs. So any lesson can be run again
@@ -671,7 +749,7 @@ Useful options:
 | `--start-noise 0.08` | exploration noise to start with, when resuming for a new lesson |
 | `--lr 0.00015` | learning rate at the start of the run (0.0003 unless told otherwise) |
 | `--turning` | practise pointing the nose where it is told: every few seconds a new heading to face, or "keep turning". `--turning 0.5` does this in half of the episodes and leaves the rest as plain hovering |
-| `--low-battery 0.2` | practise on a part-used battery: every episode starts somewhere between 20% charge and full. Without it every episode starts full |
+| `--low-battery 0.05` | practise on a part-used battery: episodes start somewhere between 5% charge and full. Without it every episode starts full. The lowest charge slides down from full over the first half of the run; `--battery-ramp 0` starts on every level at once |
 | `--run-name windy` | names the log folder and the checkpoints |
 
 While it trains, `python plot_training.py` draws the learning curves into
@@ -684,36 +762,37 @@ one run of each, on noisy sensors, with the same episodes for every pilot.
 
 The network as it was at the end of each lesson is kept in
 `checkpoints/lessons/` (`1_exact.zip`, `2_brake.zip`, `3_windy.zip`,
-`4_look.zip`, `5_steady.zip`), so every row below can be flown again: put that
-file in place of `checkpoints/hover_latest.zip` in the command. The supplied
-network, `checkpoints/hover_latest.zip`, is the one from lesson 5.
+`4_look.zip`, `5_steady.zip`, `6_taught.zip`), so every row below can be flown
+again: put that file in place of `checkpoints/hover_latest.zip` in the
+command. The supplied network, `checkpoints/hover_latest.zip`, is the one
+from lesson 6.
 
 **In short.** Each lesson added a skill. Lesson 4 paid for its new skill with
-precision, and lesson 5 won most of that back:
+precision, lesson 5 won most of that back, and lesson 6 made all of it work on
+a battery that is not full:
 
-| | Lesson 1 | Lesson 2 | Lesson 3 | Lesson 4 | Lesson 5 | PID |
-| --- | --- | --- | --- | --- | --- | --- |
-| Hovering, still air: distance from the target | 1.8 cm | 1.3 cm | **0.9 cm** | 3.0 cm | 1.4 cm | 1.1 cm |
-| Hovering in a 4 m/s wind | 17.4 cm | 18.9 cm | 12.1 cm | 10.5 cm | 12.3 cm | **7.2 cm** |
-| Path missions crossed, of 20 | 20 | 20 | 18 (2 crashes) | 20 | 20 | 20 |
-| The nearest it came to anything on them | 15 cm | 27 cm | hit something | 10 cm | 6 cm | **32 cm** |
-| Turns its nose where it is told | no | no | no | yes | yes | yes |
-| Unknown courses explored, of 20 | cannot | cannot | cannot | 20 | 20 | 20 |
+| | Lesson 1 | Lesson 2 | Lesson 3 | Lesson 4 | Lesson 5 | Lesson 6 | PID |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Hovering, still air: distance from the target | 1.8 cm | 1.3 cm | **0.9 cm** | 3.0 cm | 1.4 cm | 1.4 cm | 1.1 cm |
+| The same, on a battery that is 60% full | 37 cm | 32 cm | 24 cm | 27 cm | 32 cm | 1.4 cm | **1.1 cm** |
+| Hovering in a 4 m/s wind | 17.4 cm | 18.9 cm | 12.1 cm | 10.5 cm | 12.3 cm | 12.1 cm | **7.2 cm** |
+| Path missions crossed, of 20 | 20 | 20 | 18 (2 crashes) | 20 | 20 | 20 | 20 |
+| The nearest it came to anything on them | 15 cm | 27 cm | hit something | 10 cm | 6 cm | 3 cm | **32 cm** |
+| Turns its nose where it is told | no | no | no | yes | yes | yes | yes |
+| Unknown courses explored, of 20 | cannot | cannot | cannot | 20 | 20 | 20 | 20 |
 
-Lesson 5's network is the one supplied, because it can do everything: hover
+Lesson 6's network is the one supplied, because it can do everything: hover
 within a centimetre or two, hold against wind, turn where it is told, follow
-a path and explore. It is not the best at each thing. Lesson 3's is still the
-most exact hoverer, a little better than the PID in still air. Lesson 2's
-keeps furthest from obstacles on a known path. Lesson 4's holds best in a
-strong wind. And no network keeps its distance from obstacles the way the PID
-does: on the full set of 205 courses lesson 5's network never crashed in still
-air, but it came within 3 cm of something, and following a known path in a
-4 m/s wind it crashed on three of them (see
-[Flying a planned path](#flying-a-planned-path) and [Exploring](#exploring)).
-
-One more thing was found late, and it applies to every network here: all of
-these tests start on a full battery. On a part-used one the network sags
-below its target, 32 cm at 60% charge. See "On a part-used battery" below.
+a path, explore, and do all of that from a full battery down to a nearly flat
+one. It is lesson 5's network taught to read its battery gauge, and on a full
+battery the two fly almost alike. It is not the best at each thing. Lesson
+3's is still the most exact hoverer, a little better than the PID in still
+air. Lesson 2's keeps furthest from obstacles on a known path. Lesson 4's
+holds best in a strong wind. And no network keeps its distance from obstacles
+the way the PID does: on the 20 path missions lesson 6's network passed
+within 3 cm of a wall, and on the same paths in a 4 m/s wind it crashed on two
+(see [Flying a planned path](#flying-a-planned-path) and
+[Exploring](#exploring)).
 
 ### The network against the PID controller
 
@@ -727,6 +806,7 @@ still air (`evaluate.py checkpoints/hover_latest.zip --episodes 30 --seed 5000`)
 | Network after lesson 3 | 0 / 30 | 1856 | 0.9 s | 3.6 cm | 0.9 cm | 1.6 cm | 0.5° |
 | Network after lesson 4 | 0 / 30 | 1613 | 0.9 s | 4.1 cm | 3.0 cm | 13.0 cm | 0.6° |
 | Network after lesson 5 | 0 / 30 | 1756 | 0.9 s | 2.8 cm | 1.4 cm | 3.8 cm | 0.6° |
+| Network after lesson 6 | 0 / 30 | 1752 | 0.9 s | 2.8 cm | 1.4 cm | 3.6 cm | 0.6° |
 | PID controller | 0 / 30 | 1876 | 1.1 s | 3.6 cm | 1.1 cm | 1.6 cm | 0.3° |
 
 "Flies past by" is how far beyond the target the drone goes before coming
@@ -742,6 +822,7 @@ back, along the line it flew in on.
 | Network after lesson 3 | 0 / 30 | 1757 | 1.4 s | 3.8 cm | 1.0 cm | 4.1 cm | 0.5° |
 | Network after lesson 4 | 0 / 30 | 1600 | 1.5 s | 5.1 cm | 1.9 cm | 5.4 cm | 0.6° |
 | Network after lesson 5 | 0 / 30 | 1656 | 1.4 s | 4.0 cm | 1.4 cm | 4.4 cm | 0.5° |
+| Network after lesson 6 | 0 / 30 | 1652 | 1.4 s | 4.4 cm | 1.3 cm | 2.6 cm | 0.5° |
 | PID controller | 0 / 30 | 1803 | 1.6 s | 7.9 cm | 1.1 cm | 1.6 cm | 0.3° |
 
 Thrown in hard, every network stops sooner than the PID and flies past the
@@ -781,6 +862,7 @@ when nobody has asked it to, and two of those are its two worst.
 | Network after lesson 3 | 0 / 20 | 1.0 s | 12.1 cm | 29.1 cm | 5.0 cm | 12.9 cm |
 | Network after lesson 4 | 0 / 20 | 2.6 s | 10.5 cm | 27.5 cm | 4.9 cm | 10.0 cm |
 | Network after lesson 5 | 0 / 20 | 1.5 s | 12.3 cm | 33.3 cm | 3.9 cm | 8.5 cm |
+| Network after lesson 6 | 0 / 20 | 2.0 s | 12.1 cm | 33.0 cm | 4.0 cm | 8.5 cm |
 | PID controller | 0 / 20 | 12.7 s | 7.2 cm | 16.8 cm | 3.6 cm | 8.8 cm |
 
 "Within 15 cm after" is for the 4 m/s wind. Nobody crashed, but lessons 1 and
@@ -802,6 +884,7 @@ spin of up to 4 rad/s (`--knock --episodes 20 --seed 2000`):
 | Network after lesson 3 | 0 / 20 | 30 cm | 47 cm | 0.8 s | 1.0 s | 1.5 cm |
 | Network after lesson 4 | 0 / 20 | 32 cm | 51 cm | 0.9 s | 1.4 s | 2.5 cm |
 | Network after lesson 5 | 0 / 20 | 31 cm | 44 cm | 0.9 s | 1.4 s | 1.9 cm |
+| Network after lesson 6 | 0 / 20 | 31 cm | 52 cm | 0.9 s | 1.4 s | 1.7 cm |
 | PID controller | 0 / 20 | 39 cm | 63 cm | 1.3 s | 1.5 s | 1.1 cm |
 
 Every network is knocked less far than the PID, and in the middle episode it
@@ -816,65 +899,66 @@ is back sooner. (The slowest single recovery in the table is lesson 2's, at
 | Networks after lessons 1 to 3 | were not taught to turn | | | | | | |
 | Network after lesson 4 | 0 / 20 | 12 / 20 | 1.5 s | 6.5° | 9.0 cm | 72° per second | 13.3 cm |
 | Network after lesson 5 | 0 / 20 | 19 / 20 | 1.6 s | 4.5° | 9.5 cm | 92° per second | 9.4 cm |
+| Network after lesson 6 | 0 / 20 | 18 / 20 | 1.2 s | 4.5° | 8.8 cm | 92° per second | 8.8 cm |
 | PID controller | 0 / 20 | 20 / 20 | 1.0 s | 0.5° | 2.9 cm | 107° per second | 3.2 cm |
 
 After lesson 4 the network turned the right way every time and got close,
 6.5° off on average, but in 8 of the 20 trials it did not stay within 10° for
 good. After lesson 5 it stays in 19 of the 20, is 4.5° off, and looks round
-almost as fast as the PID. Both drift about three times as far as the PID
-while they turn. That is good enough to point a camera with a 100° view,
-which is what the skill is for, and it is not as good as the PID.
+almost as fast as the PID. Lesson 6 did not set out to change the turning,
+and hardly did (18 of the 20). All three drift about three times as far as
+the PID while they turn. That is good enough to point a camera with a 100°
+view, which is what the skill is for, and it is not as good as the PID.
 
 **On a part-used battery.** Every test above starts on a full battery. As a
-battery empties its voltage falls, and the same throttle lifts less: hovering
-takes 63% throttle on a full battery, 69% at 60% charge and 75% at 30%. The
-same hover test with the battery already part used (add `--charge 0.6` and so
-on; 20 episodes, final error):
+battery empties its voltage falls, and the same throttle lifts less: a hover
+takes 62% throttle on a full battery, 68% at 60% charge, 76% at 20% and 79%
+at 5%. The same hover test with the battery already part used (add
+`--charge 0.6` and so on; 20 episodes, final error):
 
-| Battery at the start | Network after lesson 5 | PID controller |
-| --- | --- | --- |
-| 100% | 1.5 cm | 1.1 cm |
-| 80% | 8.7 cm | 1.1 cm |
-| 60% | 32.1 cm | 1.1 cm |
-| 40% | 76.1 cm | 1.1 cm |
-| 20% | 135.0 cm | 1.1 cm |
-
-Nothing crashed. The network hangs below its target and stays there. The
-earlier networks are no different: at 60% charge the ones from lessons 1 to 4
-end 37, 32, 24 and 27 cm from the target.
-
-This was found by flying one hover for five minutes instead of 20 seconds.
-The network held within 1.5 cm for two and a half minutes. After three and a
-half it was 7 cm from its target (battery at 78%), and after five, 13 cm
-(69%), nearly all of it downwards. The PID was 1.1 cm from its target the
-whole way.
-
-The reason is the practice again. Every lesson began every episode on a full
-battery, and an episode uses about 2% of it, so no network had ever met a
-lower voltage. The network is told the battery level; it had never had a
-reason to use it. Its drift memory lets it push back a little, and that is
-full by about 80% charge. The PID does not mind, because its height control
-adds up the error for as long as it takes. `train.py --low-battery 0.2`
-starts every episode somewhere between 20% charge and full, so that a lesson
-can teach this.
-
-**A first try at that lesson, not finished.** 1.5 million steps from lesson
-5's network, with that practice (final error, same 20 episodes):
-
-| Battery at the start | Lesson 5 | After the try | PID controller |
+| Battery at the start | Network after lesson 5 | Network after lesson 6 | PID controller |
 | --- | --- | --- | --- |
-| 100% | 1.5 cm | 3.8 cm | 1.1 cm |
-| 80% | 8.7 cm | 3.6 cm | 1.1 cm |
-| 60% | 32.1 cm | 13.0 cm | 1.1 cm |
-| 40% | 76.1 cm | 48.7 cm | 1.1 cm |
-| 20% | 135.0 cm | 111.4 cm | 1.1 cm |
+| 100% | 1.5 cm | 1.4 cm | 1.1 cm |
+| 80% | 8.7 cm | 1.4 cm | 1.1 cm |
+| 60% | 32.1 cm | 1.4 cm | 1.1 cm |
+| 40% | 76.1 cm | 1.3 cm | 1.1 cm |
+| 20% | 135.0 cm | 1.3 cm | 1.1 cm |
+| 5% | 188 cm, and 10 of the 20 crashed | 1.3 cm | 1.0 cm |
 
-It is better from 80% down and worse on a full battery, and it turns a little
-less well (it faced the heading asked for in 15 of 20 trials, where lesson 5
-managed 19). So far it has mostly learned to push harder whatever the battery
-says, more than to read the battery level. On a part-used battery it was
-getting better at every check, slowly. It does not replace lesson 5, and is not in
-the repository; the command is in the [roadmap](#roadmap).
+Before lesson 6, no network had ever started an episode on anything but a
+full battery, and an episode uses about 2% of one. The network is told the
+battery level; it had never had a reason to use it. So every one of them
+hangs below its target once the battery has run down a little: at 60% charge
+the networks from lessons 1 to 4 end 37, 32, 24 and 27 cm from the target.
+The drift memory lets them push back a little, and that is used up by about
+80% charge. The PID does not mind, because its height control adds up the
+error for as long as it takes. Lesson 6 taught the network to read its
+battery gauge. How is under
+[Training the neural network](#training-the-neural-network), and why practice
+alone could not is under [How it learned](#how-it-learned).
+
+**A whole battery in one flight.** One hover, from a full battery until it is
+flat 14.7 minutes later
+(`evaluate.py checkpoints/hover_latest.zip --whole-battery --seed 5000`). The
+distance from the target, averaged over the five seconds before each mark:
+
+| Battery | Time in the air | Network after lesson 5 | Network after lesson 6 | PID controller |
+| --- | --- | --- | --- | --- |
+| 90% | 1.6 min | 1.3 cm | 1.3 cm | 1.5 cm |
+| 80% | 3.2 min | 7.0 cm | 0.8 cm | 0.9 cm |
+| 60% | 6.3 min | 23.0 cm | 1.3 cm | 1.0 cm |
+| 40% | 9.3 min | 67.0 cm | 1.2 cm | 1.1 cm |
+| 20% | 12.1 min | 125.7 cm | 0.7 cm | 1.3 cm |
+| 10% | 13.4 min | 159.4 cm | 1.0 cm | 1.2 cm |
+| 5% | 14.1 min | 175.8 cm | 1.6 cm | 1.5 cm |
+| 2% | 14.5 min | 193.3 cm | 2.0 cm | 1.0 cm |
+
+A flight like this is how the problem was found in the first place: a hover
+of five minutes instead of 20 seconds. Lesson 5's network ends this one almost
+two metres below its target (the target happened to be high enough for it not
+to reach the floor). Lesson 6's network was never more than 4.6 cm from its
+target in the whole flight, and the PID never more than 3.1 cm. Both were
+still holding when the motors stopped.
 
 ### Closing the gap to the PID
 
@@ -908,6 +992,7 @@ waypoint and stop, and the path follower moves the waypoint:
 | Network after lesson 3 | 18 / 20 | 2 | 5.0 s | hit something | 1.9 cm | 2.4 cm |
 | Network after lesson 4 | 20 / 20 | 0 | 5.5 s | 10 cm | 3.5 cm | 4.0 cm |
 | Network after lesson 5 | 20 / 20 | 0 | 5.0 s | 6 cm | 5.2 cm | 5.2 cm |
+| Network after lesson 6 | 20 / 20 | 0 | 4.8 s | 3 cm | 4.9 cm | 5.6 cm |
 | PID controller | 20 / 20 | 0 | 5.2 s | 32 cm | 5.4 cm | 2.5 cm |
 
 Lesson 2 practised among obstacles of every kind, and it shows here: the
@@ -937,6 +1022,7 @@ same (33° and 24 cm). Both still pass closer to things than lesson 2 did.
 | Network after lesson 3 | 18 / 20 | 2 | 0 | 9.3 s | hit something | 13.0 cm |
 | Network after lesson 4 | 18 / 20 | 2 | 0 | 8.8 s | hit something | 11.4 cm |
 | Network after lesson 5 | 19 / 20 | 1 | 0 | 7.5 s | hit something | 14.0 cm |
+| Network after lesson 6 | 18 / 20 | 2 | 0 | 7.3 s | hit something | 13.9 cm |
 | PID controller | 20 / 20 | 0 | 0 | 6.1 s | 23 cm | 11.0 cm |
 
 No network is safe on a path in strong wind. They learned to hover in wind,
@@ -983,15 +1069,18 @@ and with `--wind 4`):
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | Network after lesson 4 | still | 20 / 20 | 0 | 0 | 7.3 s | 14 cm | 5.0 cm | 3.1 |
 | Network after lesson 5 | still | 20 / 20 | 0 | 0 | 6.9 s | 6 cm | 6.0 cm | 2.7 |
+| Network after lesson 6 | still | 20 / 20 | 0 | 0 | 7.0 s | 23 cm | 5.6 cm | 2.8 |
 | PID controller | still | 20 / 20 | 0 | 0 | 7.6 s | 32 cm | 2.4 cm | 3.1 |
 | Network after lesson 4 | 4 m/s wind | 20 / 20 | 0 | 0 | 10.2 s | 10 cm | 14.0 cm | 2.6 |
 | Network after lesson 5 | 4 m/s wind | 20 / 20 | 0 | 0 | 10.6 s | 13 cm | 13.1 cm | 3.1 |
+| Network after lesson 6 | 4 m/s wind | 20 / 20 | 0 | 0 | 11.8 s | 9 cm | 12.6 cm | 3.0 |
 | PID controller | 4 m/s wind | 20 / 20 | 0 | 0 | 10.9 s | 20 cm | 11.6 cm | 2.7 |
 
 This is the whole project working together: a neural network turning sensor
 readings into four throttles, a map it builds from its own camera, and a
-planner that only sends it where the camera has looked. Both networks are a
-little quicker than the PID, and both pass much closer to the obstacles.
+planner that only sends it where the camera has looked. In still air the
+networks are a little quicker than the PID, and they pass closer to the
+obstacles.
 
 **On all 205 courses.** Twenty courses are not many, so both of the networks
 that can turn flew the full set as well, exploring and with the map known.
@@ -1078,7 +1167,8 @@ Some hand-built rooms, to see what it does when it gets hard (PID controller):
 
 The dotted lines mark where each lesson begins. The reward dips at the start
 of a lesson because the task has just been made harder, and because the
-exploration noise has been turned back up.
+exploration noise has been turned back up. Lesson 6 is not in the picture: it
+was taught, not practised, so it has no reward to plot.
 
 Most of the downhill in this picture is the task getting harder, not the
 network getting worse. The reward slides down through lesson 3 because the
@@ -1176,12 +1266,90 @@ half the practice. It got better. (The two
 runs also differed a little in learning rate and noise, so this is good
 evidence for the explanation, not proof of it.)
 
+**Lesson 6: what practice could not do.** After lesson 5 the network sagged
+below its target on any battery that was not full (see
+[On a part-used battery](#the-network-against-the-pid-controller)), because
+no lesson had ever started an episode on one. The obvious cure was more
+practice, with part-used batteries in it (`train.py --low-battery`). It was
+tried twice, both times starting from lesson 5's network.
+
+- *First try*: 1.5 million steps, every episode starting anywhere between 20%
+  charge and full.
+- *Second try*: a gentler start. Full batteries only at first, with the
+  lowest starting charge sliding down to 5% over 2.5 million steps, then
+  every level. It was meant to run for 5 million steps and was stopped after
+  3.7 million.
+
+The same hover test as before (20 episodes, final error), for both tries:
+
+| Battery at the start | Lesson 5 | First try | Second try, after 3.5 million steps | PID controller |
+| --- | --- | --- | --- | --- |
+| 100% | 1.5 cm | 3.8 cm | 4.8 cm | 1.1 cm |
+| 80% | 8.7 cm | 3.6 cm | 2.3 cm | 1.1 cm |
+| 60% | 32.1 cm | 13.0 cm | 3.3 cm | 1.1 cm |
+| 40% | 76.1 cm | 48.7 cm | 16.4 cm | 1.1 cm |
+| 20% | 135.0 cm | 111.4 cm | 38.9 cm | 1.1 cm |
+| 5% | 188 cm, half of them crashed | not tried | 65.9 cm | 1.0 cm |
+
+Both were getting better on low batteries, slowly, and both were paying for
+it on a full one: the second try's worst full-battery episode ended 24 cm
+from its target, and while turning on the spot it drifted twice as far as
+lesson 5's network (19 cm against 9.5 cm).
+
+One measurement showed what was going on. Take the network hovering on its
+target, change nothing but the battery reading it is shown, and see how much
+throttle it gives. A hover needs 62% throttle on a full battery, 68% at 60%
+charge and 76% at 20%:
+
+| Network | Throttle on a full battery | Extra it gives at 60% charge | Extra it gives at 20% charge |
+| --- | --- | --- | --- |
+| What a hover needs | 62.1% | +6.2% | +13.7% |
+| Lesson 5 | 62.2% | +0.6% | −0.3% |
+| Second try, after 1.25 million steps | 65.0% | +1.7% | +1.6% |
+| Second try, after 2.5 million steps | 64.2% | +1.7% | +2.1% |
+| Second try, after 3.5 million steps | 67.8% | +1.2% | +1.7% |
+
+The network was hardly reading the battery gauge at all, and it was not
+getting better at it: about a quarter of the extra throttle needed at 60%
+charge and an eighth at 20%, and no more after 3.5 million steps than after
+1.25 million. What it had learned instead was to push harder on *every* battery,
+a full one included (67.8% where 62.1% is needed), and to lean on its drift
+memory to take the difference back. That is why a full battery got worse as
+low ones got better.
+
+The reason is in how PPO explores. It jitters each of the four throttles at
+random, sixty times a second, by a few percent. What a low battery calls for
+is the opposite kind of change: the same extra push on all four motors, held
+for the whole flight. Jitter hardly ever does that by chance, and when it
+comes close, the pay-off is a centimetre gained some seconds later, in an
+episode that is also being thrown about by wind. On a full battery the
+network never had to find its hover throttle like this. It was given it: its
+outputs are corrections around hover throttle (the first of the three choices
+under [Training the neural network](#training-the-neural-network)), and that
+hover throttle is the one for a full battery.
+
+So lesson 6 shows it the answer instead (`teach.py`; how the teacher is made
+is described under [Training the neural network](#training-the-neural-network)).
+The teacher is lesson 5's network with its throttles topped up for the
+battery. It hovers 1.3 or 1.4 cm from its target at every charge from full
+down to 5%, which is as well as lesson 5's network hovers on a full battery.
+Before the lesson the student's throttles were typically 10.2% of full
+throttle away from the teacher's. After the first round they were 1.3% away,
+and after the third 0.8%. Flying by itself, with nothing topping anything
+up, that network already hovered 1.2 to 1.5 cm from its target at every
+battery level. But on the 20 path missions it clipped a wall, on the course
+where lesson 5's network had passed 6 cm clear. So it was given three more
+rounds with smaller steps, which brought the copying to 0.6%. That network
+crossed all 20, and it is the one kept. Its scores are under
+[Results](#results).
+
 **Speed.** One simulator runs about 2,100 steps per second on one core.
 Training with 12 simulators managed 650 to 900 steps per second overall with
 the laptop to itself; the laptop slows to roughly 60% speed when hot. The five
-lessons (3, 3, 4, 4 and 2.5 million steps) took 81, 72, 94, 101 and 57 minutes
-on a laptop that was also busy with other work: six and three-quarter hours
-in all.
+practice lessons (3, 3, 4, 4 and 2.5 million steps) took 81, 72, 94, 101 and
+57 minutes on a laptop that was also busy with other work: six and
+three-quarter hours in all. Lesson 6, the taught one, took 42 minutes for its
+720,000 steps.
 
 The game runs the physics 60 times a second. Without a window, on an idle
 laptop, flying and drawing one frame takes about 5 ms in the game. Watching
@@ -1198,7 +1366,7 @@ missed before drawing the next one, so the drone always flies at real speed.
 
 ## Tests
 
-`pytest` runs 410 checks (three to ten minutes on a laptop). Some of what they
+`pytest` runs 464 checks (ten to twenty minutes on a laptop). Some of what they
 pin down:
 
 - Free fall matches the textbook; a tumbling drone conserves angular momentum.
@@ -1249,42 +1417,27 @@ pin down:
   network turns to face where it is told, crosses known courses (two of them
   the ones an earlier network crashed on) and explores courses it was told
   nothing about.
-- Looking round is counted by how far the drone has really turned. A drone
-  that is asked to look round and does not turn is not credited with a look.
-- Turning when asked earns more reward than ignoring the request, by a clear
-  margin, both for "face this way" and for "keep turning".
-- A saved network that is given new inputs flies exactly as it did before.
-- The network kept from each lesson still loads and hovers. The supplied
-  network turns to face where it is told, crosses known courses (two of them
-  the ones an earlier network crashed on) and explores courses it was told
-  nothing about.
-- Looking round is counted by how far the drone has really turned. A drone
-  that is asked to look round and does not turn is not credited with a look.
-- Turning when asked earns more reward than ignoring the request, by a clear
-  margin, both for "face this way" and for "keep turning".
-- A saved network that is given new inputs flies exactly as it did before.
-- The network kept from each lesson still loads and hovers. The supplied
-  network turns to face where it is told, crosses known courses (two of them
-  the ones an earlier network crashed on) and explores courses it was told
-  nothing about.
-- Looking round is counted by how far the drone has really turned. A drone
-  that is asked to look round and does not turn is not credited with a look.
-- Turning when asked earns more reward than ignoring the request, by a clear
-  margin, both for "face this way" and for "keep turning".
-- A saved network that is given new inputs flies exactly as it did before.
-- The network kept from each lesson still loads and hovers. The supplied
-  network turns to face where it is told, crosses known courses (two of them
-  the ones an earlier network crashed on) and explores courses it was told
-  nothing about.
-- Looking round is counted by how far the drone has really turned. A drone
-  that is asked to look round and does not turn is not credited with a look.
-- Turning when asked earns more reward than ignoring the request, by a clear
-  margin, both for "face this way" and for "keep turning".
-- A saved network that is given new inputs flies exactly as it did before.
-- The network kept from each lesson still loads and hovers. The supplied
-  network turns to face where it is told, crosses known courses (two of them
-  the ones an earlier network crashed on) and explores courses it was told
-  nothing about.
+- Five seconds standing on the charging station fill the battery from any
+  level, a flat one included. Hovering over the station, standing beside it,
+  or a room without one: no charge. No course is ever built on top of it.
+- In the game every course has a charging station on clear floor, in the same
+  place every time, and no pad is ever put on it. Landing on it scores
+  nothing. Running out of battery in the air costs a drone.
+- The autopilot, started with a low battery, charges first and then goes back
+  to delivering. Over five minutes of play, which is two batteries' worth, it
+  never lets the battery fall below 15%.
+- Battery practice in training starts on full batteries and reaches the lowest
+  charge halfway through the run.
+- The teacher of lesson 6 gives the network's own answers on a full battery.
+  On a low one it pushes the throttles up by just what the missing voltage
+  takes away, and it holds its place at 30% and at 5% charge, where the
+  network alone sags half a metre or more.
+- A student that copies the teacher ends up closer to its answers than it
+  began, and the teacher is not changed by being copied.
+- The supplied network holds its place within 5 cm on a battery that is 60%,
+  20% and 5% full, and within 8 cm through a whole battery from full to flat.
+  The network from the lesson before ends that flight more than half a metre
+  low.
 
 ## Changes from the original brief
 
@@ -1301,27 +1454,23 @@ pin down:
 - **The network does not plan.** Planning (A\*) and mapping are ordinary
   programs. The network's job is the flying: turning "go there" into four
   throttles.
-- **`play_manual.py` is a game** (take off, land on pads, score) with first and
-  third person views, numbered courses and an autopilot, not only a test
-  flight.
+- **`play_manual.py` is a game** (take off, land on pads, score, recharge)
+  with first and third person views, numbered courses and an autopilot, not
+  only a test flight.
+- **One lesson is not reinforcement learning.** Lessons 1 to 5 are PPO, as
+  the brief asked. Lesson 6 (flying on a part-used battery) is taught by
+  imitation, because practice alone was far too slow at it.
 
 ## Roadmap
 
 What could come next (there is no fixed schedule):
 
-1. **Flying a whole battery.** Every network here was only ever taught on a
-   full battery, and sags below its target as the battery empties (32 cm at
-   60% charge). The practice for it exists (`train.py --low-battery 0.2`), and
-   the PID shows it can be done: it hovers 1.1 cm from its target at any
-   charge from 20% up. A first try of 1.5 million steps got part of the way
-   (13 cm at 60%) and lost precision on a full battery (3.8 cm). It was
-   `train.py --run-name battery --resume checkpoints/lessons/5_steady.zip
-   --start-noise 0.06 --lr 0.00015 --turning 0.5 --low-battery 0.2
-   --spawn-radius 1.5 --spawn-speed 2.0 --terrain any --max-wind 4
-   --timesteps 1500000`. Things to try: many more steps; a gentler range
-   first (`--low-battery 0.6`); or doing what real flight controllers do and
-   correcting the throttle for the battery voltage before it reaches the
-   motors, so that the same throttle always means the same lift.
+1. **Landing, and charging by itself.** In the game it is the flight
+   controller that lands on the charging station. The network cannot land: in
+   every one of its lessons the floor is a crash, so it has learned to keep
+   away from it. A landing lesson (come down onto a pad gently and stay
+   there) would let the network fly battery after battery by itself, the way
+   the game's autopilot does.
 2. **Keeping its distance.** The network gets where it is going, but it passes
    far closer to obstacles than the PID does: within a few centimetres on some
    courses. At speed it strays 30 cm and more from the planned line, and
@@ -1340,7 +1489,12 @@ What could come next (there is no fixed schedule):
    0.9 cm from its target. Lesson 5 hovers 1.4 cm from it, and in a few
    episodes still turns slowly when nobody has asked it to. A cost for
    turning unasked might close that.
-6. **Use the camera in the network.** The network is given the picture, but
+6. **More lessons by showing.** Lesson 6 took 18 minutes to teach something
+   that hours of practice had not. The same might work wherever a good
+   teacher already exists. The PID controller keeps its distance from
+   obstacles and leans into a wind it can feel, and the network could be
+   shown how it does both.
+7. **Use the camera in the network.** The network is given the picture, but
    nothing in its lessons so far needs it: the planner keeps it away from
    obstacles.
-7. **Moving obstacles**, and a mapper that can forget.
+8. **Moving obstacles**, and a mapper that can forget.

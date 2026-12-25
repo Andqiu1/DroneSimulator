@@ -20,6 +20,7 @@ import numpy as np
 from gymnasium import spaces
 
 from .drone_env import DroneEnv, EnvConfig
+from .dynamics import DroneDynamics
 
 
 def hover_throttle(dyn) -> float:
@@ -34,6 +35,35 @@ def hover_throttle(dyn) -> float:
 def to_throttle(action, hover: float) -> np.ndarray:
     """Network output (-1..1, 0 = hover) -> motor throttles (0..1)."""
     return np.clip(hover + 0.5 * np.asarray(action, dtype=np.float32), 0.0, 1.0)
+
+
+def to_action(throttle, hover: float) -> np.ndarray:
+    """Motor throttles (0..1) -> what the network would have to say to ask for them (-1..1)."""
+    return np.clip((np.asarray(throttle, dtype=np.float32) - hover) / 0.5, -1.0, 1.0)
+
+
+_BOOST: tuple[np.ndarray, np.ndarray] | None = None  # worked out the first time it is asked for
+
+
+def battery_boost(charge):
+    """How many times more throttle a hover takes on a battery this full than on a full one.
+
+    As a battery empties its voltage falls, and the same throttle turns the
+    propellers with less force. To get the same lift the throttle has to go
+    up: by 10% at 60% charge, 22% at 20% and 27% at 5%. The numbers come from
+    the drone's own physics (``DroneDynamics.hover_trim``). ``charge`` is
+    0..1: one number, or an array of them.
+    """
+    global _BOOST
+    if _BOOST is None:
+        charges = np.linspace(0.0, 1.0, 41)
+        needs = []
+        for level in charges:
+            dyn = DroneDynamics()
+            dyn.reset(position=(0.0, 0.0, 1.0), charge=max(float(level), 1e-3))  # (a flat battery lifts nothing at all)
+            needs.append(float(np.mean(dyn.hover_trim())))
+        _BOOST = (charges, np.array(needs) / needs[-1])
+    return np.interp(charge, *_BOOST)
 
 
 class HoverCentredActions(gym.ActionWrapper):

@@ -44,6 +44,7 @@ OBSTACLE = (236, 104, 44)
 TARGET = (70, 255, 100)
 TRAIL = (90, 200, 255)
 PATH = (255, 214, 90)
+CHARGER = (255, 228, 64)  # the charging station
 FOG = (44, 50, 66)  # on the map: parts of the room an exploring drone has not looked at yet
 BODY = (206, 212, 224)
 FRONT_ROTOR = (255, 128, 64)
@@ -62,6 +63,10 @@ LIGHT = (0.30, -0.45, 0.84)  # direction the light comes from (a unit vector)
 
 # Corners of a box are numbered by bits (1 = +x, 2 = +y, 4 = +z); each face
 # lists its corners anticlockwise as seen from outside.
+# A lightning bolt, drawn flat on the floor inside a circle of radius 1.
+_BOLT = np.array(
+    [(0.10, 0.80, 0.0), (-0.42, -0.10, 0.0), (-0.06, -0.10, 0.0), (-0.16, -0.80, 0.0), (0.42, 0.12, 0.0), (0.06, 0.12, 0.0)]
+)
 _BOX_FACES = ([0, 4, 6, 2], [1, 3, 7, 5], [0, 1, 5, 4], [2, 6, 7, 3], [0, 2, 3, 1], [4, 5, 7, 6])
 _UNIT_CIRCLE = np.array([(math.cos(a), math.sin(a), 0.0) for a in np.linspace(0, 2 * math.pi, 16, endpoint=False)])
 _COMPASS = {0: "N", 90: "E", 180: "S", 270: "W"}
@@ -318,6 +323,8 @@ class Renderer:
         self.waypoint_name = "WAYPOINT"  # what the panel calls it
         #: Round markers painted on the floor: (x, y, radius, colour).
         self.pads: list[tuple[float, float, float, tuple[int, int, int]]] = []
+        #: The charging station, painted on the floor with a lightning bolt: (x, y, radius). None for no station.
+        self.charger: tuple[float, float, float] | None = None
         #: (x, y) of a column of light, to show the pilot where to go. None for no beacon.
         self.beacon: tuple[float, float] | None = None
         self.azimuth = math.radians(-22.0)  # room view: where the viewer stands around the room
@@ -386,6 +393,7 @@ class Renderer:
         banner_colour=(255, 96, 96),
         note: str | None = None,
         status=(),
+        note_colour=TEXT,
     ) -> None:
         """Paint one frame (without showing it yet).
 
@@ -417,7 +425,7 @@ class Renderer:
             text = self._cached(banner, self.big, banner_colour)
             self.view.blit(text, text.get_rect(center=(VIEW_W // 2, 110)))
         if note:
-            text = self._cached(note, self.font, TEXT)
+            text = self._cached(note, self.font, note_colour)
             self.view.blit(text, text.get_rect(center=(VIEW_W // 2, 142)))
         # The panel is only repainted on every third frame (20 times a second).
         # Numbers that change 60 times a second are a blur anyway, and the old
@@ -503,6 +511,10 @@ class Renderer:
             dark = tuple(int(0.28 * c) for c in colour)
             proj.polygon(_UNIT_CIRCLE * radius + (x, y, 0.0), dark, colour)
             proj.polygon(_UNIT_CIRCLE * (0.55 * radius) + (x, y, 0.0), None, colour)
+        if self.charger is not None:
+            x, y, radius = self.charger
+            proj.polygon(_UNIT_CIRCLE * radius + (x, y, 0.0), tuple(int(0.28 * c) for c in CHARGER), CHARGER)
+            proj.polygon(_BOLT * (0.8 * radius) + (x, y, 0.0), CHARGER)
         dyn = self.env.dyn
         proj.polygon(_UNIT_CIRCLE * 0.2 + (dyn.x, dyn.y, 0.0), SHADOW)
         if self.show_waypoint:
@@ -871,6 +883,10 @@ class Renderer:
             pygame.draw.lines(screen, PATH, False, [spot(px, py) for px, py, _ in self.path], 1)
         for px, py, radius, colour in self.pads:
             pygame.draw.circle(screen, colour, spot(px, py), max(3, radius * scale), 2)
+        if self.charger is not None:
+            px, py, radius = self.charger
+            pygame.draw.circle(screen, CHARGER, spot(px, py), max(3, radius * scale), 2)
+            pygame.draw.polygon(screen, CHARGER, [spot(px + 0.8 * radius * bx, py + 0.8 * radius * by) for bx, by, _ in _BOLT])
         way = env.readings.to_waypoint
         wx, wy, _ = env.waypoint
         if self.show_waypoint:

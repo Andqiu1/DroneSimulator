@@ -10,7 +10,7 @@ from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
 from env import TELEMETRY_FIELDS
 from env.factory import make_env
 from models import DroneFeatureExtractor
-from train import load_reward_stats, load_to_resume, reward_stats_file, sliding_rate
+from train import load_reward_stats, load_to_resume, lowest_charge, reward_stats_file, sliding_rate
 
 OLD = 23  # telemetry numbers before "which way to face" was added
 
@@ -122,3 +122,16 @@ def test_the_documented_lesson_commands_give_the_rates_the_lessons_were_run_with
 def test_reward_statistics_are_looked_for_next_to_the_network():
     assert reward_stats_file("checkpoints/brake_latest.zip").name == "brake_latest_vecnormalize.pkl"
     assert reward_stats_file("checkpoints/brake_250000_steps.zip").name == "brake_vecnormalize_250000_steps.pkl"
+
+
+def test_the_battery_curriculum_starts_full_and_reaches_the_lowest_charge_halfway():
+    assert lowest_charge(0.05, 0.0) == 1.0  # the lesson starts with what the network knows: a full battery
+    assert lowest_charge(0.05, 0.25) == pytest.approx(0.525)  # sliding steadily
+    assert lowest_charge(0.05, 0.5) == pytest.approx(0.05)
+    assert lowest_charge(0.05, 0.9) == pytest.approx(0.05)  # and the second half practises every level
+    assert all(lowest_charge(1.0, p) == 1.0 for p in (0.0, 0.3, 1.0))  # unless told, the battery is always full
+    steps = [lowest_charge(0.05, p / 20) for p in range(21)]
+    assert steps == sorted(steps, reverse=True)  # it never gets easier again
+    # A network that has been taught to fly on any battery (teach.py) skips the slide: --battery-ramp 0.
+    assert all(lowest_charge(0.05, p, end=0.0) == 0.05 for p in (0.0, 0.01, 0.5, 1.0))
+    assert lowest_charge(1.0, 0.0, end=0.0) == 1.0

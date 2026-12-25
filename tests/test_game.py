@@ -18,14 +18,19 @@ from play_manual import (
     MODE_KEYS,
     MOUSE_TURN,
     PAD_RADIUS,
+    RED,
     SPORT,
     TURN_RATE,
     App,
+    AutoPilot,
     Controls,
     Game,
     demo_pilot,
     read_controls,
 )
+
+from env.drone_env import CHARGER_RADIUS
+from env.rendering import TEXT
 
 HANDS_OFF = Controls()
 
@@ -754,3 +759,155 @@ def test_the_screen_names_the_course(app):
     assert f"course {app.game.course} (scatter)" in shown[-1]["hud"]
     press(app, pygame.K_n, frames=1)
     assert f"course {app.game.course} (scatter)" in shown[-1]["hud"] and app.game.course == 2
+
+
+# ---------------------------------------------------------------- the battery and the charging station
+def on_the_station(game, charge):
+    """Stand the drone on the charging station, motors off, with the battery this full."""
+    room = game.env.world.obstacles.tolist()
+    game.env.reset(options={"on_ground": game.charger, "obstacles": room, "target": (*game.pad, 0.0), "charge": charge})
+    game._stand()
+
+
+@pytest.mark.parametrize("style", TERRAINS)
+def test_every_course_has_a_charging_station_on_clear_floor_away_from_the_pads(style):
+    for seed in range(8):
+        game = Game(seed=seed, terrain=style)
+        station = game.charger
+        assert station is not None and game.env.charger == station
+        assert Game(seed=seed, terrain=style).charger == station  # the same course, the same place
+        assert not game._blocked(*station, clear=PAD_RADIUS + 0.2), f"{style} seed {seed}"
+        assert 0.9 <= station[0] <= 7.1 and 0.9 <= station[1] <= 5.1  # clear of the walls
+        for _ in range(6):  # the first pad, and the next few: none is ever put on the station
+            for pad in (game.home, game.pad):
+                assert math.dist(pad, station) >= 2 * PAD_RADIUS + 0.49, f"{style} seed {seed}"
+            game.home = game.pad
+            game._choose_pad()
+
+
+def test_the_games_battery_lasts_a_couple_of_minutes():
+    game = airborne()
+    full = game.env.dyn.charge
+    play(game, HANDS_OFF, 30.0)
+    used = full - game.env.dyn.charge
+    assert 0.15 < used < 0.25  # about a fifth in half a minute of hovering
+    real = Game(seed=1, obstacles=0, drain=1.0)  # a real battery: six times as long
+    play(real, Controls(up=1), 0.8)
+    play(real, HANDS_OFF, 1.5)
+    full = real.env.dyn.charge
+    play(real, HANDS_OFF, 30.0)
+    assert used / (full - real.env.dyn.charge) == pytest.approx(6.0, rel=0.1)
+
+
+def test_landing_on_the_charging_station_fills_the_battery_and_scores_nothing():
+    game = Game(seed=1, obstacles=0)
+    on_the_station(game, 0.3)
+    play(game, Controls(up=1), 0.8)  # take off...
+    play(game, HANDS_OFF, 1.0)
+    assert game.state == FLYING and not game.env.on_charger
+    for _ in range(8 * 60):  # ...and come straight back down
+        game.update(Controls(up=-1))
+        if game.state == LANDED:
+            break
+    assert game.state == LANDED and game.over_charger
+    assert game.score == 0 and game.deliveries == 0
+    play(game, HANDS_OFF, 1.0)
+    assert game.env.charging and 0.4 < game.env.dyn.charge < 0.7
+    assert game.banner()[0].startswith("CHARGING")
+    play(game, HANDS_OFF, 5.0)
+    assert game.env.dyn.charge == 1.0 and game.message[0] == "FULLY CHARGED"
+    assert game.state == LANDED and game.drones == 3
+    play(game, Controls(up=1), 0.8)  # and off it goes again
+    assert game.state == FLYING
+
+
+def test_the_pilot_is_told_when_the_battery_is_low():
+    game = airborne()
+    assert game.banner()[1] is None
+    game.env.dyn.charge = 0.2
+    play(game, HANDS_OFF, 0.1)
+    note = game.banner()[1]
+    assert "BATTERY LOW (20%)" in note and "charging station" in note
+
+
+def test_running_out_of_battery_in_the_air_loses_the_drone():
+    game = airborne()
+    game.env.dyn.charge = 0.003
+    play(game, HANDS_OFF, 10.0)
+    assert game.state == CRASHED and game.drones == 2
+    assert game.env.dyn.charge == 0.0 and game.banner()[0] == "CRASHED: the battery ran out"
+    game.respawn()  # the next drone comes with a full battery
+    assert game.state == LANDED and game.env.dyn.charge == 1.0 and game.lost_to is None
+
+
+def test_a_drone_standing_with_a_flat_battery_is_lost_unless_it_is_on_the_station():
+    game = Game(seed=1, obstacles=0)
+    game.env.dyn.charge = 0.0
+    play(game, Controls(up=1), 0.5)  # it cannot take off
+    assert game.state == CRASHED and game.banner()[0] == "CRASHED: the battery ran out"
+
+    game = Game(seed=1, obstacles=0)
+    on_the_station(game, 0.0)
+    game.update(Controls(up=1))  # flat: asking to take off does nothing...
+    assert game.state == LANDED and game.env.charging  # ...but the station has started on it
+    play(game, HANDS_OFF, 5.2)
+    assert game.state == LANDED and game.env.dyn.charge == 1.0 and game.drones == 3
+
+
+@pytest.mark.parametrize("style,seed", [("scatter", 1), ("walls", 3), ("hills", 1), ("mixed", 2)])
+def test_the_autopilot_goes_to_charge_when_the_battery_is_low_and_then_carries_on(style, seed):
+    game = Game(seed=seed, terrain=style, obstacles=6)
+    game.env.dyn.charge = 0.34  # nearly time to charge
+    lowest, filled_at, after = 1.0, None, 0
+    for tick in range(75 * 60):
+        game.update(game.autopilot.controls())
+        assert game.state not in (CRASHED, GAME_OVER), f"lost a drone: {game.banner()[0]}"
+        lowest = min(lowest, game.env.dyn.charge)
+        if filled_at is None and game.env.on_charger and game.env.dyn.charge == 1.0:
+            filled_at, after = tick / 60, game.deliveries
+    assert filled_at is not None and filled_at < 45.0  # it went, landed on the station and waited for a full battery
+    assert 0.15 < lowest < AutoPilot.LOW  # without cutting it fine
+    assert game.deliveries >= after + 3 and game.drones == 3  # and then went back to work
+
+
+def test_the_autopilot_flies_two_batteries_worth_on_one_drone():
+    game = Game(seed=5, terrain="any", obstacles=6)
+    lowest, fills, full = 1.0, 0, True
+    for _ in range(300 * 60):  # five minutes: one battery lasts two and a half
+        game.update(game.autopilot.controls())
+        assert game.state not in (CRASHED, GAME_OVER), f"lost a drone: {game.banner()[0]}"
+        lowest = min(lowest, game.env.dyn.charge)
+        now_full = game.env.dyn.charge == 1.0
+        fills += now_full and not full
+        full = now_full
+    assert fills >= 2 and lowest > 0.15
+    assert game.deliveries >= 35 and game.drones == 3
+
+
+def test_the_path_on_the_screen_leads_to_the_station_when_the_battery_is_low():
+    """So the yellow line helps a person flying by hand, too."""
+    game = airborne()
+    game.autopilot.refresh()
+    assert game.autopilot.path[-1][:2] == pytest.approx(game.pad)
+    game.env.dyn.charge = 0.2
+    play(game, HANDS_OFF, 0.1)
+    game.autopilot.refresh()
+    assert game.autopilot.to_charger and game.autopilot.path[-1][:2] == pytest.approx(game.charger)
+
+
+def test_the_screen_shows_the_battery_and_the_charging_station(app):
+    shown = []
+    real = app.renderer.draw
+    app.renderer.draw = lambda **kwargs: shown.append(kwargs) or real(**kwargs)
+    app.frame()
+    assert "BATTERY 100%" in shown[-1]["status"]
+    assert app.renderer.charger == (*app.game.charger, CHARGER_RADIUS)
+    on_the_station(app.game, 0.5)
+    for _ in range(30):
+        app.frame()
+    assert shown[-1]["banner"].startswith("CHARGING") and "BATTERY 5" in shown[-1]["status"][2]
+    assert shown[-1]["note_colour"] == TEXT  # the line under a headline stays plain
+    app.game.env.reset(options={"position": (2.0, 2.0, 1.5), "target": (2.0, 2.0, 1.5), "obstacles": [], "charge": 0.2})
+    app.game.state = FLYING
+    app.frame()
+    assert "BATTERY LOW" in shown[-1]["note"] and shown[-1]["note_colour"] == RED  # a warning on its own is red

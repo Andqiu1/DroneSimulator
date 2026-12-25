@@ -145,6 +145,57 @@ def test_the_supplied_network_crosses_a_known_course(seed):
     assert run["arrived"] and not run["crashed"] and run["error"] < 0.2
 
 
+@pytest.mark.parametrize("charge", [0.6, 0.2, 0.05])
+def test_the_supplied_network_holds_its_place_on_a_part_used_battery(charge):
+    """Lesson 6. Before it, the network hung 30 cm below its target at 60% charge and more than a metre at 20%."""
+    if not os.path.exists(SUPPLIED):
+        pytest.skip("no trained network in checkpoints/")
+    env = DroneEnv()
+    run = fly_episode(env, NetworkPilot(SUPPLIED, env), seed=5000, charge=charge)
+    assert not run["crashed"] and run["error"] < 0.05
+
+
+def test_a_whole_battery_is_one_hover_until_it_is_flat(capsys):
+    from evaluate import BATTERY_MARKS, fly_battery, score_battery
+
+    pilot = PidPilot(DroneEnv())
+    run = fly_battery(pilot, seed=5000, drain=30.0)  # 30 times as fast: half a minute instead of a quarter of an hour
+    assert not run["crashed"] and 25.0 < run["seconds"] < 35.0
+    assert set(run["noted"]) == set(BATTERY_MARKS)  # it was still flying at every mark
+    assert all(run["noted"][mark] < 0.03 for mark in BATTERY_MARKS if mark <= 0.6)  # once it had arrived, it stayed
+    assert run["furthest"] < 0.05
+    assert fly_battery(pilot, seed=5000, drain=30.0) == run  # the same seed is the same flight
+    assert fly_battery(pilot, seed=5000, drain=60.0)["seconds"] < 0.6 * run["seconds"]
+
+    score_battery([pilot], seed=5000, drain=60.0)
+    table = capsys.readouterr().out
+    assert "until it is flat" in table and "PID" in table and "20%" in table and "in the air for" in table
+
+
+def test_the_supplied_network_holds_its_place_for_a_whole_battery():
+    """Lesson 6 again: the network before it ends this flight more than a metre below its target."""
+    from evaluate import fly_battery
+
+    if not os.path.exists(SUPPLIED):
+        pytest.skip("no trained network in checkpoints/")
+    env = DroneEnv()
+    run = fly_battery(NetworkPilot(SUPPLIED, env), seed=5000, drain=30.0)
+    assert not run["crashed"] and run["furthest"] < 0.08
+    assert all(run["noted"][mark] < 0.04 for mark in (0.6, 0.4, 0.2, 0.1, 0.05, 0.02))
+    before = "checkpoints/lessons/5_steady.zip"
+    if os.path.exists(before):
+        assert fly_battery(NetworkPilot(before, env), seed=5000, drain=30.0)["noted"][0.2] > 0.5
+
+
+def test_the_whole_battery_test_runs_from_the_command_line(capsys, monkeypatch):
+    import evaluate
+
+    monkeypatch.setattr("sys.argv", ["evaluate.py", "--pid", "--whole-battery", "--drain", "100", "--seed", "3"])
+    evaluate.main()
+    shown = capsys.readouterr().out
+    assert "used up 100 times as fast" in shown and "furthest away" in shown and "crashed" in shown
+
+
 LESSONS = sorted(glob.glob("checkpoints/lessons/*.zip"))
 
 

@@ -84,6 +84,8 @@ DRIFT_SCALE = 0.5  # m*s; the drift memory is full at this much
 DRIFT_REACH = 0.25  # m; errors bigger than this count as this much
 DRIFT_SPEED = 0.4  # m/s; the drift memory only fills while the drone is slower than this
 LOOK_ROUND = 0.6  # rad; "keep turning" is asked for as a heading always this far ahead of the nose
+CHARGER_RADIUS = 0.5  # m: the charging station is a round pad this big
+CHARGE_SECONDS = 5.0  # s standing on the station for a full battery, however empty it was
 
 
 @dataclass
@@ -205,6 +207,11 @@ class DroneEnv(gym.Env):
         #: How fast the drone was sinking (m/s) the last time its legs met the floor; None if it has not landed yet.
         self.touchdown_speed: float | None = None
         self._sink_rate = 0.0
+        #: Where the charging station is on the floor, (x, y). None: this room has none. (Needs ``landing``.)
+        self.charger: tuple[float, float] | None = None
+        self._on_charger = False  # standing on it right now?
+        self._charge_from = 1.0  # how full the battery was when the drone touched down on it
+        self._charge_time = 0.0  # s it has stood there since
         self._prev_action = np.zeros(4)
         self._prev_distance = 0.0
         self._renderer = None
@@ -222,7 +229,9 @@ class DroneEnv(gym.Env):
         bearing (rad) for the nose to point along. ``charge`` is how full the
         battery is at the start (1 = full, the default). With landing switched on,
         ``on_ground`` (``(x, y)``, or ``True`` for a random spot) starts the
-        drone standing on the floor with its motors stopped.
+        drone standing on the floor with its motors stopped. ``charger``
+        (``(x, y)``, or ``None`` to take it away) puts a charging station on
+        the floor there; no course is built on top of it.
         """
         super().reset(seed=seed)
         cfg, rng, opt = self.config, self.np_random, options or {}
@@ -269,6 +278,8 @@ class DroneEnv(gym.Env):
             clear = 1.2  # m of free space kept around the drone, the target, and where its speed is carrying it
             ahead = tuple(p + 0.6 * v for p, v in zip(position, velocity))
             keep_out = [(*self.target, clear), (*position, clear), (*ahead, clear)]
+            if opt.get("charger") is not None:
+                keep_out.append((*opt["charger"], 0.0, clear))
             course_seed = opt.get("terrain_seed", cfg.terrain_seed)
             self.terrain_built = terrain.generate(
                 self.world,
@@ -292,6 +303,9 @@ class DroneEnv(gym.Env):
             self.dyn.reset(position, velocity, quat, omega, charge=charge)
         self.touchdown_speed = None
         self._sink_rate = 0.0
+        if "charger" in opt:
+            self.set_charger(opt["charger"])
+        self._on_charger = False
         self.wind.reset(self._draw_wind())
         self.sensors.reset(self.dyn, rng)
 
@@ -332,6 +346,7 @@ class DroneEnv(gym.Env):
                 if self.touchdown_speed > cfg.hard_landing_speed and self.crash in (None, "ground"):
                     self.crash = "hard landing"
             self._sink_rate = -self.dyn.vz
+            self._charge()
         self.readings = self.sensors.read(self.dyn, self.world, self.waypoint, self.dt, rng)
         self._remember(self.readings)
         reward, terms = self._reward(throttle)
@@ -438,6 +453,40 @@ class DroneEnv(gym.Env):
         if style != "any" and style not in terrain.STYLES:
             raise ValueError(f"Unknown terrain style {style!r}")
         self.terrain = style
+
+    def set_charger(self, spot: tuple[float, float] | None) -> None:
+        """Put the charging station at ``(x, y)`` on the floor, or take it away with ``None``. It stays until moved."""
+        self.charger = None if spot is None else (float(spot[0]), float(spot[1]))
+        self._on_charger = False
+
+    @property
+    def on_charger(self) -> bool:
+        """Is the drone standing on the charging station?"""
+        return self._on_charger
+
+    @property
+    def charging(self) -> bool:
+        """Standing on the charging station with a battery that is not full yet."""
+        return self._on_charger and self.dyn.charge < 1.0
+
+    def _charge(self) -> None:
+        """Standing on the charging station refills the battery.
+
+        The drone has to be landed (on its legs, and still) inside the pad.
+        From the moment it is, the charge rises steadily and is full after
+        CHARGE_SECONDS, however empty it was. Leave early and it keeps what it
+        has taken on; come back and the count starts again from there. A
+        battery that has run right down can be charged too.
+        """
+        spot = self.charger
+        if spot is None or not self.landed or math.hypot(self.dyn.x - spot[0], self.dyn.y - spot[1]) > CHARGER_RADIUS:
+            self._on_charger = False
+            return
+        if not self._on_charger:  # just touched down on it
+            self._on_charger, self._charge_from, self._charge_time = True, max(0.0, self.dyn.charge), 0.0
+        self._charge_time += self.dt
+        share = min(1.0, self._charge_time / CHARGE_SECONDS)
+        self.dyn.charge = max(self.dyn.charge, self._charge_from + (1.0 - self._charge_from) * share)
 
     def set_waypoint(self, x: float, y: float, z: float) -> None:
         """Point the drone at a new waypoint (the navigation stack will call this)."""
@@ -581,5 +630,6 @@ class DroneEnv(gym.Env):
             "distance": self.distance_to_waypoint(),
             "crash": self.crash,
             "landed": self.landed,
+            "charging": self.charging,
             "reward_terms": reward_terms,
         }
