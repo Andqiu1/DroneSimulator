@@ -892,8 +892,11 @@ blown far.
 On the full set of 205 courses in the same wind, the PID arrived on all 205
 without a crash. Its closest call was 7 cm, on a course of walls. The lesson-5
 network arrived on 201. It crashed on three (two courses of walls and one of
-pillars), ran out of time on one, and on two more passed within 1 cm of
-something without touching it.
+pillars), and on two more it passed within 1 cm of something without touching
+it. On the last one it reached the goal in 5 s and then could not hold still
+enough to count: the wind kept it roughly 20 to 60 cm away for the rest of the
+45 s, and "arrived" means within 15 cm. The PID, on the same course in the same
+wind, was inside 15 cm after 7 s.
 
 ### Exploring
 
@@ -962,11 +965,11 @@ on seven of the courses.
 **Exploring in wind is not safe yet.** On the full 205 courses in a 4 m/s
 wind, the PID arrived on 204 and crashed once (among hills), and its closest
 calls were 2 cm and 8 cm, both on courses of walls. The lesson-5 network also
-arrived on 204. It did not crash: it ran out of time on one course of hills,
-and on three others it passed within 1, 2 and 3 cm of something. Twenty
-courses were not enough to show any of that. The explorer's rules keep it out
-of space it has not looked at. They leave no extra room for being blown
-about.
+arrived on 204. It did not crash. The one it missed is the same course as on
+the known path: it reached the goal and the wind kept it roughly 25 to 50 cm away.
+On three others it passed within 1, 2 and 3 cm of something. Twenty courses
+were not enough to show any of that. The explorer's rules keep it out of
+space it has not looked at. They leave no extra room for being blown about.
 
 The network did better exploring in wind (no crash) than on a known path in
 the same wind (three). Exploring, it flies at 0.6 to 0.8 m/s. On a known path
