@@ -35,8 +35,8 @@ def test_different_seeds_build_different_courses(style):
 def test_seed_7_is_the_course_it_was_when_this_test_was_written():
     """Guards the promise that a seed means the same course tomorrow: change the generator and this fails."""
     world, _ = course(7, "walls")
-    assert len(world.obstacles) == 7
-    assert world.obstacles[0] == pytest.approx([2.6217, 0.0, 0.0, 2.8717, 2.7422, 4.0], abs=1e-3)
+    assert len(world.obstacles) == 11
+    assert world.obstacles[0] == pytest.approx([2.6217, 0.0, 0.0, 2.8717, 0.9141, 4.0], abs=1e-3)
     hills, _ = course(7, "hills")
     assert len(hills.obstacles) == 23 and hills.obstacles[:, 5].max() == pytest.approx(1.25)
 

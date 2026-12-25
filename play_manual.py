@@ -22,8 +22,11 @@ drone. You have three.
     1 / 2        how the flight controller flies for you (it always keeps the drone level)
                    1  EASY     you pick a direction; let go and the drone brakes and hovers on the spot
                    2  SPORT    you pick how far to lean; let go and it levels out, but it keeps drifting
+    F            autopilot: the computer plans a path round the obstacles, flies it and lands.
+                 Touch any flight key to take over again
+    P            show / hide the planned path to the pad (the yellow line)
     R            put the drone back on its pad (after a crash: bring out the next drone)
-    N            new game in a new room
+    N            new game on the next course
     K            knock the drone (a shove and a spin)
     C            show what the camera can see       H  hide / show the key list       ESC  quit
 
@@ -32,6 +35,11 @@ balance the drone yourself. To find out what that is like, start the game with
 `--mode manual`. Then the keys drive the four motors directly and nothing keeps
 the drone level. That mode cannot be switched on from the keyboard, so you
 cannot land in it by accident.
+
+Every room is a numbered course (shown at the top left). The same number always
+builds the same course, so `python play_manual.py --seed 7 --terrain hills` is the
+same game for everyone. `--terrain` picks what the course is made of: scatter,
+pillars, walls, hills, mixed, or any (a different kind each time).
 
 `Game` holds the rules (taking off, landing, scoring) and knows nothing about
 the keyboard or the screen, so the same rules can be driven by a test or, later,
@@ -49,8 +57,9 @@ from dataclasses import dataclass
 import numpy as np
 import pygame
 
-from controllers import FlightController
-from env import DroneEnv, EnvConfig
+from controllers import FlightController, PathFollower
+from env import DroneEnv, EnvConfig, terrain
+from env.pathfinder import Map
 from env.rendering import CHASE, FPV, ROOM, TARGET, TEXT, VIEW_NAMES, Renderer
 from env.rotations import rotate
 from env.sensors import SensorNoise
@@ -95,8 +104,13 @@ CRASH_REASONS = {
 }
 HELP = (
     "MOUSE turn   W/S forward/back   A/D left/right   SPACE up   SHIFT down   Q/E turn   M free the mouse",
-    "V first/third person   B room view   1 easy  2 sport   R back to pad   N new game   K knock   C camera   H hide",
+    "V first/third person   B room view   1 easy  2 sport   R back to pad   N next course   K knock   C camera",
+    "F autopilot (flies the path for you)   P show the path   H hide these lines",
 )
+FLIGHT_KEYS = (
+    pygame.K_w, pygame.K_s, pygame.K_a, pygame.K_d, pygame.K_SPACE, pygame.K_LSHIFT, pygame.K_RSHIFT,
+    pygame.K_LCTRL, pygame.K_q, pygame.K_e, pygame.K_LEFT, pygame.K_RIGHT, pygame.K_UP, pygame.K_DOWN,
+)  # fmt: skip
 
 
 @dataclass
@@ -112,10 +126,17 @@ class Controls:
 
 class Game:
     def __init__(
-        self, seed: int | None = None, obstacles: int = 4, noise: bool = True, mode: str = EASY, drones: int = 3
+        self,
+        seed: int | None = None,
+        obstacles: int = 4,
+        noise: bool = True,
+        mode: str = EASY,
+        drones: int = 3,
+        terrain: str = "scatter",
     ):
         config = EnvConfig(
             num_obstacles=obstacles,
+            terrain=terrain,  # what the course is made of (see env/terrain.py)
             noise=SensorNoise() if noise else SensorNoise.none(),
             episode_seconds=1e9,  # no time limit when a human is flying
             landing=True,  # the legs can stand on the floor
@@ -123,15 +144,25 @@ class Game:
         self.env = DroneEnv(config)
         self.controller = FlightController.for_drone(self.env.dyn)
         self._forget()
-        self.rng = np.random.default_rng(seed)
         self.mode = mode
         self.drones_per_game = drones
         self.best = 0
+        self.course: int | None = None  # the number that names the room being flown
+        self.autopilot = AutoPilot(self)
         self.new_game(seed)
 
     # ------------------------------------------------------------------ starting and restarting
     def new_game(self, seed: int | None = None) -> None:
-        """A new room, a full set of drones, and the score back to zero."""
+        """A new room, a full set of drones, and the score back to zero.
+
+        Every room has a number, ``course``. The same number always builds the
+        same room, with its pads in the same places. With no number given, the
+        next game is the next course (or, the first time, one picked at random).
+        """
+        if seed is None:
+            seed = int(np.random.default_rng().integers(100000)) if self.course is None else self.course + 1
+        self.course = seed
+        self.rng = np.random.default_rng(seed)
         self.score = 0
         self.deliveries = 0
         self.drones = self.drones_per_game
@@ -402,43 +433,140 @@ class Game:
             if math.hypot(x - self.home[0], y - self.home[1]) >= far_enough and not self._blocked(x, y):
                 spot = (float(x), float(y))
                 break
+        else:
+            # Nowhere is clear (hills everywhere): level a site for the pad.
+            # Only low ground is cleared; walls and columns are left standing.
+            for _ in range(200):
+                x, y = rng.uniform(edge, width - edge), rng.uniform(edge, depth - edge)
+                if math.hypot(x - self.home[0], y - self.home[1]) >= 1.2 and not self._blocked(x, y, tall_only=True):
+                    spot = (float(x), float(y))
+                    break
+            keep = [box for box in world.obstacles.tolist() if not self._over(spot[0], spot[1], box)]
+            world.clear()
+            for box in keep:
+                world.add_obstacle(*box)
         self.pad = spot
         self.pad_time = 0.0
         self.env.set_waypoint(*spot, 0.0)  # the drone's "to waypoint" sensor and camera now point at the pad
 
-    def _blocked(self, x: float, y: float, clear: float = PAD_RADIUS + 0.45) -> bool:
-        """Is there an obstacle on, or low over, this bit of floor?"""
-        for x0, y0, z0, x1, y1, _ in self.env.world.obstacles.tolist():
-            gap = math.hypot(max(x0 - x, 0.0, x - x1), max(y0 - y, 0.0, y - y1))
-            if gap < clear and z0 < 1.6:
+    def _blocked(self, x: float, y: float, clear: float = PAD_RADIUS + 0.45, tall_only: bool = False) -> bool:
+        """Is there an obstacle on, or low over, this bit of floor? (``tall_only``: ignore low ground.)"""
+        for box in self.env.world.obstacles.tolist():
+            if self._over(x, y, box, clear) and not (tall_only and box[5] <= 0.5 * self.env.world.size[2]):
                 return True
         return False
+
+    @staticmethod
+    def _over(x: float, y: float, box, clear: float = PAD_RADIUS + 0.45) -> bool:
+        x0, y0, z0, x1, y1, _ = box
+        return math.hypot(max(x0 - x, 0.0, x - x1), max(y0 - y, 0.0, y - y1)) < clear and z0 < 1.6
 
 
 def _fraction(value: float) -> float:
     return min(1.0, max(0.0, value))
 
 
-def demo_pilot(game: Game) -> Controls:
-    """The computer plays, for testing: fly straight to the pad and land. It does not steer round obstacles."""
-    dyn, c = game.env.dyn, Controls()
-    if game.state in (CRASHED, GAME_OVER):
+class AutoPilot:
+    """The computer flies: it plans a path to the pad, follows it, and lands.
+
+    The path comes from the planner (env/pathfinder.py): the shortest route
+    that keeps half a metre from everything. A "carrot" then runs along the
+    path ahead of the drone (controllers/navigator.py) and the autopilot
+    simply steers at the carrot, by pressing the same "keys" a person would:
+    forward, sideways, up, turn. So it flies through the game's own flight
+    controller, exactly as you do.
+
+    It only uses what the drone's sensors report, plus the map of the room.
+    """
+
+    CRUISE = 0.9  # m: the path ends this high above the middle of the pad
+    REACH = 1.5  # m: carrot this far away (or more) = stick fully forward
+    LOOKAHEAD = 1.2  # m: how far ahead of the drone the carrot runs
+
+    def __init__(self, game: "Game"):
+        self.game = game
+        self.follower: PathFollower | None = None
+        self.landing = False  # over the pad and coming down
+        self._planned_for = None  # the pad (and room) the present path leads to
+        self._on_floor = False  # a fresh path has been planned since the last landing
+        self._since_plan = 0.0
+
+    @property
+    def path(self) -> list:
+        return self.follower.path if self.follower else []
+
+    def plan(self) -> bool:
+        """Plan a path from where the drone is to just above the pad. False if there is no way."""
+        game = self.game
+        goal = (*game.pad, self.CRUISE)
+        path = Map.of_world(game.env.world).find_path(game.measured_position(), goal)
+        self.follower = PathFollower(path, lookahead=self.LOOKAHEAD, corner=0.5) if path else None
+        self.landing = False
+        self._planned_for = (game.pad, game.course, len(game.env.world.obstacles))
+        self._since_plan = 0.0
+        return path is not None
+
+    def refresh(self) -> None:
+        """Keep the path up to date: plan again for a new pad, after landing, or when knocked far off it."""
+        game = self.game
+        self._since_plan += game.env.dt
+        landed = game.state == LANDED
+        strayed = (  # (coming down on the pad is leaving the path on purpose)
+            self.follower is not None and not self.landing and self.follower.off_path > 0.8 and self._since_plan > 1.0
+        )
+        wanted = (game.pad, game.course, len(game.env.world.obstacles))
+        if wanted != self._planned_for or (landed and not self._on_floor) or strayed:
+            self.plan()
+        self._on_floor = landed
+        if self.follower is not None and not landed:
+            self.follower.update(game.measured_position())
+
+    def controls(self) -> Controls:
+        """What the autopilot "presses" this tick."""
+        game, c = self.game, Controls()
+        if game.state in (CRASHED, GAME_OVER):
+            return c
+        self.refresh()
+        f = self.follower
+        if f is None:
+            return c  # no way to the pad: stay where it is
+        x, y, z = game.measured_position()
+        if game.state == LANDED or (z < 0.35 and not self.landing):
+            c.up = 1.0  # take off, and get clear of the floor before going anywhere
+            return c
+
+        yaw = game.env.readings.euler[2]
+        cos, sin = math.cos(yaw), math.sin(yaw)
+
+        def toward(px: float, py: float, reach: float) -> tuple[float, float]:
+            """Stick positions (forward, right) that fly at a point, easing off as it gets close."""
+            dx, dy = px - x, py - y
+            ahead, leftward = cos * dx + sin * dy, -sin * dx + cos * dy
+            return max(-1.0, min(1.0, ahead / reach)), max(-1.0, min(1.0, -leftward / reach))
+
+        off_pad = math.hypot(game.pad[0] - x, game.pad[1] - y)
+        if f.arrived:
+            self.landing = True
+        elif off_pad > 0.5:
+            self.landing = False  # blown away from the pad on the way down: fly back first
+        if self.landing:
+            c.up = -1.0
+            c.forward, c.right = toward(*game.pad, 0.8)
+            return c
+
+        cx, cy, cz = f.carrot
+        c.forward, c.right = toward(cx, cy, self.REACH)
+        c.up = max(-1.0, min(1.0, (cz - z) / 0.5))
+        if math.hypot(cx - x, cy - y) > 0.6:  # point the nose where it is going
+            dx, dy = cx - x, cy - y
+            bearing = math.atan2(-sin * dx + cos * dy, cos * dx + sin * dy)
+            c.turn = max(-1.0, min(1.0, bearing / 0.5))
         return c
-    dx, dy = game.pad[0] - dyn.x, game.pad[1] - dyn.y
-    yaw = dyn.euler[2]
-    ahead = math.cos(yaw) * dx + math.sin(yaw) * dy
-    leftward = -math.sin(yaw) * dx + math.cos(yaw) * dy
-    off = math.hypot(dx, dy)
-    if off < 0.2:
-        c.up = -1.0  # over the pad: come down
-    elif dyn.z < 1.1:
-        c.up = 1.0  # cruise at a bit over a metre
-    if dyn.z > 0.5 or off < 0.2:  # do not slide sideways until clear of the floor
-        c.forward = max(-1.0, min(1.0, ahead / 0.8))
-        c.right = max(-1.0, min(1.0, -leftward / 0.8))
-    if off > 1.0:
-        c.turn = max(-1.0, min(1.0, math.atan2(leftward, ahead) / 0.5))  # point the nose at the pad
-    return c
+
+
+def demo_pilot(game: Game) -> Controls:
+    """The computer plays: the game's autopilot, which plans its way round the obstacles."""
+    return game.autopilot.controls()
 
 
 def read_controls(held, mouse_dx: float = 0.0, mouse_turn: float = MOUSE_TURN) -> Controls:
@@ -462,7 +590,9 @@ class App:
         self, game: Game, view: str = CHASE, window: bool = True, demo: bool = False, mouse_turn: float = MOUSE_TURN
     ):
         self.game = game
-        self.demo = demo  # the computer flies
+        self.demo = demo  # the computer flies, and cannot be interrupted
+        self.auto = demo  # the autopilot is flying (F)
+        self.show_path = demo  # draw the planned path to the pad (P)
         self.renderer = Renderer(game.env, window=window, title="Quadcopter simulator - fly it yourself")
         self.renderer.view_mode = view
         self.renderer.show_hud = True
@@ -530,6 +660,11 @@ class App:
                 renderer.clear_trail()
             elif event.key == pygame.K_k:
                 game.knock()
+            elif event.key == pygame.K_f and not self.demo:
+                self.auto = not self.auto
+                self.show_path = self.show_path or self.auto
+            elif event.key == pygame.K_p:
+                self.show_path = not self.show_path
             elif event.key == pygame.K_c:
                 renderer.show_frustum = not renderer.show_frustum
             elif event.key == pygame.K_h:
@@ -539,15 +674,26 @@ class App:
         """Advance the game by ``ticks`` sixtieths of a second and paint the result."""
         game, renderer = self.game, self.renderer
         renderer.orbit(0.03 * ((pygame.K_RIGHTBRACKET in self.held) - (pygame.K_LEFTBRACKET in self.held)))
+        if self.auto and not self.demo and any(key in self.held for key in FLIGHT_KEYS):
+            self.auto = False  # the pilot has grabbed the controls
         for _ in range(ticks):  # the mouse's movement is shared out between the ticks
-            pilot = demo_pilot(game) if self.demo else read_controls(self.held, self.mouse_dx / ticks, self.mouse_turn)
+            if self.auto:
+                pilot = game.autopilot.controls()
+            else:
+                pilot = read_controls(self.held, self.mouse_dx / ticks, self.mouse_turn)
+                if self.show_path:
+                    game.autopilot.refresh()  # keep the yellow line leading from the drone to the pad
             game.update(pilot)
         self.mouse_dx = 0.0  # the mouse only steers for as long as it keeps moving
 
         headline, note, colour = game.banner()
         hud = [MODE_NOTES[game.mode], f"{game.state}   {VIEW_NAMES[renderer.view_mode]}"]
-        if not self.demo:
+        hud.append(f"course {game.course} ({game.env.terrain_built})")
+        if self.auto:
+            hud.append("AUTOPILOT" + ("" if self.demo else " (any flight key takes over)"))
+        elif not self.demo:
             hud.append("mouse steers (M frees it)" if self.mouse_look else "click to steer with the mouse")
+        renderer.path = game.autopilot.path if self.show_path else []
         renderer.pads = [(*game.home, PAD_RADIUS, HOME_PAD), (*game.pad, PAD_RADIUS, TARGET)]
         renderer.beacon = game.pad
         renderer.draw(
@@ -573,16 +719,20 @@ def main() -> None:
         help="manual = no flight controller at all; it can only be chosen here, not from the keyboard",
     )  # fmt: skip
     parser.add_argument("--view", choices=["third", "first", "room"], default="third")
-    parser.add_argument("--obstacles", type=int, default=4)
+    parser.add_argument("--obstacles", type=int, default=4, help="how much to build (0 = an empty room)")
+    parser.add_argument(
+        "--terrain", choices=terrain.STYLES + ("any",), default="any",
+        help="what the course is made of; with --seed, the same course every time",
+    )  # fmt: skip
     parser.add_argument("--drones", type=int, default=3, help="how many crashes before the game is over")
     parser.add_argument("--no-noise", action="store_true", help="perfect sensors")
     parser.add_argument("--mouse", type=float, default=MOUSE_TURN, help="degrees of turn per pixel of mouse movement")
-    parser.add_argument("--demo", action="store_true", help="the computer flies (for testing; it ignores obstacles)")
+    parser.add_argument("--demo", action="store_true", help="the computer flies: it plans a path and follows it")
     parser.add_argument("--max-frames", type=int, default=0, help="quit after this many frames (for testing)")
     parser.add_argument("--screenshot", default="", help="save the last frame to this file")
     args = parser.parse_args()
 
-    game = Game(args.seed, args.obstacles, not args.no_noise, args.mode.upper(), args.drones)
+    game = Game(args.seed, args.obstacles, not args.no_noise, args.mode.upper(), args.drones, args.terrain)
     app = App(game, {"third": CHASE, "first": FPV, "room": ROOM}[args.view], demo=args.demo, mouse_turn=args.mouse)
 
     tick = game.env.dt  # one tick of the game: 1/60 s

@@ -590,3 +590,167 @@ def test_tapping_a_key_while_stopping_starts_a_new_stop():
     assert game._stay_xy is None  # flying again: the old spot is forgotten
     play(game, HANDS_OFF, 3.0)
     assert game._stay_xy is not None and math.hypot(game._stay_xy[0] - first[0], game._stay_xy[1] - first[1]) > 0.1
+
+
+# ---------------------------------------------------------------- numbered courses
+TERRAINS = ["scatter", "pillars", "walls", "hills", "mixed"]
+
+
+@pytest.mark.parametrize("style", TERRAINS + ["any"])
+def test_a_course_number_always_builds_the_same_game(style):
+    a, b = Game(seed=7, terrain=style), Game(seed=7, terrain=style)
+    assert a.course == b.course == 7
+    assert np.array_equal(a.env.world.obstacles, b.env.world.obstacles)
+    assert a.home == b.home and a.pad == b.pad
+    assert a.env.terrain_built == b.env.terrain_built
+    other = Game(seed=8, terrain=style)
+    assert not np.array_equal(a.env.world.obstacles, other.env.world.obstacles) or a.pad != other.pad
+
+
+def test_a_new_game_is_the_next_course_and_can_be_replayed_by_number():
+    game = Game(seed=41, terrain="mixed")
+    game.new_game()
+    assert game.course == 42
+    room, pad = game.env.world.obstacles.copy(), game.pad
+    replay = Game(seed=42, terrain="mixed")
+    assert np.array_equal(replay.env.world.obstacles, room) and replay.pad == pad
+
+
+def test_without_a_number_a_course_is_picked_and_named():
+    game = Game(terrain="hills")
+    assert isinstance(game.course, int) and 0 <= game.course < 100000
+    again = Game(seed=game.course, terrain="hills")  # the number on the screen is enough to get it back
+    assert np.array_equal(again.env.world.obstacles, game.env.world.obstacles)
+
+
+@pytest.mark.parametrize("style", TERRAINS)
+def test_pads_are_on_clear_level_floor_in_every_kind_of_course(style):
+    for seed in range(8):
+        game = Game(seed=seed, terrain=style)
+        for _ in range(4):  # the first pad, and the next few
+            for x, y in (game.home, game.pad):
+                assert not game._blocked(x, y, clear=PAD_RADIUS + 0.2), f"{style} seed {seed}"
+            game.home = game.pad
+            game._choose_pad()
+
+
+def test_a_site_is_levelled_for_the_pad_when_the_hills_leave_no_room():
+    game = Game(seed=0, obstacles=0)
+    world = game.env.world
+    for i in range(8):  # low ground everywhere except right around the drone
+        for j in range(6):
+            if math.hypot(i + 0.5 - game.home[0], j + 0.5 - game.home[1]) > 1.6:
+                world.add_obstacle(i, j, 0.0, i + 1, j + 1, 0.5)
+    world.add_obstacle(7.0, 0.0, 0.0, 7.4, 6.0, 4.0)  # and one real wall
+    bricks = len(world.obstacles)
+    game._choose_pad()
+    assert not game._blocked(*game.pad)
+    assert math.hypot(game.pad[0] - game.home[0], game.pad[1] - game.home[1]) >= 1.2
+    assert len(world.obstacles) < bricks  # some ground was cleared away...
+    assert any(box[5] == 4.0 for box in world.obstacles.tolist())  # ...but the wall still stands
+
+
+def test_an_empty_room_stays_empty_whatever_the_terrain():
+    for style in TERRAINS:
+        assert len(Game(seed=3, obstacles=0, terrain=style).env.world.obstacles) == 0
+
+
+# ---------------------------------------------------------------- the autopilot
+def autoplay(game, seconds):
+    """Let the autopilot fly. Returns the nearest any part of the drone came to anything while clear of the floor."""
+    from evaluate import clearance
+
+    closest = math.inf
+    for _ in range(int(seconds * 60)):
+        game.update(game.autopilot.controls())
+        assert game.state not in (CRASHED, GAME_OVER), f"crashed: {game.env.crash}"
+        if game.state == FLYING and game.env.dyn.z > 0.45:
+            closest = min(closest, clearance(game.env))
+    return closest
+
+
+@pytest.mark.parametrize("style,seed", [("scatter", 1), ("pillars", 2), ("walls", 3), ("walls", 0), ("hills", 1), ("mixed", 2)])
+def test_the_autopilot_delivers_round_the_obstacles(style, seed):
+    game = Game(seed=seed, terrain=style, obstacles=6)
+    closest = autoplay(game, 45.0)
+    assert game.deliveries >= 4 and game.drones == 3
+    assert closest > 0.15  # it never came close to hitting anything
+    assert game.score >= 180 * game.deliveries  # and they were tidy landings
+
+
+def test_the_autopilot_plans_a_path_that_avoids_the_wall_in_the_way():
+    game = Game(seed=1, obstacles=0)
+    home = game.home
+    game.pad = (home[0] + (3.0 if home[0] < 4.0 else -3.0), home[1])
+    middle = (home[0] + game.pad[0]) / 2
+    game.env.world.add_obstacle(middle - 0.15, max(0.0, home[1] - 2.0), 0.0, middle + 0.15, min(6.0, home[1] + 2.0), 4.0)
+    assert game.autopilot.plan()
+    path = game.autopilot.path
+    assert len(path) >= 4  # not a straight line
+    assert path[-1] == pytest.approx((*game.pad, 0.9))
+    assert max(abs(p[1] - home[1]) for p in path) > 1.5  # it goes round the end of the wall
+    autoplay(game, 20.0)
+    assert game.deliveries >= 1
+
+
+def test_the_autopilot_only_uses_the_game_controls():
+    game = Game(seed=1, obstacles=0)
+    for _ in range(600):
+        c = game.autopilot.controls()
+        assert isinstance(c, Controls)
+        assert all(-1.0 <= v <= 1.0 for v in (c.forward, c.right, c.up, c.turn)) and c.turn_by == 0.0
+        game.update(c)
+
+
+def test_the_autopilot_recovers_from_a_knock_and_plans_again():
+    game = Game(seed=4, obstacles=0)
+    for _ in range(90):
+        game.update(game.autopilot.controls())
+    assert game.state == FLYING
+    first = game.autopilot.follower
+    game.env.dyn.apply_impulse(dv=(1.5, -1.5, 0.3), domega=(2.0, -2.0, 1.0))
+    autoplay(game, 20.0)
+    assert game.deliveries >= 1 and game.drones == 3
+    assert game.autopilot.follower is not first
+
+
+def test_with_no_way_to_the_pad_the_autopilot_stays_on_the_ground():
+    game = Game(seed=1, obstacles=0)
+    x, y = game.pad
+    for box in ((x - 1.2, y - 1.2, 0.0, x + 1.2, y - 0.9, 4.0), (x - 1.2, y + 0.9, 0.0, x + 1.2, y + 1.2, 4.0),
+                (x - 1.2, y - 1.2, 0.0, x - 0.9, y + 1.2, 4.0), (x + 0.9, y - 1.2, 0.0, x + 1.2, y + 1.2, 4.0)):
+        game.env.world.add_obstacle(*[min(max(v, 0.0), limit) for v, limit in zip(box, (8, 6, 4, 8, 6, 4))])
+    for _ in range(120):
+        game.update(game.autopilot.controls())
+    assert game.state == LANDED and game.autopilot.path == []
+
+
+def test_f_switches_the_autopilot_on_and_any_flight_key_takes_over(app):
+    game = app.game
+    assert not app.auto and not app.show_path
+    press(app, pygame.K_f, frames=1)
+    release(app, pygame.K_f)
+    assert app.auto and app.show_path
+    for _ in range(600):
+        app.frame()
+        if game.deliveries:
+            break
+    assert game.deliveries == 1  # it flew there and landed, hands off
+    assert len(app.renderer.path) >= 2  # with the path on the screen
+    press(app, pygame.K_w, frames=2)  # grab the controls
+    assert not app.auto
+    release(app, pygame.K_w)
+    press(app, pygame.K_p, frames=1)
+    assert not app.show_path and app.renderer.path == []
+    press(app, pygame.K_p, frames=2)  # the path can be shown while flying by hand too
+    assert app.show_path and len(app.renderer.path) >= 2
+
+
+def test_the_screen_names_the_course(app):
+    shown = []
+    real = app.renderer.draw
+    app.renderer.draw = lambda **kwargs: shown.append(kwargs) or real(**kwargs)
+    app.frame()
+    assert f"course {app.game.course} (scatter)" in shown[-1]["hud"]
+    press(app, pygame.K_n, frames=1)
+    assert f"course {app.game.course} (scatter)" in shown[-1]["hud"] and app.game.course == 2

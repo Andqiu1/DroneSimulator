@@ -57,7 +57,7 @@ def generate(
     course along with everything else).
 
     ``amount`` is how much to build: 4 suits the standard 8 x 6 m room, and
-    bigger rooms get proportionally more.
+    bigger rooms get proportionally more. 0 leaves the room empty.
 
     ``keep_out`` lists ``(x, y, z, radius)`` balls that must stay empty (around
     the drone and its target). Any box that would reach into one is left out.
@@ -68,7 +68,7 @@ def generate(
     if style not in STYLES:
         raise ValueError(f"Unknown terrain style {style!r}; choose from {STYLES + ('any',)}")
 
-    if style == "scatter":
+    if style == "scatter" or amount <= 0:
         world.randomize(rng, amount, keep_out)  # the original course: kept exactly as it always was
         return style
 
@@ -157,9 +157,14 @@ def _walls(rng: np.random.Generator, size, count: int) -> tuple[list[Box], list[
             a0, a1 = at - WALL_THICKNESS / 2, at + WALL_THICKNESS / 2
             return (a0, s0, z0, a1, s1, z1) if along == 0 else (s0, a0, z0, s1, a1, z1)
 
-        boxes.append(piece(0.0, start, 0.0, height))  # one side of the opening
-        boxes.append(piece(start + gap, span, 0.0, height))  # the other side
-        boxes.append(piece(start, start + gap, high, height))  # above it
+        # The wall either side of the opening is built in panels about a metre
+        # long, so that clearing a space (around the drone, say) takes out one
+        # panel and not half the wall.
+        for s0, s1 in ((0.0, start), (start + gap, span)):
+            panels = max(1, round((s1 - s0) / 1.0))
+            for n in range(panels):
+                boxes.append(piece(s0 + (s1 - s0) * n / panels, s0 + (s1 - s0) * (n + 1) / panels, 0.0, height))
+        boxes.append(piece(start, start + gap, high, height))  # above the opening
         if low > 0.0:
             boxes.append(piece(start, start + gap, 0.0, low))  # the sill below a window
         middle = (at, start + gap / 2) if along == 0 else (start + gap / 2, at)

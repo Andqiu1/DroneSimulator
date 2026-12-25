@@ -6,9 +6,9 @@
 
     # the lessons after hovering, each carrying on from the one before:
     python train.py --run-name brake --resume checkpoints/hover_latest.zip --start-noise 0.08 \
-                    --spawn-radius 1.5 --spawn-speed 2.0 --timesteps 3000000
+                    --spawn-radius 1.5 --spawn-speed 2.0 --terrain any --timesteps 3000000
     python train.py --run-name windy --resume checkpoints/brake_latest.zip --start-noise 0.08 \
-                    --spawn-radius 1.5 --spawn-speed 2.0 --max-wind 4 --timesteps 4000000
+                    --spawn-radius 1.5 --spawn-speed 2.0 --terrain any --max-wind 4 --timesteps 4000000
 
 The network starts out knowing nothing: it sends random throttles and crashes
 within a second. Every crash and every good moment nudges it, and over a few
@@ -41,6 +41,7 @@ from env import EnvConfig
 from env.factory import make_env
 from models import DroneFeatureExtractor
 
+TERRAINS = ("scatter", "pillars", "walls", "hills", "mixed", "any")
 CHECKPOINTS = Path("checkpoints")
 LOGS = Path("logs")
 
@@ -180,6 +181,10 @@ def main() -> None:
     parser.add_argument("--spawn-radius", type=float, default=None, help="m; throw the drone in from this far by the end")
     parser.add_argument("--spawn-speed", type=float, default=None, help="m/s; throw it in this fast by the end")
     parser.add_argument("--start-noise", type=float, default=0.0, help="exploration noise to start with (see below)")
+    parser.add_argument(
+        "--terrain", default="scatter", choices=TERRAINS,
+        help="what the practice courses are made of (see env/terrain.py); any = a different kind every episode",
+    )  # fmt: skip
     parser.add_argument("--final-noise", type=float, default=0.03, help="exploration noise left at the end of training")
     parser.add_argument("--checkpoint-every", type=int, default=250_000, help="timesteps between checkpoints")
     parser.add_argument("--resume", default="", help="continue training from this .zip")
@@ -193,6 +198,7 @@ def main() -> None:
     # Rewards range from about +1 a step to -100 for a crash. Rescaling them
     # to a steady size makes learning much more stable. (Observations are
     # already scaled by the environment, so they are left alone.)
+    venv.env_method("set_terrain", args.terrain)
     stats_path = reward_stats_file(args.resume) if args.resume else None
     if stats_path and stats_path.exists():
         venv = VecNormalize.load(str(stats_path), venv)
