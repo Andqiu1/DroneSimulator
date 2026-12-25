@@ -719,8 +719,9 @@ learns what to do in places the teacher would never have got itself into.
 After each round the network is nudged towards the teacher's answers for
 everything seen so far.
 
-Lesson 6 was six rounds, in two runs of `teach.py`: the three rounds in the
-table, then three more with smaller steps, to copy the teacher more exactly
+Lesson 6 was six rounds, in two runs of `teach.py` (the teacher flies the
+first round of each run): the three rounds in the table, then three more with
+smaller steps, to copy the teacher more exactly
 (`teach.py --student checkpoints/taught_latest.zip --teacher checkpoints/steady_latest.zip --run-name taught2 --rounds 3 --epochs 6 --lr 0.00005 --seed 1`).
 Together they took 42 minutes.
 `teach.py --student checkpoints/steady_latest.zip --try-teacher 20` scores
@@ -789,9 +790,10 @@ battery the two fly almost alike. It is not the best at each thing. Lesson
 3's is still the most exact hoverer, a little better than the PID in still
 air. Lesson 2's keeps furthest from obstacles on a known path. Lesson 4's
 holds best in a strong wind. And no network keeps its distance from obstacles
-the way the PID does: on the 20 path missions lesson 6's network passed
-within 3 cm of a wall, and on the same paths in a 4 m/s wind it crashed on two
-(see [Flying a planned path](#flying-a-planned-path) and
+the way the PID does: on the full set of 205 courses lesson 6's network never
+crashed in still air, but it came within 6 cm of something (3 cm on one of
+the 20 path missions), and following a known path in a 4 m/s wind it crashed
+on four of the 205 (see [Flying a planned path](#flying-a-planned-path) and
 [Exploring](#exploring)).
 
 ### The network against the PID controller
@@ -1040,6 +1042,11 @@ enough to count: the wind kept it roughly 20 to 60 cm away for the rest of the
 45 s, and "arrived" means within 15 cm. The PID, on the same course in the same
 wind, was inside 15 cm after 7 s.
 
+Lesson 6 changed none of this, and was not meant to. Its network arrived on
+200 of the 205. It crashed on four: the same two courses of walls, one of
+pillars, and one of scatter, which is one of the two that lesson 5's network
+had passed within 1 cm of. One more it did not finish in its 45 s.
+
 ### Exploring
 
 205 seeded courses the drone was told nothing about, flown by the PID
@@ -1082,30 +1089,43 @@ planner that only sends it where the camera has looked. In still air the
 networks are a little quicker than the PID, and they pass closer to the
 obstacles.
 
-**On all 205 courses.** Twenty courses are not many, so both of the networks
+**On all 205 courses.** Twenty courses are not many, so the three networks
 that can turn flew the full set as well, exploring and with the map known.
-Each cell is how many courses it crossed, and the nearest it came to anything:
+Each cell is how many courses it crossed, and the nearest it came to anything.
 
-| Courses | Exploring: lesson 4 | Exploring: lesson 5 | Exploring: PID | Map known: lesson 4 | Map known: lesson 5 | Map known: PID |
-| --- | --- | --- | --- | --- | --- | --- |
-| 80 of any kind | 79, one crash | 80, 14 cm | 80, 29 cm | 80, 1 cm | 80, 5 cm | 80, 25 cm |
-| 25 walls | 25, 11 cm | 25, 17 cm | 25, 29 cm | 25, 2 cm | 25, 3 cm | 25, 24 cm |
-| 25 mixed | 25, 19 cm | 25, 22 cm | 25, 28 cm | 25, 9 cm | 25, 12 cm | 25, 27 cm |
-| 25 pillars | 25, 7 cm | 25, 12 cm | 25, 32 cm | 25, 8 cm | 25, 12 cm | 25, 34 cm |
-| 25 hills | 25, 38 cm | 25, 32 cm | 25, 32 cm | 25, 33 cm | 25, 29 cm | 25, 49 cm |
-| 25 scatter | 25, 15 cm | 25, 10 cm | 25, 37 cm | 25, 5 cm | 25, 8 cm | 25, 39 cm |
+Exploring:
 
-After lesson 5 the network made all 410 flights without a crash: 205 courses
-explored, and the same 205 with the map known. Lesson 4's crashed once,
-exploring among pillars. Exploring, the lesson-5 network takes 6.4 to 8.1 s a
-course where the PID takes 7.1 to 8.9 s.
+| Courses | Lesson 4 | Lesson 5 | Lesson 6 | PID |
+| --- | --- | --- | --- | --- |
+| 80 of any kind | 79, one crash | 80, 14 cm | 80, 15 cm | 80, 29 cm |
+| 25 walls | 25, 11 cm | 25, 17 cm | 25, 12 cm | 25, 29 cm |
+| 25 mixed | 25, 19 cm | 25, 22 cm | 25, 10 cm | 25, 28 cm |
+| 25 pillars | 25, 7 cm | 25, 12 cm | 25, 8 cm | 25, 32 cm |
+| 25 hills | 25, 38 cm | 25, 32 cm | 25, 28 cm | 25, 32 cm |
+| 25 scatter | 25, 15 cm | 25, 10 cm | 25, 10 cm | 25, 37 cm |
 
-Neither network keeps its distance the way the PID does. The PID is never
-closer than 24 cm to anything; the lesson-5 network came within 3 cm. It comes
-closest with the map known, when it flies faster (1.3 m/s against 1.0 m/s).
-The planner leaves 25 cm of clear air round the drone, and the networks stray
-from the planned line by up to 34 cm (lesson 5) and 40 cm (lesson 4), measured
-on seven of the courses.
+With the map known:
+
+| Courses | Lesson 4 | Lesson 5 | Lesson 6 | PID |
+| --- | --- | --- | --- | --- |
+| 80 of any kind | 80, 1 cm | 80, 5 cm | 80, 7 cm | 80, 25 cm |
+| 25 walls | 25, 2 cm | 25, 3 cm | 25, 6 cm | 25, 24 cm |
+| 25 mixed | 25, 9 cm | 25, 12 cm | 25, 15 cm | 25, 27 cm |
+| 25 pillars | 25, 8 cm | 25, 12 cm | 25, 13 cm | 25, 34 cm |
+| 25 hills | 25, 33 cm | 25, 29 cm | 25, 36 cm | 25, 49 cm |
+| 25 scatter | 25, 5 cm | 25, 8 cm | 25, 11 cm | 25, 39 cm |
+
+After lesson 5, and again after lesson 6, the network made all 410 flights
+without a crash: 205 courses explored, and the same 205 with the map known.
+Lesson 4's crashed once, exploring among pillars. Exploring, the lesson-6
+network takes 6.4 to 8.1 s a course where the PID takes 7.1 to 8.9 s.
+
+No network keeps its distance the way the PID does. The PID is never closer
+than 24 cm to anything. The lesson-5 network came within 3 cm, and the
+lesson-6 network within 6 cm. They come closest with the map known, when they
+fly faster (1.3 to 1.5 m/s against 1.0 m/s). The planner leaves 25 cm of
+clear air round the drone, and the networks stray from the planned line by up
+to 34 cm (lesson 5) and 40 cm (lesson 4), measured on seven of the courses.
 
 **Exploring in wind is not safe yet.** On the full 205 courses in a 4 m/s
 wind, the PID arrived on 204 and crashed once (among hills), and its closest
@@ -1343,6 +1363,31 @@ rounds with smaller steps, which brought the copying to 0.6%. That network
 crossed all 20, and it is the one kept. Its scores are under
 [Results](#results).
 
+**Practice after the teaching did not help.** Now that the network knew what
+the battery gauge was for, practice was given one more chance: 2.5 million
+steps on every battery level from the first step, starting from the network
+after its first three rounds of teaching
+(`train.py --run-name battery2 --resume checkpoints/taught_latest.zip --low-battery 0.05 --battery-ramp 0`
+with the other options of lesson 5; 101 minutes). It did not forget the
+battery. It hovered the same at every charge from full down to 5%. But it
+hovered less exactly at all of them:
+
+| | Lesson 6 as taught | With 2.5 million steps of practice on top |
+| --- | --- | --- |
+| Hovering, at six battery levels from 100% to 5% | 1.3 to 1.4 cm | 2.1 to 2.7 cm |
+| The worst of the 20 episodes at each level | 2.8 to 3.8 cm | 6 to 19 cm |
+| Turning trials where it stayed turned, of 20 | 18 | 20 |
+| Hovering in a 4 m/s wind | 12.1 cm | 11.4 cm |
+| The nearest it came to anything on the 20 path missions | 3 cm | 21 cm |
+| The 205 known courses | all crossed, nearest 6 cm | 204, and one crash into a wall |
+
+So practice bought a little in turning and in wind, and paid for it with the
+exactness that this project asks for first, and with a crash. That network
+is not kept. The run was probed along the way: after a quarter of a million
+steps it still hovered at 1.3 to 1.7 cm, and after a million it was at 2.2 to
+2.7 cm and stayed there. Why practice on mixed batteries costs exactness is
+not known yet.
+
 **Speed.** One simulator runs about 2,100 steps per second on one core.
 Training with 12 simulators managed 650 to 900 steps per second overall with
 the laptop to itself; the laptop slows to roughly 60% speed when hot. The five
@@ -1478,18 +1523,19 @@ What could come next (there is no fixed schedule):
    the waypoint. Practice at chasing a moving waypoint along a path, with a
    cost for leaving the path, is the obvious next lesson.
 3. **Keeping to a path in wind.** Every network hovers in a 4 m/s wind, and
-   none is safe on a path in it: lesson 5's crashed on 3 of 205 known courses.
-   The lessons practise hovering in wind, never following a path in it.
+   none is safe on a path in it: lesson 5's crashed on 3 of 205 known courses
+   and lesson 6's on 4. The lessons practise hovering in wind, never following
+   a path in it.
 4. **Exploring in wind.** The PID controller crashed once in 205 unknown
    courses in a 4 m/s wind. The lesson-5 network did not crash, but it passed
    within 1 to 3 cm of something three times. The explorer's rules keep it
    out of space it has not looked at; they do not yet leave room for being
    blown about.
 5. **The last half-centimetre.** Lesson 3, which never had to turn, hovered
-   0.9 cm from its target. Lesson 5 hovers 1.4 cm from it, and in a few
-   episodes still turns slowly when nobody has asked it to. A cost for
+   0.9 cm from its target. Lessons 5 and 6 hover 1.4 cm from it, and in a few
+   episodes still turn slowly when nobody has asked them to. A cost for
    turning unasked might close that.
-6. **More lessons by showing.** Lesson 6 took 18 minutes to teach something
+6. **More lessons by showing.** Lesson 6 took 42 minutes to teach something
    that hours of practice had not. The same might work wherever a good
    teacher already exists. The PID controller keeps its distance from
    obstacles and leans into a wind it can feel, and the network could be
