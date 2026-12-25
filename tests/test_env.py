@@ -710,6 +710,33 @@ def test_turning_practice_keeps_handing_out_things_to_do_with_the_nose():
     assert min(bearings) < -2.0 and max(bearings) > 2.0  # all round the compass
 
 
+def test_turning_practice_can_be_kept_to_a_share_of_the_episodes():
+    """The rest are plain episodes, so that a long, undisturbed hover is still practised."""
+    env = DroneEnv(EnvConfig(episode_seconds=12.0))
+    env.set_turning_practice(share=0.5)
+    controller = FlightController.for_drone(env.dyn)
+    practised = 0
+    for seed in range(40):
+        env.reset(seed=seed)
+        asked = env.heading is not None
+        if seed < 6:  # fly some of them right through
+            controller.reset()
+            for _ in range(12 * 60):
+                env.step(np.array(controller.hold_position(env.readings, env.dt), dtype=np.float32))
+                asked = asked or env.heading is not None
+            assert asked == env._turning_now or not asked  # a plain episode never asks, however long it lasts
+            if not env._turning_now:
+                assert not asked and env._turn_kind == "none"
+        practised += env._turning_now
+    assert 12 <= practised <= 28  # about half of the 40
+
+    env.set_turning_practice(share=1.0)
+    assert all(env.reset(seed=seed) and env._turning_now for seed in range(10))
+    env.set_turning_practice(share=0.0)
+    assert not env.turning_practice
+    assert not any(env.reset(seed=seed) and env._turning_now for seed in range(10))
+
+
 def test_practice_is_off_unless_asked_for_and_the_throw_is_the_same_either_way():
     plain, practising = DroneEnv(), DroneEnv()
     practising.set_turning_practice()
@@ -719,4 +746,8 @@ def test_practice_is_off_unless_asked_for_and_the_throw_is_the_same_either_way()
     assert plain.dyn.position == practising.dyn.position and plain.dyn.velocity == practising.dyn.velocity
     assert plain.dyn.quat == practising.dyn.quat and plain.target == practising.target
     assert np.array_equal(plain.world.obstacles, practising.world.obstacles)
+    sometimes = DroneEnv()
+    sometimes.set_turning_practice(share=0.5)
+    sometimes.reset(seed=4)
+    assert plain.dyn.position == sometimes.dyn.position and plain.dyn.quat == sometimes.dyn.quat
 

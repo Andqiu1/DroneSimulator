@@ -89,6 +89,8 @@ PID controller and back):
 .\.venv\Scripts\python.exe evaluate.py checkpoints/hover_latest.zip --mission --explore --seed 7
 ```
 
+![The neural network exploring a course it was told nothing about](docs/network_exploring.png)
+
 Train a network from scratch (lesson 1 takes about 80 minutes on a laptop CPU;
 see [Training](#training-the-neural-network) for the lessons after it).
 `--run-name` keeps it from overwriting the supplied
@@ -662,7 +664,7 @@ Useful options:
 | `--max-wind 4` | wind curriculum: still air at first, rising to 4 m/s |
 | `--start-noise 0.08` | exploration noise to start with, when resuming for a new lesson |
 | `--lr 0.00015` | learning rate at the start of the run (0.0003 unless told otherwise) |
-| `--turning` | practise pointing the nose where it is told: every few seconds a new heading to face, or "keep turning" |
+| `--turning` | practise pointing the nose where it is told: every few seconds a new heading to face, or "keep turning". `--turning 0.5` does this in half of the episodes and leaves the rest as plain hovering |
 | `--run-name windy` | names the log folder and the checkpoints |
 
 While it trains, `python plot_training.py` draws the learning curves into
@@ -897,9 +899,23 @@ planner that only sends it where the camera has looked. The network is a
 little quicker than the PID and comes twice as close to the obstacles.
 
 **On more courses the network is not crash-free.** Twenty courses flatter it.
-On the 80 mixed courses of the big set (`--episodes 80 --seed 100`) it arrived
-on 79 and crashed on one, among pillars, and on two others it came within 3 cm
-and 8 cm of something. The PID crossed all 80 and was never closer than 29 cm.
+The same 205 courses as above, flown by the network after lesson 4:
+
+| Courses | Exploring: arrived | Crashes | Time | Closest it came to anything | Map known: arrived | Crashes | Time | Closest |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 80 of any kind | 79 / 80 | 1 | 7.2 s | crashed, among pillars (next closest: 3 cm) | 80 / 80 | 0 | 5.6 s | 1 cm |
+| 25 walls | 25 / 25 | 0 | 8.8 s | 11 cm | 25 / 25 | 0 | 6.2 s | 2 cm |
+| 25 mixed | 25 / 25 | 0 | 7.4 s | 19 cm | 25 / 25 | 0 | 5.7 s | 9 cm |
+| 25 pillars | 25 / 25 | 0 | 6.8 s | 7 cm | 25 / 25 | 0 | 5.4 s | 8 cm |
+| 25 hills | 25 / 25 | 0 | 6.8 s | 38 cm | 25 / 25 | 0 | 5.1 s | 33 cm |
+| 25 scatter | 25 / 25 | 0 | 6.6 s | 15 cm | 25 / 25 | 0 | 5.4 s | 5 cm |
+
+It arrived on 204 of the 205 it explored and on all 205 with the map known.
+But where the PID never came closer than 24 cm to anything, the network
+passed within 1 or 2 cm more than once. It gets there; it does not yet keep
+its distance. The planner leaves 25 cm of clear air round the drone, and the
+network strays up to 40 cm from the planned line (measured on seven of the
+courses).
 
 **Exploring in wind is not safe yet.** On the full 205 courses in a 4 m/s
 wind, the PID arrived on 204 and crashed once (among hills), and its closest
@@ -1039,7 +1055,7 @@ frame).
 
 ## Tests
 
-`pytest` runs 402 checks (about seven minutes on a laptop). Some of what they
+`pytest` runs 403 checks (about seven minutes on a laptop). Some of what they
 pin down:
 
 - Free fall matches the textbook; a tumbling drone conserves angular momentum.
@@ -1079,6 +1095,15 @@ pin down:
   controller that cannot feel it is blown 60 cm off and takes three times as
   long. In still air, feeling for wind changes the flight by less than 2 cm.
 - A path mission through a doorway in a 4 m/s wind is flown without a crash.
+- Looking round is counted by how far the drone has really turned. A drone
+  that is asked to look round and does not turn is not credited with a look.
+- Turning when asked earns more reward than ignoring the request, by a clear
+  margin, both for "face this way" and for "keep turning".
+- A saved network that is given new inputs flies exactly as it did before.
+- The network kept from each lesson still loads and hovers. The supplied
+  network turns to face where it is told, crosses known courses (two of them
+  the ones an earlier network crashed on) and explores courses it was told
+  nothing about.
 - Looking round is counted by how far the drone has really turned. A drone
   that is asked to look round and does not turn is not credited with a look.
 - Turning when asked earns more reward than ignoring the request, by a clear

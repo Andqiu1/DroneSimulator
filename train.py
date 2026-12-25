@@ -250,7 +250,10 @@ def main() -> None:
     parser.add_argument("--spawn-radius", type=float, default=None, help="m; throw the drone in from this far by the end")
     parser.add_argument("--spawn-speed", type=float, default=None, help="m/s; throw it in this fast by the end")
     parser.add_argument("--start-noise", type=float, default=0.0, help="exploration noise to start with (see below)")
-    parser.add_argument("--turning", action="store_true", help="practise pointing the nose where it is told to")
+    parser.add_argument(
+        "--turning", type=float, nargs="?", const=1.0, default=0.0, metavar="SHARE",
+        help="practise pointing the nose where it is told to; --turning 0.5 = in half of the episodes only",
+    )  # fmt: skip
     parser.add_argument(
         "--terrain", default="scatter", choices=TERRAINS,
         help="what the practice courses are made of (see env/terrain.py); any = a different kind every episode",
@@ -269,7 +272,7 @@ def main() -> None:
     # to a steady size makes learning much more stable. (Observations are
     # already scaled by the environment, so they are left alone.)
     venv.env_method("set_terrain", args.terrain)
-    venv.env_method("set_turning_practice", args.turning)
+    venv.env_method("set_turning_practice", args.turning > 0.0, args.turning)
     stats_path = reward_stats_file(args.resume) if args.resume else None
     if stats_path and stats_path.exists():
         venv = load_reward_stats(stats_path, venv)

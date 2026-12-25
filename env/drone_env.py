@@ -192,6 +192,8 @@ class DroneEnv(gym.Env):
         self.heading: float | None = None
         #: Training: keep handing out headings to face and turns to make (see _practise_turning).
         self.turning_practice = False
+        self.turning_share = 1.0  # the share of episodes that get the practice
+        self._turning_now = False  # is this episode one of them?
         self._turn_kind = "none"  # what the present practice is: "none", "face" or "round"
         self._turn_until = 0.0
         self._round = 1.0  # which way round: +1 left (anticlockwise from above), -1 right
@@ -291,7 +293,8 @@ class DroneEnv(gym.Env):
         self._prev_yaw = self.dyn.euler[2]
         self.heading = opt.get("heading")
         self._turn_kind, self._turn_until = "none", 0.0
-        if self.turning_practice and "heading" not in opt:
+        self._turning_now = self.turning_practice and (self.turning_share >= 1.0 or rng.uniform() < self.turning_share)
+        if self._turning_now and "heading" not in opt:
             self._practise_turning()
         self.readings = self.sensors.read(self.dyn, self.world, self.waypoint, self.dt, rng)
         if self.render_mode == "human":
@@ -323,7 +326,7 @@ class DroneEnv(gym.Env):
         self._remember(self.readings)
         reward, terms = self._reward(throttle)
         self._prev_action = throttle
-        if self.turning_practice:
+        if self._turning_now:
             self._practise_turning()
 
         terminated = self.crash is not None
@@ -373,9 +376,16 @@ class DroneEnv(gym.Env):
         """Ask for the nose (and so the camera) to point along this compass bearing (rad). None: nobody minds."""
         self.heading = None if bearing is None else float(bearing)
 
-    def set_turning_practice(self, on: bool = True) -> None:
-        """Training: from the next reset on, keep handing out headings to face and turns to make."""
-        self.turning_practice = bool(on)
+    def set_turning_practice(self, on: bool = True, share: float = 1.0) -> None:
+        """Training: from the next reset on, keep handing out headings to face and turns to make.
+
+        ``share`` is the share of episodes that get the practice. In the rest
+        nobody asks for a heading from start to finish. With a share of 1,
+        every episode is interrupted every few seconds, and the network never
+        again practises what it learned first: a long, undisturbed hover.
+        """
+        self.turning_practice = bool(on) and share > 0.0
+        self.turning_share = float(share)
 
     def _practise_turning(self) -> None:
         """Every few seconds, something new to do with the nose.
