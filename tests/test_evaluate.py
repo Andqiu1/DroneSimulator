@@ -1,5 +1,6 @@
 """The scoring and watching tools: do they measure what they say, and do they run?"""
 
+import glob
 import math
 import os
 
@@ -91,6 +92,23 @@ def test_the_supplied_network_loads_and_flies():
     assert pilot.can_look == (pilot.inputs == len(observation["telemetry"]))
     pilot.look(1.0)  # asking is always allowed; an older network just is not shown the request
     assert pilot.act(observation, env).shape == (4,)
+
+
+LESSONS = sorted(glob.glob("checkpoints/lessons/*.zip"))
+
+
+@pytest.mark.parametrize("path", LESSONS or [None], ids=lambda path: os.path.basename(path) if path else "none")
+def test_the_network_kept_from_each_lesson_still_flies(path):
+    """The network as it was after each lesson is kept in checkpoints/lessons, with what is needed to train it on."""
+    if path is None:
+        pytest.skip("no lesson networks in checkpoints/lessons")
+    from train import reward_stats_file
+
+    assert reward_stats_file(path).exists()
+    env = DroneEnv()
+    pilot = NetworkPilot(path, env)
+    run = fly_episode(env, pilot, seed=5002)
+    assert not run["crashed"] and run["error"] < 0.15  # every one of them can at least hover
 
 
 def test_the_turning_test_measures_a_pilot_that_turns_where_it_is_told():

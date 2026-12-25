@@ -515,7 +515,8 @@ def main() -> None:
         # Exploring means turning the nose to point the camera at what is coming.
         # A network that was never taught to turn on request cannot explore.
         if not all(pilot.can_look for pilot in pilots):
-            print("(exploring needs a pilot that can turn to look where it is told; this network was not taught to)\n")
+            print("(exploring needs a pilot that can turn to look where it is told. This network was not taught to,")
+            print(" so only the PID controller flies.)\n")
         pilots = [pilot for pilot in pilots if pilot.can_look]
     if args.episodes:
         seed = 1000 if args.seed is None else args.seed

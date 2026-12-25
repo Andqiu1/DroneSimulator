@@ -339,6 +339,26 @@ def test_it_does_not_try_to_climb_over_a_wall_it_has_only_seen_the_bottom_of():
     assert navigator.heading() is None  # and it has stopped looking round
 
 
+def test_a_drone_that_does_not_turn_has_not_looked_round():
+    """Looking round is measured by how far the drone has really turned, not by how long it has dithered.
+
+    The heading reading jitters by a fraction of a degree. Adding up every
+    twitch used to credit a drone that never turned at all with a degree of
+    "looking round" every second.
+    """
+    env = hovering(RIGHT_ACROSS, noise=True, position=(1.5, 3.0, 1.2), target=(1.5, 3.0, 1.2))
+    navigator = Navigator(env, mapper=Mapper(env), lookahead=1.0)
+    navigator.go_to((6.5, 3.0, 1.2))
+    controller = FlightController.for_drone(env.dyn)
+    for _ in range(30 * 60):  # half a minute in front of the wall, with a pilot that is never told where to look
+        navigator.update()
+        env.step(np.array(controller.hold_position(env.readings, env.dt), dtype=np.float32))
+    assert navigator.stuck and navigator.heading() is not None  # it is asking to be turned
+    assert abs(env.dyn.euler[2]) < 0.05  # nobody turned it
+    assert abs(navigator._scanned) < 0.05  # so it has not looked round at all (rad)
+    assert navigator._climbs == 0 and not navigator.gave_up  # and it has not moved on to the next idea
+
+
 def test_the_end_of_a_path_that_stops_short_is_not_arriving():
     env = hovering(RIGHT_ACROSS, position=(1.5, 3.0, 1.2), target=(1.5, 3.0, 1.2))
     navigator = Navigator(env, mapper=Mapper(env, believe_after=1), lookahead=1.0)

@@ -3,9 +3,10 @@ __pycache__/
 .pytest_cache/
 logs/
 
-# Trained networks. Training writes many checkpoints here; only the finished
-# hover network (and the reward statistics needed to resume training it) is
-# kept in the repository.
+# Trained networks. Training writes many checkpoints here. Kept in the
+# repository: the supplied network, and the network as it was at the end of
+# each lesson (each with the reward statistics needed to carry on training it).
 checkpoints/*
 !checkpoints/hover_latest.zip
 !checkpoints/hover_latest_vecnormalize.pkl
+!checkpoints/lessons/

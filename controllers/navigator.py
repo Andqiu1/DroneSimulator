@@ -286,8 +286,11 @@ class Navigator:
         mapper, now = self.mapper, self.env.steps * self.env.dt
         found_something = mapper.look(self.env.readings, here)
         yaw = self.env.readings.euler[2]
-        if self.stuck and self._yaw is not None:  # count how far it has turned while looking round
-            self._scanned += abs(math.atan2(math.sin(yaw - self._yaw), math.cos(yaw - self._yaw)))
+        if self.stuck and self._yaw is not None:
+            # Count how far it has turned while looking round: to the left, the
+            # way heading() asks. (Signed, so that a heading reading that only
+            # jitters to and fro does not add up to "turned right round".)
+            self._scanned += math.atan2(math.sin(yaw - self._yaw), math.cos(yaw - self._yaw))
         self._yaw = yaw
 
         if self.gave_up:
