@@ -44,6 +44,7 @@ OBSTACLE = (236, 104, 44)
 TARGET = (70, 255, 100)
 TRAIL = (90, 200, 255)
 PATH = (255, 214, 90)
+FOG = (44, 50, 66)  # on the map: parts of the room an exploring drone has not looked at yet
 BODY = (206, 212, 224)
 FRONT_ROTOR = (255, 128, 64)
 REAR_ROTOR = (150, 190, 255)
@@ -306,6 +307,10 @@ class Renderer:
         self._labels: dict[tuple, pygame.Surface] = {}
         self.trail: deque = deque(maxlen=300)
         self.path: list = []  # the planned route, as (x, y, z) corners; drawn as a yellow line
+        #: A Mapper (env/perception_mapper.py). When set, the map panel shows what the
+        #: drone has discovered with its camera (and, as grey fog, where it has not looked
+        #: yet), and the real obstacles only as faint outlines.
+        self.mapper = None
         self.view_mode = ROOM  # where the viewer stands: ROOM, CHASE or FPV
         self.show_frustum = False  # draw what the camera can see
         self.show_hud = False  # compass, speed and height drawn over the 3D view
@@ -842,8 +847,21 @@ class Renderer:
 
         pygame.draw.rect(screen, WELL, (x, y, width, height))
         top = env.world.size[2]
+        if self.mapper is not None:
+            heights, cell = self.mapper.plan_view(), self.mapper.course.cell
+            # Fog: the parts of the room the camera has not looked at yet, at any height.
+            for i, j in np.argwhere(~self.mapper.seen.any(axis=2)).tolist():
+                rect = pygame.Rect(*spot(i * cell, (j + 1) * cell), cell * scale + 1, cell * scale + 1)
+                pygame.draw.rect(screen, FOG, rect)
+            for i, j in np.argwhere(heights > 0.0).tolist():
+                shade = 0.35 + 0.65 * min(1.0, heights[i, j] / top)
+                rect = pygame.Rect(*spot(i * cell, (j + 1) * cell), cell * scale + 1, cell * scale + 1)
+                pygame.draw.rect(screen, (int(170 * shade), int(80 * shade), int(38 * shade)), rect)
         for x0, y0, z0, x1, y1, z1 in sorted(env.world.obstacles.tolist(), key=lambda box: box[5]):
             rect = pygame.Rect(*spot(x0, y1), (x1 - x0) * scale + 1, (y1 - y0) * scale + 1)
+            if self.mapper is not None:  # what is really there, faintly: the drone has to find it for itself
+                pygame.draw.rect(screen, (70, 60, 60), rect, 1)
+                continue
             if z0 <= 0.0:  # stands on the floor: solid, and brighter the taller it is (so hills read like a map)
                 shade = 0.35 + 0.65 * min(1.0, z1 / top)
                 pygame.draw.rect(screen, (int(170 * shade), int(80 * shade), int(38 * shade)), rect)

@@ -24,8 +24,20 @@ The route A* returns goes cell by cell in a staircase. ``shorten`` replaces
 it with the few corners that matter: it keeps skipping ahead to the farthest
 point it can reach in a clear straight line.
 
-A map can also be built up bit by bit (``block_point``), from what the camera
-has seen so far, and the path searched again whenever the map changes.
+A map can also be built up bit by bit, from what the camera has seen so far
+(env/perception_mapper.py), and the path searched again whenever it changes.
+Such a map also records which cells nobody has looked at yet (``unseen``).
+The search treats those with suspicion: it may only enter one by a move the
+drone's camera can check before the drone gets there. The camera looks
+forwards and down, so that means level, or forwards-and-down; never upwards.
+To climb, the drone has to use space it has already seen to be empty.
+
+For the same reason such a map records where the *headroom* is unknown
+(``roof``): cells with space nobody has looked at one or two cells above
+them. The top of a doorway can hide just above the highest thing the camera
+saw. So the search never climbs into a cell right underneath unseen space,
+and flying along underneath it costs extra (``UNDER_UNSEEN_COST``), which
+keeps the path a cell or two lower wherever there is room.
 """
 
 from __future__ import annotations
@@ -39,6 +51,11 @@ Point = tuple[float, float, float]
 
 # The 26 neighbours of a cell (every combination of -1/0/+1 except staying put).
 _STEPS = [(i, j, k) for i in (-1, 0, 1) for j in (-1, 0, 1) for k in (-1, 0, 1) if (i, j, k) != (0, 0, 0)]
+
+UNSEEN_COST = 1.5  # flying through space nobody has looked at "costs" this much more than seen, empty space
+# Flying underneath space nobody has looked at costs this much more: (one clear cell in between, none in between)
+UNDER_UNSEEN_COST = (1.7, 3.0)
+CLIMB_IN_VIEW = 0.15  # a straight leg may rise this much per metre and still be watched by the camera
 
 
 class Map:
@@ -56,6 +73,12 @@ class Map:
         self.blocked = np.ones(padded, dtype=bool)
         self.blocked[1:-1, 1:-1, 1:-1] = False
         self._cost: list[float] | None = None  # worked out when first needed, thrown away when the map changes
+        #: True for every cell nobody has looked at yet (same shape as ``blocked``).
+        #: None when the whole course is known. A Mapper fills this in.
+        self.unseen: np.ndarray | None = None
+        #: How close overhead the unseen space is: 2 = the cell right above has not been
+        #: looked at, 1 = the one above that, 0 = neither. None when the course is known.
+        self.roof: np.ndarray | None = None
         nx, ny, nz = self.shape
         centres = [(np.arange(n) + 0.5) * cell for n in self.shape]
         for axis, (c, s) in enumerate(zip(centres, size)):  # too close to a wall, the floor or the ceiling
@@ -117,16 +140,47 @@ class Map:
         i, j, k = self.cell_of(point)
         return not self.blocked[i + 1, j + 1, k + 1]
 
-    def clear_line(self, a, b) -> bool:
-        """Can the drone fly straight from ``a`` to ``b``? Checked every eighth of a cell along the way."""
+    def _cells_along(self, a, b):
+        """The cells a straight line passes through, sampled every eighth of a cell. None if it leaves the room."""
         length = math.dist(a, b)
         steps = max(1, int(math.ceil(length / (0.125 * self.cell))))
         t = np.linspace(0.0, 1.0, steps + 1)[:, None]
         points = np.asarray(a) * (1.0 - t) + np.asarray(b) * t
         if (points < 0.0).any() or (points > np.asarray(self.size)).any():
-            return False
+            return None
         index = np.minimum((points // self.cell).astype(int), np.array(self.shape) - 1) + 1
-        return not self.blocked[index[:, 0], index[:, 1], index[:, 2]].any()
+        return index[:, 0], index[:, 1], index[:, 2]
+
+    def clear_line(self, a, b) -> bool:
+        """Can the drone fly straight from ``a`` to ``b``? Checked every eighth of a cell along the way."""
+        cells = self._cells_along(a, b)
+        if cells is None or self.blocked[cells].any():
+            return False
+        if self.unseen is not None:
+            run, rise = math.hypot(b[0] - a[0], b[1] - a[1]), b[2] - a[2]
+            if self.unseen[cells].any() and not -run <= rise <= CLIMB_IN_VIEW * run:
+                return False  # through space nobody has looked at, only along a line the camera can watch
+            if rise > 1e-9 and self.roof is not None and (self.roof[cells] == 2).any():
+                return False  # and no climbing where the headroom is unknown
+        return True
+
+    def note_headroom(self) -> None:
+        """Work out ``roof`` afresh from ``unseen``: how close overhead is space nobody has looked at?"""
+        unseen = self.unseen
+        roof = np.zeros(unseen.shape, dtype=np.int8)
+        roof[:, :, :-2][unseen[:, :, 2:]] = 1  # one clear cell in between
+        roof[:, :, :-1][unseen[:, :, 1:]] = 2  # none
+        # (The outside layer of the array is the walls, floor and ceiling, which count as seen:
+        # under the ceiling there is nothing unknown overhead.)
+        self.roof = roof
+
+    def unseen_length(self, a, b) -> float:
+        """How many metres of the line from ``a`` to ``b`` run through, or right underneath, space nobody has looked at."""
+        cells = None if self.unseen is None else self._cells_along(a, b)
+        if cells is None:
+            return 0.0
+        doubtful = self.unseen[cells] if self.roof is None else self.unseen[cells] | (self.roof[cells] > 0)
+        return float(doubtful.mean()) * math.dist(a, b)
 
     def nearest_free(self, point, reach: float = 2.0) -> tuple[int, int, int] | None:
         """The free cell closest to a point (the point itself may be inside the safety margin)."""
@@ -144,12 +198,18 @@ class Map:
         return tuple(int(c) for c in free[int(away.argmin())])
 
     # ------------------------------------------------------------------ the search
-    def find_path(self, start, goal, shorten: bool = True) -> list[Point] | None:
-        """The shortest safe route from ``start`` to ``goal``, as a list of points. None if there is no way."""
+    def find_path(self, start, goal, shorten: bool = True, otherwise: str | None = None) -> list[Point] | None:
+        """The shortest safe route from ``start`` to ``goal``, as a list of points. None if there is no way.
+
+        ``otherwise`` says what to do instead when there is no way (yet):
+        ``"nearest"`` returns the route to the reachable spot nearest the
+        goal, ``"highest"`` to the highest reachable spot. Either way the
+        route then does not end at ``goal``, which is how to tell.
+        """
         first, last = self.nearest_free(start), self.nearest_free(goal)
         if first is None or last is None:
             return None
-        cells = self._a_star(first, last)
+        cells = self._a_star(first, last, otherwise)
         if cells is None:
             return None
         path = [self.centre_of(c) for c in cells]
@@ -157,7 +217,8 @@ class Map:
         # usually somewhere else inside their cells (or just inside the margin).
         start, goal = tuple(float(c) for c in start), tuple(float(c) for c in goal)
         path = [start] + (path[1:] if self.is_free(start) and len(path) > 1 else path)
-        path = (path[:-1] if self.is_free(goal) and len(path) > 1 else path) + [goal]
+        if cells[-1] == last:
+            path = (path[:-1] if self.is_free(goal) and len(path) > 1 else path) + [goal]
         return self.shorten(path) if shorten else path
 
     def shorten(self, path: list[Point]) -> list[Point]:
@@ -170,16 +231,29 @@ class Map:
             ahead = len(path) - 1
             # The first and last legs may run inside the safety margin (taking
             # off from the floor, say), so those two are always accepted.
-            while ahead > at + 1 and not self.clear_line(path[at], path[ahead]):
+            while ahead > at + 1 and not self._short_cut(path, at, ahead):
                 ahead -= 1
             kept.append(path[ahead])
             at = ahead
         return kept
 
-    def _a_star(self, first, last) -> list[tuple[int, int, int]] | None:
+    def _short_cut(self, path: list[Point], at: int, ahead: int) -> bool:
+        """May the path go straight from point ``at`` to point ``ahead``, leaving out the points between?"""
+        if not self.clear_line(path[at], path[ahead]):
+            return False
+        if self.unseen is None:
+            return True
+        # The search went through seen space where it could. A short cut must
+        # not swap that for a line through space nobody has looked at.
+        the_long_way = sum(self.unseen_length(a, b) for a, b in zip(path[at:ahead], path[at + 1 : ahead + 1]))
+        return self.unseen_length(path[at], path[ahead]) <= the_long_way + 0.5 * self.cell
+
+    def _a_star(self, first, last, otherwise: str | None = None) -> list[tuple[int, int, int]] | None:
         sx, sy, sz = (n + 2 for n in self.shape)
         flat = lambda c: ((c[0] + 1) * sy + (c[1] + 1)) * sz + (c[2] + 1)  # noqa: E731
         blocked = self.blocked.ravel().tolist()
+        unseen = self.unseen.ravel().tolist() if self.unseen is not None else None
+        roof = self.roof.ravel().tolist() if unseen is not None and self.roof is not None else None
         cost = self._costs()
         moves = []
         for di, dj, dk in _STEPS:
@@ -191,7 +265,9 @@ class Map:
                 for a in {0, di} for b in {0, dj} for c in {0, dk}
                 if (a, b, c) not in ((0, 0, 0), (di, dj, dk))
             ]  # fmt: skip
-            moves.append(((di * sy + dj) * sz + dk, step, touched))
+            # A move the camera cannot check first: upwards, or straight down.
+            blind = dk > 0 or (dk < 0 and di == 0 and dj == 0)
+            moves.append(((di * sy + dj) * sz + dk, step, touched, blind, dk > 0))
 
         start, goal = flat(first), flat(last)
         gi, gj, gk = last[0] + 1, last[1] + 1, last[2] + 1
@@ -204,6 +280,17 @@ class Map:
             d = sorted((abs(i - gi), abs(j - gj), abs(k - gk)))
             return cell * (1.7320508 * d[0] + 1.4142136 * (d[1] - d[0]) + (d[2] - d[1]))
 
+        def route_to(end: int) -> list[tuple[int, int, int]]:
+            route = [end]
+            while route[-1] != start:
+                route.append(came_from[route[-1]])
+            cells = []
+            for n in reversed(route):
+                i, rest = divmod(n, sy * sz)
+                j, k = divmod(rest, sz)
+                cells.append((i - 1, j - 1, k - 1))
+            return cells
+
         best = {start: 0.0}
         came_from: dict[int, int] = {}
         frontier = [(remaining(start), 0.0, start)]
@@ -211,29 +298,35 @@ class Map:
         while frontier:
             _, so_far, here = heapq.heappop(frontier)
             if here == goal:
-                route = [here]
-                while route[-1] != start:
-                    route.append(came_from[route[-1]])
-                cells = []
-                for n in reversed(route):
-                    i, rest = divmod(n, sy * sz)
-                    j, k = divmod(rest, sz)
-                    cells.append((i - 1, j - 1, k - 1))
-                return cells
+                return route_to(here)
             if here in done:
                 continue
             done.add(here)
-            for offset, step, touched in moves:
+            for offset, step, touched, blind, climbing in moves:
                 there = here + offset
                 if blocked[there] or there in done:
                     continue
+                price = cost[there]
+                if unseen is not None and unseen[there]:
+                    if blind:
+                        continue
+                    price *= UNSEEN_COST
+                elif roof is not None and roof[there]:
+                    if climbing and roof[there] == 2:
+                        continue  # never climb up against the edge of what has been seen
+                    price *= UNDER_UNSEEN_COST[roof[there] - 1]
                 if any(blocked[here + t] for t in touched):
                     continue
-                total = so_far + step * cost[there]
+                total = so_far + step * price
                 if total < best.get(there, math.inf):
                     best[there] = total
                     came_from[there] = here
                     heapq.heappush(frontier, (total + remaining(there), total, there))
+        # No way to the goal. Every cell in `done` can be reached, though.
+        if otherwise == "nearest":
+            return route_to(min(done, key=lambda n: (remaining(n), best[n])))
+        if otherwise == "highest":
+            return route_to(min(done, key=lambda n: (-(n % sz), remaining(n), best[n])))
         return None
 
     def _costs(self) -> list[float]:

@@ -49,6 +49,7 @@ class PathFollower:
         self.length = self.marks[-1]
         self.along = 0.0  # m: how far along the path the drone has got (never goes backwards)
         self.carrot = self.path[0]
+        self.carrot_along = 0.0  # m: how far along the path the carrot is
         self.off_path = 0.0  # m: how far the drone is from the path right now
         self.arrived = False
 
@@ -105,6 +106,7 @@ class PathFollower:
             if mark - self.along >= self.corner:
                 ahead = min(ahead, mark)
                 break
+        self.carrot_along = min(ahead, self.length)
         self.carrot = self.point_at(ahead)
         self.arrived = math.dist(position, self.goal) <= self.arrive and self.remaining <= self.arrive
         return self.carrot
@@ -117,19 +119,52 @@ class Navigator:
         navigator.go_to(goal)
         every step:  navigator.update()       # moves env's waypoint; then let the pilot act
 
-    With ``course`` given, it uses that map instead (one being built from the
-    camera, say), and ``update`` plans again whenever the path ahead has
-    turned out to be blocked.
+    With ``course`` given, it uses that map instead, and ``update`` plans
+    again whenever the path ahead has turned out to be blocked.
+
+    With ``mapper`` given (env/perception_mapper.py), the drone does not know
+    the course at all, and has to explore. Every step the camera's picture is
+    added to the mapper's map, and the path is planned on what has been seen
+    so far. An explorer is careful:
+
+    * it only flies into space it has looked at. The carrot waits at the edge
+      of what has been seen while the nose (and so the camera) points along
+      the path (``heading()`` says where; the pilot has to turn that way);
+    * if there is no way to the goal yet, it flies to the nearest spot it can
+      reach, and turns right round there to look at everything;
+    * if that does not help, it climbs to the highest spot it can reach (the
+      camera sees further up from higher up) and looks round from there;
+    * and if nothing helps, it gives up and hovers where it is (``gave_up``),
+      rather than fly somewhere it cannot see.
     """
 
-    def __init__(self, env, course: Map | None = None, margin: float = 0.5, cell: float = 0.25, **follow):
+    REPLAN_EVERY = 0.3  # s: while looking for a way, plan again at most this often
+    WORTH_A_LOOK = 20  # newly seen cubes that make it worth planning again
+    PATIENCE = 2.0  # s: how long to wait at the edge of unseen space before going another way
+    SCAN_AHEAD = 0.6  # rad: while turning to look round, aim this far ahead of the nose
+    CLIMBS = 6  # how many times it may try from "the highest spot it can reach"
+
+    def __init__(self, env, course: Map | None = None, mapper=None, margin: float = 0.5, cell: float = 0.25, **follow):
         self.env = env
-        self.course = course or Map.of_world(env.world, cell, margin)
+        self.mapper = mapper
+        self.course = mapper.course if mapper else (course or Map.of_world(env.world, cell, margin))
         self.follow = follow  # lookahead / corner / arrive for the PathFollower
         self.goal: Point | None = None
         self.follower: PathFollower | None = None
         self.plans = 0  # how many times a path has been planned for the present goal
         self.stuck = False  # True when there is no way to the goal on the present map
+        self.partial = False  # the present path ends short of the goal: it leads to a better place to look from
+        self.gave_up = False  # an explorer that has run out of safe things to try
+        self.waited = 0  # how many times it gave up waiting to see into some space, and went another way
+        self._planned_at = 0.0
+        self._seen_at_plan = 0
+        self._scanned = 0.0  # rad turned so far while looking round
+        self._yaw = None
+        self._climbs = 0
+        self._aim = "nearest"  # what the present path makes for when it cannot reach the goal: "nearest" or "highest"
+        self._tried: list[Point] = []  # spots it has already looked right round from
+        self._held_at, self._held_since = None, 0.0
+        self._look_at: Point | None = None
 
     @property
     def path(self) -> list[Point]:
@@ -137,7 +172,8 @@ class Navigator:
 
     @property
     def arrived(self) -> bool:
-        return bool(self.follower and self.follower.arrived)
+        """At the goal (and not merely at the end of a path that stops short of it)."""
+        return bool(self.follower and self.follower.arrived and not self.stuck and not self.partial)
 
     def position(self) -> Point:
         """Where the sensors say the drone is (waypoint minus the measured vector to it)."""
@@ -147,22 +183,46 @@ class Navigator:
     def go_to(self, goal) -> bool:
         """Plan a path to ``goal`` from where the drone is now. False if there is no way."""
         self.goal = tuple(float(c) for c in goal)
-        self.plans = 0
+        self.plans = self.waited = self._climbs = 0
+        self.gave_up = False
+        self._scanned, self._tried = 0.0, []
+        if self.mapper:
+            self.mapper.look(self.env.readings, self.position())  # an explorer looks before it plans
         return self.replan()
 
-    def replan(self) -> bool:
+    def replan(self, otherwise: str = "nearest", only_whole: bool = False) -> bool:
+        """Plan again from where the drone is. True if the new path goes all the way to the goal.
+
+        An explorer that finds no way makes for somewhere else instead
+        (``otherwise``: the "nearest" spot to the goal it can reach, or the
+        "highest"), unless ``only_whole`` says to carry on as it was.
+        """
         here = self.position()
-        path = self.course.find_path(here, self.goal)
+        path = self.course.find_path(here, self.goal, otherwise=otherwise if self.mapper else None)
         self.plans += 1
-        self.stuck = path is None
-        if path is None:
-            # No way through (yet): hold position where we are.
-            self.follower = PathFollower([here], **self.follow)
-            self.env.set_waypoint(*here)
+        self._planned_at = self.env.steps * self.env.dt
+        self._seen_at_plan = self.mapper.seen_cells if self.mapper else 0
+        whole = path is not None and math.dist(path[-1], self.goal) < 1e-9
+        if only_whole and not whole:
             return False
+        self._held_at = None
+        self._aim = otherwise
+        self.partial = path is not None and not whole
+        # Stuck: no way at all, or the best that can be done is to stay put.
+        if path is None or (self.partial and math.dist(path[-1], here) < 0.3):
+            self._hold(here)
+            return False
+        self.stuck = False
+        self._scanned = 0.0
         self.follower = PathFollower(path, **self.follow)
         self.env.set_waypoint(*self.follower.update(here))
-        return True
+        return whole
+
+    def _hold(self, here: Point) -> None:
+        """Nowhere to go for now: stay here. (An explorer turns on the spot meanwhile, to look round.)"""
+        self.stuck, self.partial = True, False
+        self.follower = PathFollower([here], **self.follow)
+        self.env.set_waypoint(*here)
 
     def blocked_ahead(self) -> bool:
         """Does the path still to be flown run through anything the map now says is solid?
@@ -190,19 +250,140 @@ class Navigator:
             along += 0.5 * course.cell
         return False
 
+    def heading(self) -> float | None:
+        """The compass bearing (rad) the nose should point along, so that the camera sees what is coming.
+
+        Normally that is the bearing of the path ahead. An explorer with
+        nowhere to go turns steadily round instead, to look at everything.
+        None when there is nothing to turn for.
+        """
+        if self.follower is None or self.gave_up:
+            return None
+        if self.stuck and self.mapper:
+            return self.env.readings.euler[2] + self.SCAN_AHEAD
+        here, ahead = self.position(), self._look_at or self.follower.carrot
+        dx, dy = ahead[0] - here[0], ahead[1] - here[1]
+        return math.atan2(dy, dx) if math.hypot(dx, dy) > (0.15 if self.mapper else 0.4) else None
+
     def update(self) -> Point:
         """Call once per step, before the pilot acts. Moves the waypoint; returns it."""
         if self.goal is None:
             return self.env.waypoint
-        if self.stuck or self.blocked_ahead():
-            self.replan()
-        carrot = self.follower.update(self.position())
+        here = self.position()
+        if self.mapper is None:
+            if self.stuck or self.blocked_ahead():
+                self.replan()
+            carrot = self.follower.update(here)
+        else:
+            carrot = self._explore(here)
         self.env.set_waypoint(*carrot)
         return carrot
 
+    # ------------------------------------------------------------------ exploring
+    def _explore(self, here: Point) -> Point:
+        """One step of finding the way through a course nobody described. Returns the carrot."""
+        mapper, now = self.mapper, self.env.steps * self.env.dt
+        found_something = mapper.look(self.env.readings, here)
+        yaw = self.env.readings.euler[2]
+        if self.stuck and self._yaw is not None:  # count how far it has turned while looking round
+            self._scanned += abs(math.atan2(math.sin(yaw - self._yaw), math.cos(yaw - self._yaw)))
+        self._yaw = yaw
 
-def new_mission(env, seed: int, style: str = "any", cell: float = 0.25, margin: float = 0.5, **follow) -> Navigator:
+        if self.gave_up:
+            return self.follower.update(here)
+        # Is there more to go on than when the present path was planned?
+        learned = found_something or mapper.seen_cells - self._seen_at_plan >= self.WORTH_A_LOOK
+        learned = learned and now - self._planned_at >= self.REPLAN_EVERY
+        if self.blocked_ahead():
+            self.replan(self._aim)
+        elif self.stuck:  # turning on the spot, looking round
+            if learned:
+                # After a climb, finish looking round unless a way right to the goal turns up.
+                self.replan("nearest", only_whole=self._aim == "highest")
+            elif self._scanned > 2.0 * math.pi + self.SCAN_AHEAD:
+                self._after_looking_round(here)
+        elif self.partial:  # on the way to a better place to look from
+            if self.follower.arrived:
+                if self._aim == "highest":
+                    self._hold(here)  # at the top: look round from up here
+                    self._scanned = 0.0
+                else:
+                    self.replan("nearest")
+            elif learned:
+                self.replan(self._aim)
+
+        f = self.follower
+        carrot = f.update(here)
+        self._look_at = f.point_at(f.along + f.lookahead)
+        # The carrot may not go into space nobody has looked at: hold it one cube short.
+        edge = self._edge_of_the_seen(f)
+        if edge is None:
+            self._held_at = None
+            return carrot
+        hold = max(f.along, edge - self.course.cell)
+        if hold < f.carrot_along:
+            carrot = f.point_at(hold)
+        self._look_at = f.point_at(edge + self.course.cell)
+        if self._held_at is None or abs(edge - self._held_at) > 1e-6:
+            self._held_at, self._held_since = edge, now
+        if now - self._held_since > self.PATIENCE:
+            # Waiting too long for a look that never comes? Rule that way out and go another.
+            self.waited += 1
+            along = edge
+            while along <= min(f.length, edge + 0.75):
+                if self._unseen(f.point_at(along)):
+                    i, j, k = self.course.cell_of(f.point_at(along))
+                    self.course.blocked[i + 1, j + 1, k + 1] = True
+                along += 0.5 * self.course.cell
+            self.course._cost = None
+            self.replan(self._aim)
+            carrot = self.follower.update(here)
+        return carrot
+
+    def _unseen(self, point) -> bool:
+        i, j, k = self.course.cell_of(point)
+        return bool(self.course.unseen[i + 1, j + 1, k + 1])
+
+    def _edge_of_the_seen(self, f: PathFollower) -> float | None:
+        """How far along the path the first unseen cube is, looking a little past the carrot. None: all seen."""
+        along, last = f.along, min(f.length, f.along + f.lookahead + self.course.cell)
+        while along <= last + 1e-9:
+            if self._unseen(f.point_at(along)):
+                return along
+            along += 0.5 * self.course.cell
+        return None
+
+    def _after_looking_round(self, here: Point) -> None:
+        """It has turned right round on the spot and still sees no way to the goal. What next?"""
+        self._scanned = 0.0
+        self._tried.append(here)
+        if self._aim == "highest":
+            # That was from the top of a climb. Can it get anywhere new, nearer the goal, with what it saw?
+            if self.replan("nearest"):
+                return
+            if not self.stuck and all(math.dist(self.follower.goal, spot) > 0.5 for spot in self._tried):
+                return
+        # Climb: from higher up the camera sees further up.
+        self._climbs += 1
+        if self.replan("highest"):
+            return
+        not_much_higher = self.follower.goal[2] - here[2] < 2.0 * self.course.cell
+        if self.stuck or not_much_higher or self._climbs > self.CLIMBS:
+            self._give_up(here)
+
+    def _give_up(self, here: Point) -> None:
+        self._hold(here)
+        self.gave_up = True
+
+
+def new_mission(
+    env, seed: int, style: str = "any", explore: bool = False, cell: float = 0.25, margin: float = 0.5, **follow
+) -> Navigator:
     """Start a mission: cross course number ``seed`` from one end of the room to the other.
+
+    With ``explore``, the drone is not told what the course looks like. It
+    starts with an empty map and fills it in from its camera as it flies
+    (env/perception_mapper.py), planning again each time the way is blocked.
 
     The seed decides everything: the course (see env/terrain.py), where the
     drone starts and where it has to go. So mission 7 is the same mission
@@ -234,7 +415,15 @@ def new_mission(env, seed: int, style: str = "any", cell: float = 0.25, margin: 
     boxes = [tuple(box) for box in scratch.obstacles.tolist()]
     env.reset(seed=seed, options=dict(still, position=start, target=goal, obstacles=boxes))
     env.terrain_built = built
-    navigator = Navigator(env, course=course, **follow)
+    if explore:
+        from env.perception_mapper import Mapper
+
+        follow.setdefault("lookahead", 1.0)  # slower: it has to see things before it reaches them
+        follow.setdefault("corner", 0.35)  # and tighter round corners: there may be more there than it knows
+        navigator = Navigator(env, mapper=Mapper(env, cell, margin), **follow)
+        navigator.mapper.look(env.readings)
+    else:
+        navigator = Navigator(env, course=course, **follow)
     navigator.go_to(goal)
     return navigator
 

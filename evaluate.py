@@ -8,6 +8,8 @@ Missions: a seeded obstacle course to cross, on a path the planner finds (see en
     python evaluate.py --pid --mission --seed 7                    # watch mission 7 (the same course every time)
     python evaluate.py --pid --mission --terrain walls             # only courses made of walls with doorways
     python evaluate.py checkpoints/hover_latest.zip --mission --episodes 20     # score 20 missions, both pilots
+    python evaluate.py --pid --mission --explore --seed 7          # the drone is NOT told the course: it maps it
+                                                                   # with its camera and re-plans as it goes
 
 Harder tests, for the later lessons (add them to the scoring line):
     --spawn-radius 1.5 --spawn-speed 2     thrown in from farther away and faster: does it stop dead on the target?
@@ -68,12 +70,23 @@ class PidPilot:
 
     def __init__(self, env: DroneEnv):
         self.controller = FlightController.for_drone(env.dyn)
+        self.bearing: float | None = None
 
     def reset(self) -> None:
         self.controller.reset()
+        self.bearing = None
+
+    def look(self, bearing: float | None) -> None:
+        """Turn the nose (and with it the camera) to this compass bearing. None: keep the present heading."""
+        self.bearing = bearing
 
     def act(self, observation: dict, env: DroneEnv) -> np.ndarray:
-        return np.array(self.controller.hold_position(env.readings, env.dt), dtype=np.float32)
+        turn = 0.0
+        if self.bearing is not None and self.controller.yaw_target is not None:
+            error = self.bearing - self.controller.yaw_target
+            error = math.atan2(math.sin(error), math.cos(error))  # the short way round
+            turn = max(-2.0, min(2.0, 3.0 * error))
+        return np.array(self.controller.hold_position(env.readings, env.dt, turn), dtype=np.float32)
 
 
 # ---------------------------------------------------------------------- scoring
@@ -137,6 +150,7 @@ def score(pilots, episodes: int, seed: int, spawn_radius=None, spawn_speed=None,
 
 # ---------------------------------------------------------------------- missions
 MISSION_SECONDS = 45.0
+EXPLORE_SECONDS = 90.0  # finding the way with a camera takes longer than being told it
 
 
 def clearance(env: DroneEnv) -> float:
@@ -148,53 +162,62 @@ def clearance(env: DroneEnv) -> float:
     return gap
 
 
-def fly_mission(env: DroneEnv, pilot, seed: int, style: str) -> dict:
+def fly_mission(env: DroneEnv, pilot, seed: int, style: str, explore: bool = False) -> dict:
     """Fly one mission: cross course ``seed`` along the planned path and stop on the goal."""
-    navigator = new_mission(env, seed, style)
+    navigator = new_mission(env, seed, style, explore)
     pilot.reset()
     goal = np.array(navigator.goal)
-    final_leg = goal - np.array(navigator.path[-2])
-    final_leg /= max(1e-9, float(np.linalg.norm(final_leg)))
+    planned = navigator.follower.length  # the first plan (an explorer's is a hopeful guess)
     closest, past, arrived_at, total_reward, flown = math.inf, 0.0, None, 0.0, 0.0
     before = np.array(env.dyn.position)
     while True:
         navigator.update()  # move the carrot along the path (and plan again if the way is blocked)
+        if hasattr(pilot, "look"):
+            pilot.look(navigator.heading())  # face the way it is going, so the camera sees what is coming
         _, reward, terminated, truncated, info = env.step(pilot.act(env.observe(), env))
         total_reward += reward
         now = np.array(env.dyn.position)
         flown, before = flown + float(np.linalg.norm(now - before)), now
         closest = min(closest, clearance(env))
-        past = max(past, float((now - goal) @ final_leg))
+        if len(navigator.path) >= 2 and not navigator.partial:  # how far beyond the goal, along the way it came in
+            final_leg = goal - np.array(navigator.path[-2])
+            past = max(past, float((now - goal) @ final_leg) / max(1e-9, float(np.linalg.norm(final_leg))))
         stopped = np.linalg.norm(env.dyn.velocity) < 0.1
         if arrived_at is None and navigator.arrived and stopped:
             arrived_at = env.steps * env.dt
         # Two seconds after arriving, see whether it stayed.
         if terminated or truncated or (arrived_at is not None and env.steps * env.dt >= arrived_at + 2.0):
             break
+        if navigator.gave_up and stopped:
+            break
     return {
         "crashed": info["crash"] is not None,
         "arrived": arrived_at is not None and info["crash"] is None,
+        "gave_up": navigator.gave_up and info["crash"] is None,
         "seconds": arrived_at,
-        "planned": navigator.follower.length,
+        "planned": planned,
         "flown": flown,
         "closest": closest,
         "past": past,
         "error": float(np.linalg.norm(np.array(env.dyn.position) - goal)),
         "style": env.terrain_built,
         "reward": total_reward,
+        "plans": navigator.plans,
     }
 
 
-def score_missions(pilots, episodes: int, seed: int, style: str) -> None:
-    env = DroneEnv(EnvConfig(episode_seconds=MISSION_SECONDS))
+def score_missions(pilots, episodes: int, seed: int, style: str, explore: bool = False) -> None:
+    env = DroneEnv(EnvConfig(episode_seconds=EXPLORE_SECONDS if explore else MISSION_SECONDS))
     print(f"{episodes} missions: cross a seeded course ({style}) on the planned path and stop on the goal")
+    if explore:
+        print("the course is NOT known in advance: the map is built from the camera on the way")
     print(f"seeds {seed} to {seed + episodes - 1}, the same courses for every pilot\n")
     print(
         f"{'pilot':<9}{'arrived':>9}{'crashes':>9}{'time':>8}{'path':>8}{'flown':>8}{'speed':>10}"
-        f"{'closest':>9}{'flies past by':>15}{'final error':>13}"
+        f"{'closest':>9}{'flies past by':>15}{'final error':>13}{'plans':>7}" + (f"{'gave up':>9}" if explore else "")
     )
     for pilot in pilots:
-        runs = [fly_mission(env, pilot, seed + i, style) for i in range(episodes)]
+        runs = [fly_mission(env, pilot, seed + i, style, explore) for i in range(episodes)]
         done = [r for r in runs if r["arrived"]]
         row = f"{pilot.name:<9}{len(done):>6}/{episodes:<2}{sum(r['crashed'] for r in runs):>6}/{episodes:<2}"
         if done:
@@ -202,32 +225,39 @@ def score_missions(pilots, episodes: int, seed: int, style: str) -> None:
             row += (
                 f"{seconds:>6.1f} s{np.mean([r['planned'] for r in done]):>6.1f} m{flown:>6.1f} m{flown / seconds:>6.1f} m/s"
                 f"{100 * min(r['closest'] for r in runs):>6.0f} cm{100 * np.mean([r['past'] for r in done]):>12.1f} cm"
-                f"{100 * np.mean([r['error'] for r in done]):>10.1f} cm"
+                f"{100 * np.mean([r['error'] for r in done]):>10.1f} cm{np.mean([r['plans'] for r in done]):>7.1f}"
             )
+            if explore:
+                row += f"{sum(r['gave_up'] for r in runs):>6}/{episodes:<2}"
         print(row)
         for i, r in enumerate(runs):
             if not r["arrived"]:
-                why = "crashed" if r["crashed"] else "did not arrive in time"
+                why = "crashed" if r["crashed"] else "gave up (hovering safely)" if r["gave_up"] else "did not arrive in time"
                 print(f"{'':<9}mission {seed + i} ({r['style']}): {why}")
+            elif r["closest"] < 0.2:
+                print(f"{'':<9}mission {seed + i} ({r['style']}): a close call, {100 * r['closest']:.0f} cm from something")
     print("\ntime, path, flown, speed: averages over the missions that arrived.  path: length of the planned path.")
     print("closest: the nearest any part of the drone came to anything, in any mission.")
     print("flies past by: how far beyond the goal it goes before coming back.  final error: 2 s after arriving.")
+    print("plans: how many times the path was planned per mission (more than 1 = it met something unexpected).")
+    if explore:
+        print("gave up: found no way it could check with its camera, and stopped to hover rather than fly blind.")
 
 
 # ---------------------------------------------------------------------- watching
-def watch(pilots, seed: int | None, max_frames: int, screenshot: str, mission: str = "") -> None:
+def watch(pilots, seed: int | None, max_frames: int, screenshot: str, mission: str = "", explore: bool = False) -> None:
     import pygame
 
     from env.rendering import Renderer
 
-    env = DroneEnv(EnvConfig(episode_seconds=MISSION_SECONDS if mission else 30.0))
+    env = DroneEnv(EnvConfig(episode_seconds=(EXPLORE_SECONDS if explore else MISSION_SECONDS) if mission else 30.0))
     rng = np.random.default_rng(seed)
     course = int(rng.integers(100000)) if seed is None else seed  # which mission is being flown
-    navigator = new_mission(env, course, mission) if mission else None
+    navigator = new_mission(env, course, mission, explore) if mission else None
     observation, _ = (env.observe(), None) if mission else env.reset(seed=seed)
     renderer = Renderer(env, title="Quadcopter simulator - evaluation")
     if navigator:
-        renderer.path = navigator.path
+        renderer.path, renderer.mapper = navigator.path, navigator.mapper
     current = 0
     pilots[current].reset()
     episode_reward, frames, work = 0.0, 0, 0.0
@@ -256,7 +286,11 @@ def watch(pilots, seed: int | None, max_frames: int, screenshot: str, mission: s
                     bearing = rng.uniform(0.0, 2.0 * math.pi)
                     env.wind.kick(8.0 * math.cos(bearing), 8.0 * math.sin(bearing))
                 elif event.key == pygame.K_o:
-                    drop_obstacle(env, rng)
+                    box = drop_obstacle(env, rng)
+                    # A drone flying a known course is told about the new pillar (and plans round it).
+                    # An exploring drone is told nothing: it has to spot the pillar with its camera.
+                    if box and navigator and not navigator.mapper:
+                        navigator.course.block_box(*box)
                 elif event.key == pygame.K_c:
                     renderer.show_frustum = not renderer.show_frustum
                 elif event.key == pygame.K_v:
@@ -271,7 +305,8 @@ def watch(pilots, seed: int | None, max_frames: int, screenshot: str, mission: s
             if mission:
                 if ended_at is not None and env.crash is None:
                     course += 1  # that one is done: on to the next course
-                navigator = new_mission(env, course, mission)
+                navigator = new_mission(env, course, mission, explore)
+                renderer.mapper = navigator.mapper
                 observation = env.observe()
             else:
                 observation, _ = env.reset()
@@ -283,11 +318,14 @@ def watch(pilots, seed: int | None, max_frames: int, screenshot: str, mission: s
             if navigator:
                 navigator.update()  # move the carrot along the path
                 renderer.path = navigator.path
+                if hasattr(pilots[current], "look"):
+                    pilots[current].look(navigator.heading())
                 observation = env.observe()
             observation, reward, terminated, truncated, _ = env.step(pilots[current].act(observation, env))
             episode_reward += reward
-            if navigator and arrived_at is None and navigator.arrived and np.linalg.norm(env.dyn.velocity) < 0.1:
-                arrived_at = env.dyn.time
+            stopped = np.linalg.norm(env.dyn.velocity) < 0.1
+            if navigator and arrived_at is None and stopped and (navigator.arrived or navigator.gave_up):
+                arrived_at = env.dyn.time  # (or where it gave up)
             if terminated or truncated or (arrived_at is not None and env.dyn.time > arrived_at + 2.0):
                 ended_at = time.perf_counter()
 
@@ -304,11 +342,26 @@ def watch(pilots, seed: int | None, max_frames: int, screenshot: str, mission: s
                 f"mission {course} ({env.terrain_built}: {terrain.describe(env.world)})   "
                 f"path {navigator.follower.length:.1f} m, {navigator.follower.remaining:.1f} m to go"
             )
+            if navigator.mapper:
+                doing = (
+                    "GAVE UP: no way it can check with its camera" if navigator.gave_up
+                    else "looking round" if navigator.stuck
+                    else "going for a better look" if navigator.partial
+                    else "on its way"
+                )  # fmt: skip
+                hud.append(
+                    f"EXPLORING ({doing}): {int(navigator.mapper.solid.sum())} cubes mapped, "
+                    f"{100 * navigator.mapper.seen.mean():.0f}% of the room seen, path planned {navigator.plans} times"
+                )
         footer = (
             "SPACE knock   G gust   O obstacle   P swap pilot   R new episode   V view   Q/E orbit   C camera   ESC quit"
             + ("   N next course" if mission else ""),
         )
-        banner = f"CRASHED ({env.crash})" if env.crash else ("ARRIVED" if ended_at is not None and arrived_at else None)
+        banner = None
+        if env.crash:
+            banner = f"CRASHED ({env.crash})"
+        elif ended_at is not None and arrived_at:
+            banner = "GAVE UP (no safe way found)" if navigator.gave_up else "ARRIVED"
         renderer.draw(hud=hud, footer=footer, banner=banner)
         work += time.perf_counter() - started
         renderer.present()
@@ -322,8 +375,8 @@ def watch(pilots, seed: int | None, max_frames: int, screenshot: str, mission: s
     renderer.close()
 
 
-def drop_obstacle(env: DroneEnv, rng: np.random.Generator) -> None:
-    """Add a pillar somewhere that is not right on top of the drone or its target."""
+def drop_obstacle(env: DroneEnv, rng: np.random.Generator) -> tuple | None:
+    """Add a pillar somewhere that is not right on top of the drone or its target. Returns its box."""
     width, depth, height = env.world.size
     for _ in range(50):
         w, d = rng.uniform(0.4, 1.0, size=2)
@@ -331,7 +384,8 @@ def drop_obstacle(env: DroneEnv, rng: np.random.Generator) -> None:
         box = (x, y, 0.0, x + w, y + d, rng.uniform(1.0, height))
         if not any(env.world._sphere_touches(box, *centre, 0.7) for centre in (env.dyn.position, env.waypoint)):
             env.world.add_obstacle(*box)
-            return
+            return box
+    return None
 
 
 def main() -> None:
@@ -345,6 +399,10 @@ def main() -> None:
     parser.add_argument("--wind", type=float, default=0.0, help="scoring: wind of up to this speed (m/s)")
     parser.add_argument("--mission", action="store_true", help="cross a seeded obstacle course on a planned path")
     parser.add_argument("--terrain", default="any", choices=terrain.STYLES + ("any",), help="missions: the kind of course")
+    parser.add_argument(
+        "--explore", action="store_true",
+        help="missions: the course is not known in advance; the drone maps it with its camera as it goes",
+    )  # fmt: skip
     parser.add_argument("--max-frames", type=int, default=0, help="quit after this many frames (for testing)")
     parser.add_argument("--screenshot", default="", help="save the last frame to this file")
     args = parser.parse_args()
@@ -354,14 +412,20 @@ def main() -> None:
     probe = DroneEnv()  # only used to read the drone's spec sheet
     pilots = [NetworkPilot(args.model, probe)] if args.model and not args.pid else []
     pilots.append(PidPilot(probe))
+    if args.explore:
+        # Exploring means turning the nose to point the camera at what is coming.
+        # The network was never taught to turn on request, so only the PID can explore.
+        if len(pilots) > 1:
+            print("(exploring needs a pilot that can turn to look where it is told: flying the PID controller only)\n")
+        pilots = [pilot for pilot in pilots if hasattr(pilot, "look")]
     if args.episodes:
         seed = 1000 if args.seed is None else args.seed
         if args.mission:
-            score_missions(pilots, args.episodes, seed, args.terrain)
+            score_missions(pilots, args.episodes, seed, args.terrain, args.explore)
         else:
             score(pilots, args.episodes, seed, args.spawn_radius, args.spawn_speed, args.wind)
     else:
-        watch(pilots, args.seed, args.max_frames, args.screenshot, args.terrain if args.mission else "")
+        watch(pilots, args.seed, args.max_frames, args.screenshot, args.terrain if args.mission else "", args.explore)
 
 
 if __name__ == "__main__":

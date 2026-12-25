@@ -1,0 +1,130 @@
+"""The scoring and watching tools: do they measure what they say, and do they run?"""
+
+import math
+import os
+
+import numpy as np
+import pytest
+
+from env import DroneEnv, EnvConfig
+from env.sensors import SensorNoise
+from evaluate import NetworkPilot, PidPilot, clearance, drop_obstacle, fly_episode, fly_mission, score, score_missions, watch
+
+STILL = dict(euler=(0.0, 0.0, 0.0), omega=(0.0, 0.0, 0.0), velocity=(0.0, 0.0, 0.0))
+SUPPLIED = "checkpoints/hover_latest.zip"
+
+
+def quiet_env(**options):
+    env = DroneEnv(EnvConfig(noise=SensorNoise.none()))
+    env.reset(seed=0, options={**STILL, "position": (4.0, 3.0, 2.0), "target": (4.0, 3.0, 2.0), "obstacles": [], **options})
+    return env
+
+
+# ---------------------------------------------------------------- measuring
+def test_clearance_is_the_gap_between_the_drone_and_the_nearest_thing():
+    env = quiet_env()
+    reach = max(np.linalg.norm(env.hull_points()[:, :2] - np.array(env.dyn.position[:2]), axis=1))  # centre to prop tip
+    assert 0.2 < reach < 0.3
+    assert clearance(env) == pytest.approx(2.0, abs=0.1)  # the floor and the ceiling, 2 m away
+    env.world.add_obstacle(4.6, 2.5, 1.5, 5.0, 3.5, 2.5)  # its near face is 60 cm ahead of the drone's centre
+    assert 0.6 - reach - 0.01 <= clearance(env) < 0.6
+    env.dyn.x = 0.5  # now half a metre from the side wall
+    assert clearance(env) == pytest.approx(0.5 - reach, abs=0.06)
+
+
+def test_an_episode_report_adds_up():
+    env = DroneEnv()
+    run = fly_episode(env, PidPilot(env), seed=5000)
+    assert not run["crashed"] and run["seconds"] == pytest.approx(20.0, abs=0.02)
+    assert 0.0 < run["settle"] < 3.0 and run["error"] < 0.03 and run["tilt"] < 1.0
+    assert 1500 < run["reward"] < 2400
+    again = fly_episode(env, PidPilot(env), seed=5000)
+    assert again == run  # the same seed is the same episode, to the last digit
+
+
+def test_a_mission_report_adds_up():
+    env = DroneEnv(EnvConfig(episode_seconds=45.0))
+    run = fly_mission(env, PidPilot(env), seed=3, style="pillars")
+    assert run["arrived"] and not run["crashed"] and not run["gave_up"]
+    assert run["style"] == "pillars" and run["plans"] == 1
+    assert run["planned"] <= run["flown"] < run["planned"] + 1.0  # it flew the path, and little more
+    assert run["flown"] / run["seconds"] < 2.5 and run["closest"] > 0.2
+    assert run["error"] < 0.1 and -0.05 < run["past"] < 0.3
+
+
+def test_an_exploring_mission_report_says_how_often_it_planned():
+    env = DroneEnv(EnvConfig(episode_seconds=45.0))
+    run = fly_mission(env, PidPilot(env), seed=4, style="walls", explore=True)
+    assert run["arrived"] and not run["crashed"] and not run["gave_up"]
+    assert run["plans"] >= 2 and run["closest"] > 0.12
+
+
+# ---------------------------------------------------------------- the pilots
+def test_the_supplied_network_loads_and_flies():
+    if not os.path.exists(SUPPLIED):
+        pytest.skip("no trained network in checkpoints/")
+    env = DroneEnv()
+    pilot = NetworkPilot(SUPPLIED, env)
+    observation, _ = env.reset(seed=5001)
+    assert pilot.inputs in (20, len(observation["telemetry"]))  # an older network simply is not shown the newer inputs
+    action = pilot.act(observation, env)
+    assert action.shape == (4,) and ((action >= 0.0) & (action <= 1.0)).all()
+    run = fly_episode(env, pilot, seed=5001)
+    assert not run["crashed"] and run["error"] < 0.15
+    assert not hasattr(pilot, "look")  # it cannot be told where to point its camera (so it cannot explore)
+
+
+def test_the_pid_pilot_holds_its_heading_unless_told_to_look_somewhere():
+    env = quiet_env()
+    pilot = PidPilot(env)
+    for _ in range(120):
+        env.step(pilot.act(env.observe(), env))
+    assert abs(env.dyn.euler[2]) < 0.02
+    pilot.reset()
+    assert pilot.bearing is None
+
+
+# ---------------------------------------------------------------- the tables
+def test_the_hover_table_has_a_row_for_every_pilot(capsys):
+    env = DroneEnv()
+    score([PidPilot(env)], episodes=2, seed=5000, spawn_radius=1.5, spawn_speed=2.0, wind=3.0)
+    out = capsys.readouterr().out
+    assert "thrown in from up to 1.5 m away at up to 2.0 m/s, wind up to 3 m/s" in out
+    row = next(line for line in out.splitlines() if line.startswith("PID"))
+    assert "0/2" in row and row.count("cm") == 3 and "deg" in row
+
+
+def test_the_mission_table_lists_what_went_wrong(capsys):
+    env = DroneEnv()
+    score_missions([PidPilot(env)], episodes=2, seed=3, style="pillars")
+    out = capsys.readouterr().out
+    assert "seeds 3 to 4" in out and "gave up" not in out
+    row = next(line for line in out.splitlines() if line.startswith("PID"))
+    assert "2/2" in row and "0/2" in row
+    score_missions([PidPilot(env)], episodes=1, seed=4, style="walls", explore=True)
+    out = capsys.readouterr().out
+    assert "NOT known in advance" in out and "gave up" in out
+    assert next(line for line in out.splitlines() if line.startswith("PID")).rstrip().endswith("0/1")
+
+
+# ---------------------------------------------------------------- the viewer
+def test_a_dropped_pillar_misses_the_drone_and_its_target():
+    env = quiet_env()
+    rng = np.random.default_rng(0)
+    for _ in range(20):
+        box = drop_obstacle(env, rng)
+        assert box is not None and tuple(env.world.obstacles[-1]) == pytest.approx(box)
+        for centre in (env.dyn.position, env.waypoint):
+            gap = np.linalg.norm(np.array(centre) - np.clip(centre, box[:3], box[3:]))
+            assert gap >= 0.7
+    assert len(env.world.obstacles) == 20
+
+
+@pytest.mark.parametrize("mission,explore", [("", False), ("walls", False), ("walls", True)])
+def test_the_viewer_runs_without_a_window(mission, explore, tmp_path, capsys):
+    os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+    probe = DroneEnv()
+    shot = tmp_path / "view.png"
+    watch([PidPilot(probe)], seed=4, max_frames=45, screenshot=str(shot), mission=mission, explore=explore)
+    assert shot.stat().st_size > 5000
+    assert "45 frames" in capsys.readouterr().out

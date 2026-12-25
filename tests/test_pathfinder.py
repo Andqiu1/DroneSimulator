@@ -304,3 +304,165 @@ def test_with_no_way_through_the_navigator_holds_position():
     assert not navigator.go_to((7.0, 3.0, 2.0)) and navigator.stuck
     assert math.dist(env.waypoint, (1.0, 3.0, 2.0)) < 0.08  # it stays put
     assert not navigator.arrived
+
+
+# ---------------------------------------------------------------- space nobody has looked at yet
+def unexplored(size=(8.0, 6.0, 4.0)):
+    """A map of a room in which nothing has been looked at."""
+    course = Map(size)
+    course.unseen = np.zeros_like(course.blocked)
+    course.unseen[1:-1, 1:-1, 1:-1] = True
+    return course
+
+
+def look_at(course, low, high):
+    """Mark a box-shaped piece of the room as seen (and empty)."""
+    a = [int(round(c / course.cell)) + 1 for c in low]
+    b = [int(round(c / course.cell)) + 1 for c in high]
+    course.unseen[a[0] : b[0], a[1] : b[1], a[2] : b[2]] = False
+
+
+def assert_the_camera_could_watch(course, path):
+    """Wherever a path runs through unseen space, it is level, climbing only gently, or going forwards and down."""
+    for n, (a, b) in enumerate(zip(path, path[1:])):
+        cells = {course.cell_of(p) for p in list(along([a, b], step=0.03))}
+        if any(course.unseen[i + 1, j + 1, k + 1] for i, j, k in cells):
+            run, rise = math.hypot(b[0] - a[0], b[1] - a[1]), b[2] - a[2]
+            # (The first and last legs join the real start and goal to the middle of the next cell,
+            # so they can be steeper than the 45 degrees the search allows. The camera sees down to 80.)
+            steepest = 3.8 if n in (0, len(path) - 2) else 1.0
+            assert -steepest * run - 1e-9 <= rise <= 0.15 * run + 1e-9, (a, b)
+
+
+def test_unseen_space_can_be_crossed_on_the_level():
+    course = unexplored()
+    path = course.find_path((1.0, 3.0, 1.1), (7.0, 3.0, 1.1))
+    assert path is not None and len(path) == 2  # straight across, as hopeful as ever
+
+
+def test_unseen_space_cannot_be_climbed_into():
+    course = unexplored()
+    assert course.find_path((1.0, 3.0, 1.1), (7.0, 3.0, 2.6)) is None
+    assert course.find_path((1.0, 3.0, 1.1), (1.0, 3.0, 2.6)) is None  # straight up least of all
+
+
+def test_it_climbs_where_it_has_looked_and_nowhere_else():
+    course = unexplored()
+    look_at(course, (3.0, 2.0, 0.5), (4.0, 4.0, 3.5))  # one seen "lift shaft" in the middle of the room
+    path = course.find_path((1.0, 3.0, 1.1), (7.0, 3.0, 2.6))
+    assert path is not None and path[-1] == (7.0, 3.0, 2.6)
+    assert_the_camera_could_watch(course, path)
+    points = list(along(path))
+    climbing = [b for a, b in zip(points, points[1:]) if b[2] > a[2] + 0.02]
+    assert climbing and all(2.9 < p[0] < 4.1 and 1.9 < p[1] < 4.1 for p in climbing)
+
+
+def test_unseen_space_can_be_entered_forwards_and_down_but_not_straight_down():
+    course = unexplored()
+    path = course.find_path((1.0, 3.0, 2.6), (7.0, 3.0, 1.1))
+    assert path is not None
+    assert_the_camera_could_watch(course, path)
+    drop = course.find_path((4.0, 3.0, 2.6), (4.0, 3.0, 1.1))  # the goal is straight below
+    assert drop is not None and len(drop) > 2  # it has to come down in a zig-zag it can watch
+    assert_the_camera_could_watch(course, drop)
+    look_at(course, (3.5, 2.5, 0.5), (4.5, 3.5, 3.0))
+    assert len(course.find_path((4.0, 3.0, 2.6), (4.0, 3.0, 1.1))) == 2  # seen: straight down is fine
+
+
+def test_a_straight_line_through_unseen_space_must_be_one_the_camera_can_watch():
+    course = unexplored()
+    assert course.clear_line((1.0, 3.0, 1.1), (5.0, 3.0, 1.1))  # level
+    assert course.clear_line((1.0, 3.0, 1.1), (5.0, 3.0, 1.6))  # a gentle climb, 1 in 8
+    assert not course.clear_line((1.0, 3.0, 1.1), (3.0, 3.0, 2.1))  # a steep climb: the camera cannot look up there
+    assert course.clear_line((1.0, 3.0, 2.6), (3.0, 3.0, 1.1))  # forwards and down
+    assert not course.clear_line((1.0, 3.0, 2.6), (1.5, 3.0, 1.1))  # nearly straight down
+    course.unseen[:] = False
+    assert course.clear_line((1.0, 3.0, 1.1), (3.0, 3.0, 2.1))  # once it has all been seen, anything goes
+
+
+def test_seen_space_is_preferred_when_it_costs_little_extra():
+    course = unexplored()
+    look_at(course, (0.5, 3.5, 0.5), (7.5, 4.5, 2.0))  # a seen corridor a little to one side of the straight line
+    path = course.find_path((1.0, 3.0, 1.1), (7.0, 3.0, 1.1))
+    middle = [p for p in along(path) if 2.5 < p[0] < 5.5]
+    assert all(p[1] > 3.5 for p in middle)  # it takes the corridor
+    far = unexplored()
+    look_at(far, (0.5, 5.0, 0.5), (7.5, 5.5, 2.0))  # a corridor a long way to the side is not worth the detour
+    assert len(far.find_path((1.0, 1.0, 1.1), (7.0, 1.0, 1.1))) == 2
+
+
+def test_with_no_way_it_can_make_for_the_nearest_or_the_highest_spot_instead():
+    course = unexplored()
+    look_at(course, (0.5, 0.5, 0.5), (3.0, 5.5, 2.0))  # it has seen the near end of the room, up to 2 m
+    start, goal = (1.0, 3.0, 1.1), (2.0, 3.0, 3.2)
+    assert course.find_path(start, goal) is None  # the goal is up where it has not looked
+    near = course.find_path(start, goal, otherwise="nearest")
+    assert near[-1] != goal and near[-1][2] == pytest.approx(1.875)  # as high as it has seen...
+    assert math.hypot(near[-1][0] - 2.0, near[-1][1] - 3.0) < 0.3  # ...right underneath the goal
+    high = course.find_path((1.0, 3.0, 0.9), (7.0, 3.0, 0.9), otherwise="highest")
+    assert high[-1] == (7.0, 3.0, 0.9)  # there is a way, so "otherwise" does not come into it
+    wall = unexplored()
+    look_at(wall, (0.5, 0.5, 0.5), (3.0, 5.5, 2.0))
+    wall.block_box(3.9, 0.0, 0.0, 4.1, 6.0, 4.0)  # right across the room
+    top = wall.find_path((1.0, 3.0, 0.9), (7.0, 3.0, 0.9), otherwise="highest")
+    assert top[-1][2] == pytest.approx(1.875) and top[-1][0] < 3.4  # the top of what it has seen, this side of the wall
+    assert_the_camera_could_watch(wall, top)
+    look_at(course, (0.5, 0.5, 2.0), (3.0, 5.5, 3.5))  # now it has looked higher
+    assert course.find_path(start, goal, otherwise="nearest")[-1] == goal
+
+
+# ---------------------------------------------------------------- headroom: what is overhead, just out of view?
+def test_the_map_knows_how_close_overhead_the_unseen_space_is():
+    course = unexplored()
+    look_at(course, (0.5, 0.5, 0.5), (7.5, 5.5, 2.0))  # everything has been looked at, up to 2 m
+    course.note_headroom()
+    at = lambda z: int(course.roof[tuple(c + 1 for c in course.cell_of((4.0, 3.0, z)))])  # noqa: E731
+    assert at(1.9) == 2  # the cell right above has not been looked at
+    assert at(1.6) == 1  # one clear cell in between
+    assert at(1.4) == 0 and at(0.6) == 0  # two or more: nothing to worry about
+    course.unseen[:] = False
+    course.note_headroom()
+    assert not course.roof.any()  # all seen: no unknown headroom anywhere (the ceiling is a wall like any other)
+
+
+def test_it_never_climbs_right_up_against_unseen_space():
+    """The top of a doorway can hide just above the highest thing the camera saw."""
+    course = unexplored()
+    look_at(course, (0.5, 0.5, 0.5), (3.0, 5.5, 2.0))
+    course.note_headroom()
+    top = course.find_path((1.0, 3.0, 0.9), (2.0, 3.0, 3.2), otherwise="highest")
+    assert top[-1][2] == pytest.approx(1.625)  # one cell short of the top of what it has seen (1.875)
+    assert course.find_path((1.0, 3.0, 0.9), (2.0, 3.0, 1.9)) is None  # so a goal up there has to wait for a better look
+    assert not course.clear_line((1.0, 3.0, 1.1), (2.5, 3.0, 1.9))  # and no straight line climbs there either
+    assert course.clear_line((1.0, 3.0, 1.1), (2.5, 3.0, 1.6))
+    look_at(course, (0.5, 0.5, 2.0), (3.0, 5.5, 2.5))  # it has looked higher now
+    course.note_headroom()
+    assert course.find_path((1.0, 3.0, 0.9), (2.0, 3.0, 1.9))[-1] == (2.0, 3.0, 1.9)
+
+
+def test_it_would_rather_fly_a_little_lower_than_right_under_unseen_space():
+    course = unexplored()
+    look_at(course, (0.5, 0.5, 0.5), (7.5, 5.5, 2.0))
+    start, goal = (1.0, 3.0, 1.9), (7.0, 3.0, 1.1)  # it starts right under the unseen space
+    straight = course.find_path(start, goal)
+    assert len(straight) == 2  # with nothing known about headroom: one straight line, slowly coming down
+    course.note_headroom()
+    path = course.find_path(start, goal)
+    assert path[-1] == goal
+    assert all(p[2] < 1.5 for p in along(path) if p[0] > 2.0)  # now it comes down first, then goes across
+    assert path_length(path) < path_length(straight) + 0.5  # which costs next to nothing
+
+
+def test_it_still_flies_under_unseen_space_when_that_is_the_only_way():
+    course = unexplored()
+    look_at(course, (0.5, 0.5, 0.5), (7.5, 5.5, 0.75))  # only one layer has been looked at
+    course.note_headroom()
+    path = course.find_path((1.0, 3.0, 0.6), (7.0, 3.0, 0.6))
+    assert path is not None and path[-1] == (7.0, 3.0, 0.6)
+
+
+def test_a_known_map_has_no_unseen_space_and_plans_as_before():
+    course = Map.of_world(room())
+    assert course.unseen is None and course.roof is None
+    assert len(course.find_path((1.0, 3.0, 1.1), (1.0, 3.0, 3.0))) == 2  # straight up is fine when the room is known
+    assert course.find_path((1.0, 3.0, 1.1), (7.0, 3.0, 3.0), otherwise="nearest")[-1] == (7.0, 3.0, 3.0)
