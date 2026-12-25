@@ -193,6 +193,7 @@ class DroneEnv(gym.Env):
         #: Training: keep handing out headings to face and turns to make (see _practise_turning).
         self.turning_practice = False
         self.turning_share = 1.0  # the share of episodes that get the practice
+        self.lowest_charge = 1.0  # training: every episode starts with the battery between this and full
         self._turning_now = False  # is this episode one of them?
         self._turn_kind = "none"  # what the present practice is: "none", "face" or "round"
         self._turn_until = 0.0
@@ -218,7 +219,8 @@ class DroneEnv(gym.Env):
         of ``(xmin, ymin, zmin, xmax, ymax, zmax)``). ``terrain`` (a style) and
         ``terrain_seed`` (a number) choose the course for this episode only;
         the same number always builds the same course. ``heading`` is a compass
-        bearing (rad) for the nose to point along. With landing switched on,
+        bearing (rad) for the nose to point along. ``charge`` is how full the
+        battery is at the start (1 = full, the default). With landing switched on,
         ``on_ground`` (``(x, y)``, or ``True`` for a random spot) starts the
         drone standing on the floor with its motors stopped.
         """
@@ -276,10 +278,18 @@ class DroneEnv(gym.Env):
                 keep_out,
             )
 
-        if on_ground:
-            self.dyn.reset(position, (0.0, 0.0, 0.0), quat, (0.0, 0.0, 0.0), rotor_speed=(0.0, 0.0, 0.0, 0.0))
+        if "charge" in opt:
+            charge = float(opt["charge"])
+        elif self.lowest_charge < 1.0:  # practice on a part-used battery
+            charge = float(rng.uniform(self.lowest_charge, 1.0))
         else:
-            self.dyn.reset(position, velocity, quat, omega)
+            charge = 1.0
+        if on_ground:
+            self.dyn.reset(
+                position, (0.0, 0.0, 0.0), quat, (0.0, 0.0, 0.0), rotor_speed=(0.0, 0.0, 0.0, 0.0), charge=charge
+            )
+        else:
+            self.dyn.reset(position, velocity, quat, omega, charge=charge)
         self.touchdown_speed = None
         self._sink_rate = 0.0
         self.wind.reset(self._draw_wind())
@@ -386,6 +396,17 @@ class DroneEnv(gym.Env):
         """
         self.turning_practice = bool(on) and share > 0.0
         self.turning_share = float(share)
+
+    def set_battery_practice(self, lowest: float = 1.0) -> None:
+        """Training: from the next reset on, start each episode on a part-used battery.
+
+        The charge is drawn between ``lowest`` and full (1.0 = always full,
+        which is how the first five lessons were taught). An episode lasts
+        20 s and uses about 2% of the battery, so a network that only ever
+        starts full never meets the lower voltage of a half-used one: the
+        same throttle then lifts less, and it sinks.
+        """
+        self.lowest_charge = min(1.0, max(0.05, float(lowest)))
 
     def _practise_turning(self) -> None:
         """Every few seconds, something new to do with the nose.

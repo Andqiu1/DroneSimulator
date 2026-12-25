@@ -257,6 +257,10 @@ def main() -> None:
         help="practise pointing the nose where it is told to; --turning 0.5 = in half of the episodes only",
     )  # fmt: skip
     parser.add_argument(
+        "--low-battery", type=float, default=1.0, metavar="LOWEST",
+        help="practise on a part-used battery: every episode starts between this charge and full (0.2 = from 20%%)",
+    )  # fmt: skip
+    parser.add_argument(
         "--terrain", default="scatter", choices=TERRAINS,
         help="what the practice courses are made of (see env/terrain.py); any = a different kind every episode",
     )  # fmt: skip
@@ -275,6 +279,7 @@ def main() -> None:
     # already scaled by the environment, so they are left alone.)
     venv.env_method("set_terrain", args.terrain)
     venv.env_method("set_turning_practice", args.turning > 0.0, args.turning)
+    venv.env_method("set_battery_practice", args.low_battery)
     stats_path = reward_stats_file(args.resume) if args.resume else None
     if stats_path and stats_path.exists():
         venv = load_reward_stats(stats_path, venv)

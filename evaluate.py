@@ -16,6 +16,7 @@ Harder tests, for the later lessons (add them to the scoring line):
     --wind 4                               a different steady wind of up to 4 m/s, with gusts, in every episode
     --turn                                 told to face a new heading, then to look right round: does it turn on the spot?
     --knock                                knocked hard in mid-hover: how soon is it back on its target?
+    --charge 0.5                           the battery starts half used: the same throttle lifts less (hover scoring only)
 
 Keys while watching:
     SPACE  knock the drone (a shove and a spin)     G  gust of wind
@@ -110,9 +111,9 @@ class PidPilot:
 
 
 # ---------------------------------------------------------------------- scoring
-def fly_episode(env: DroneEnv, pilot, seed: int) -> dict:
-    """Fly one whole episode and report how it went."""
-    observation, info = env.reset(seed=seed)
+def fly_episode(env: DroneEnv, pilot, seed: int, charge: float = 1.0) -> dict:
+    """Fly one whole episode and report how it went. ``charge``: how full the battery is at the start."""
+    observation, info = env.reset(seed=seed, options={"charge": charge})
     pilot.reset()
     target = np.array(env.target)
     approach = target - np.array(env.dyn.position)  # the line it flies in along
@@ -140,18 +141,21 @@ def fly_episode(env: DroneEnv, pilot, seed: int) -> dict:
     }
 
 
-def score(pilots, episodes: int, seed: int, spawn_radius=None, spawn_speed=None, wind: float = 0.0) -> None:
+def score(
+    pilots, episodes: int, seed: int, spawn_radius=None, spawn_speed=None, wind: float = 0.0, charge: float = 1.0
+) -> None:
     env = DroneEnv()
     env.set_spawn(spawn_radius, spawn_speed)
     env.set_wind_strength(wind)
     print(f"{episodes} episodes of {env.config.episode_seconds:.0f} s each, same starting conditions for every pilot")
-    print(f"thrown in from up to {env.spawn_radius:.1f} m away at up to {env.spawn_speed:.1f} m/s, wind up to {wind:.0f} m/s\n")
+    print(f"thrown in from up to {env.spawn_radius:.1f} m away at up to {env.spawn_speed:.1f} m/s, wind up to {wind:.0f} m/s")
+    print(f"the battery starts {100 * charge:.0f}% full\n" if charge < 1.0 else "")
     print(
         f"{'pilot':<9}{'crashes':>9}{'reward':>9}{'settles in':>12}{'flies past by':>15}"
         f"{'final error':>13}{'worst':>9}{'final tilt':>12}"
     )
     for pilot in pilots:
-        runs = [fly_episode(env, pilot, seed + i) for i in range(episodes)]
+        runs = [fly_episode(env, pilot, seed + i, charge) for i in range(episodes)]
         flown = [r for r in runs if not r["crashed"]]
         row = f"{pilot.name:<9}{len(runs) - len(flown):>6}/{episodes:<2}{np.mean([r['reward'] for r in runs]):>9.0f}"
         if flown:
@@ -549,6 +553,7 @@ def main() -> None:
     parser.add_argument("--spawn-radius", type=float, default=None, help="scoring: throw it in from up to this far (m)")
     parser.add_argument("--spawn-speed", type=float, default=None, help="scoring: throw it in at up to this speed (m/s)")
     parser.add_argument("--wind", type=float, default=0.0, help="wind of up to this speed (m/s), new every episode")
+    parser.add_argument("--charge", type=float, default=1.0, help="scoring a hover: how full the battery starts (0.5 = half)")
     parser.add_argument("--turn", action="store_true", help="scoring: face a new heading, then look right round")
     parser.add_argument("--knock", action="store_true", help="scoring: knocked hard in mid-hover, how soon is it back?")
     parser.add_argument("--mission", action="store_true", help="cross a seeded obstacle course on a planned path")
@@ -582,7 +587,7 @@ def main() -> None:
         elif args.knock:
             score_knocks(pilots, args.episodes, seed)
         else:
-            score(pilots, args.episodes, seed, args.spawn_radius, args.spawn_speed, args.wind)
+            score(pilots, args.episodes, seed, args.spawn_radius, args.spawn_speed, args.wind, args.charge)
     else:
         watch(pilots, args.seed, args.max_frames, args.screenshot, args.terrain if args.mission else "", args.explore, args.wind)  # fmt: skip
 

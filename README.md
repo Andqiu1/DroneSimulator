@@ -671,6 +671,7 @@ Useful options:
 | `--start-noise 0.08` | exploration noise to start with, when resuming for a new lesson |
 | `--lr 0.00015` | learning rate at the start of the run (0.0003 unless told otherwise) |
 | `--turning` | practise pointing the nose where it is told: every few seconds a new heading to face, or "keep turning". `--turning 0.5` does this in half of the episodes and leaves the rest as plain hovering |
+| `--low-battery 0.2` | practise on a part-used battery: every episode starts somewhere between 20% charge and full. Without it every episode starts full |
 | `--run-name windy` | names the log folder and the checkpoints |
 
 While it trains, `python plot_training.py` draws the learning curves into
@@ -709,6 +710,10 @@ does: on the full set of 205 courses lesson 5's network never crashed in still
 air, but it came within 3 cm of something, and following a known path in a
 4 m/s wind it crashed on three of them (see
 [Flying a planned path](#flying-a-planned-path) and [Exploring](#exploring)).
+
+One more thing was found late, and it applies to every network here: all of
+these tests start on a full battery. On a part-used one the network sags
+below its target, 32 cm at 60% charge. See "On a part-used battery" below.
 
 ### The network against the PID controller
 
@@ -819,6 +824,39 @@ good. After lesson 5 it stays in 19 of the 20, is 4.5° off, and looks round
 almost as fast as the PID. Both drift about three times as far as the PID
 while they turn. That is good enough to point a camera with a 100° view,
 which is what the skill is for, and it is not as good as the PID.
+
+**On a part-used battery.** Every test above starts on a full battery. As a
+battery empties its voltage falls, and the same throttle lifts less: hovering
+takes 63% throttle on a full battery, 69% at 60% charge and 75% at 30%. The
+same hover test with the battery already part used (add `--charge 0.6` and so
+on; 20 episodes, final error):
+
+| Battery at the start | Network after lesson 5 | PID controller |
+| --- | --- | --- |
+| 100% | 1.5 cm | 1.1 cm |
+| 80% | 8.7 cm | 1.1 cm |
+| 60% | 32.1 cm | 1.1 cm |
+| 40% | 76.1 cm | 1.1 cm |
+| 20% | 135.0 cm | 1.1 cm |
+
+Nothing crashed. The network hangs below its target and stays there. The
+earlier networks are no different: at 60% charge the ones from lessons 1 to 4
+end 37, 32, 24 and 27 cm from the target.
+
+This was found by flying one hover for five minutes instead of 20 seconds.
+The network held within 1.5 cm for two and a half minutes. After three and a
+half it was 7 cm from its target (battery at 78%), and after five, 13 cm
+(69%), nearly all of it downwards. The PID was 1.1 cm from its target the
+whole way.
+
+The reason is the practice again. Every lesson began every episode on a full
+battery, and an episode uses about 2% of it, so no network had ever met a
+lower voltage. The network is told the battery level; it had never had a
+reason to use it. Its drift memory lets it push back a little, and that is
+full by about 80% charge. The PID does not mind, because its height control
+adds up the error for as long as it takes. `train.py --low-battery 0.2`
+starts every episode somewhere between 20% charge and full, so that a lesson
+can teach this (see the [roadmap](#roadmap)).
 
 ### Closing the gap to the PID
 
@@ -1142,10 +1180,12 @@ missed before drawing the next one, so the drone always flies at real speed.
 
 ## Tests
 
-`pytest` runs 404 checks (three to eight minutes on a laptop). Some of what they
+`pytest` runs 410 checks (three to ten minutes on a laptop). Some of what they
 pin down:
 
 - Free fall matches the textbook; a tumbling drone conserves angular momentum.
+- A part-used battery lifts less for the same throttle, and the PID controller
+  still holds its place on one that is 20% full.
 - The inertia tensor matches brute-force integration over every part.
 - Each motor pair rolls, pitches or yaws the drone the right way.
 - The accelerometer reads 1 g hovering, 0 in free fall, and cannot feel tilt.
@@ -1251,25 +1291,30 @@ pin down:
 
 What could come next (there is no fixed schedule):
 
-1. **Keeping its distance.** The network gets where it is going, but it passes
+1. **Flying a whole battery.** Every network here was only ever taught on a
+   full battery, and sags below its target as the battery empties (32 cm at
+   60% charge). The practice for it exists (`train.py --low-battery 0.2`), and
+   the PID shows it can be done: it hovers 1.1 cm from its target at any
+   charge from 20% up. The lesson has not been taught yet.
+2. **Keeping its distance.** The network gets where it is going, but it passes
    far closer to obstacles than the PID does: within a few centimetres on some
    courses. At speed it strays 30 cm and more from the planned line, and
    nothing in its lessons rewards staying on the line. The reward only knows
    the waypoint. Practice at chasing a moving waypoint along a path, with a
    cost for leaving the path, is the obvious next lesson.
-2. **Keeping to a path in wind.** Every network hovers in a 4 m/s wind, and
+3. **Keeping to a path in wind.** Every network hovers in a 4 m/s wind, and
    none is safe on a path in it: lesson 5's crashed on 3 of 205 known courses.
    The lessons practise hovering in wind, never following a path in it.
-3. **Exploring in wind.** The PID controller crashed once in 205 unknown
+4. **Exploring in wind.** The PID controller crashed once in 205 unknown
    courses in a 4 m/s wind. The lesson-5 network did not crash, but it passed
    within 1 to 3 cm of something three times. The explorer's rules keep it
    out of space it has not looked at; they do not yet leave room for being
    blown about.
-4. **The last half-centimetre.** Lesson 3, which never had to turn, hovered
+5. **The last half-centimetre.** Lesson 3, which never had to turn, hovered
    0.9 cm from its target. Lesson 5 hovers 1.4 cm from it, and in a few
    episodes still turns slowly when nobody has asked it to. A cost for
    turning unasked might close that.
-5. **Use the camera in the network.** The network is given the picture, but
+6. **Use the camera in the network.** The network is given the picture, but
    nothing in its lessons so far needs it: the planner keeps it away from
    obstacles.
-6. **Moving obstacles**, and a mapper that can forget.
+7. **Moving obstacles**, and a mapper that can forget.

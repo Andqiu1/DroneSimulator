@@ -751,3 +751,71 @@ def test_practice_is_off_unless_asked_for_and_the_throw_is_the_same_either_way()
     sometimes.reset(seed=4)
     assert plain.dyn.position == sometimes.dyn.position and plain.dyn.quat == sometimes.dyn.quat
 
+
+
+# ------------------------------------------------------- a part-used battery
+def test_every_episode_starts_on_a_full_battery_unless_asked():
+    env = DroneEnv()
+    for seed in range(5):
+        env.reset(seed=seed)
+        assert env.dyn.charge == 1.0
+    env.reset(seed=0, options={"charge": 0.4})
+    assert env.dyn.charge == 0.4
+    assert env.readings.battery == pytest.approx(0.4, abs=0.05)  # and the drone can see that
+
+
+def test_battery_practice_starts_episodes_on_a_part_used_battery():
+    env = DroneEnv()
+    env.set_battery_practice(lowest=0.2)
+    charges = []
+    for seed in range(60):
+        env.reset(seed=seed)
+        charges.append(env.dyn.charge)
+    assert 0.2 <= min(charges) < 0.3 and 0.9 < max(charges) <= 1.0  # the whole range is used
+    assert 0.5 < np.mean(charges) < 0.7
+    env.reset(seed=0, options={"charge": 0.9})  # asking for a charge still wins
+    assert env.dyn.charge == 0.9
+    env.set_battery_practice()  # and it can be switched off again
+    env.reset(seed=1)
+    assert env.dyn.charge == 1.0
+
+
+def test_battery_practice_leaves_the_throw_and_the_course_as_they_were():
+    """So a part-used battery is the only thing that differs from the same seed without the practice."""
+    plain, practice = DroneEnv(), DroneEnv()
+    practice.set_battery_practice(lowest=0.2)
+    for seed in range(8):
+        plain.reset(seed=seed)
+        practice.reset(seed=seed)
+        assert practice.target == plain.target
+        assert practice.dyn.position == plain.dyn.position and practice.dyn.velocity == plain.dyn.velocity
+        assert practice.dyn.euler == plain.dyn.euler
+        assert np.array_equal(practice.world.obstacles, plain.world.obstacles)
+
+
+def test_a_part_used_battery_gives_less_lift_for_the_same_throttle():
+    """This is what a network that has only flown on a full battery does not know."""
+    env = DroneEnv(EnvConfig(num_obstacles=0, noise=SensorNoise.none()))
+    env.reset(seed=0, options=dict(ON_TARGET, charge=1.0))
+    throttle = trim(env) + 0.02  # a little more than it takes to hover on a full battery
+    climb = {}
+    for charge in (1.0, 0.6, 0.3):
+        env.reset(seed=0, options=dict(ON_TARGET, charge=charge))
+        for _ in range(60):
+            env.step(throttle)
+        climb[charge] = env.dyn.velocity[2]  # m/s after one second
+    assert climb[1.0] > 0.3  # climbing
+    assert climb[0.6] < -0.5 and climb[0.3] < climb[0.6] - 0.5  # sinking, and faster the emptier it is
+
+
+def test_the_flight_controller_hovers_on_a_nearly_flat_battery():
+    """A lesson must not ask for what cannot be done: the PID holds its place from 20% charge up."""
+    env = DroneEnv(EnvConfig(num_obstacles=0))
+    controller = FlightController.for_drone(env.dyn)
+    for charge in (0.2, 0.5, 1.0):
+        env.reset(seed=3, options={"charge": charge})
+        controller.reset()
+        for _ in range(15 * 60):
+            _, _, terminated, _, info = env.step(np.array(controller.hold_position(env.readings, env.dt), dtype=np.float32))
+            assert not terminated, f"charge {charge}: {info['crash']}"
+        assert info["distance"] < 0.05, f"charge {charge}: {info['distance']:.3f} m off"

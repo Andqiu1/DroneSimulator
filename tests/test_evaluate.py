@@ -43,6 +43,17 @@ def test_an_episode_report_adds_up():
     assert again == run  # the same seed is the same episode, to the last digit
 
 
+def test_an_episode_can_start_on_a_part_used_battery(capsys):
+    env = DroneEnv()
+    full = fly_episode(env, PidPilot(env), seed=5000)
+    half = fly_episode(env, PidPilot(env), seed=5000, charge=0.5)
+    assert 0.45 < env.dyn.charge < 0.5  # it started half full, and used a little
+    assert not half["crashed"] and half["error"] < 0.03  # the PID controller does not mind
+    assert half != full  # but it is not the same flight
+    score([PidPilot(env)], episodes=1, seed=5000, charge=0.5)
+    assert "the battery starts 50% full" in capsys.readouterr().out
+
+
 def test_a_mission_report_adds_up():
     env = DroneEnv(EnvConfig(episode_seconds=45.0))
     run = fly_mission(env, PidPilot(env), seed=3, style="pillars")
