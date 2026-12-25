@@ -4,7 +4,7 @@
     python train.py --run-name mine --timesteps 500000       # a shorter run
     python train.py --run-name more --resume checkpoints/mine_latest.zip --timesteps 1000000
 
-    # The four lessons, each carrying on from the one before:
+    # The five lessons, each carrying on from the one before:
     python train.py --run-name exact --timesteps 3000000
     python train.py --run-name brake --resume checkpoints/exact_latest.zip --start-noise 0.08 --lr 0.000165 \
                     --spawn-radius 1.5 --spawn-speed 2.0 --terrain any --timesteps 3000000
@@ -12,6 +12,8 @@
                     --spawn-radius 1.5 --spawn-speed 2.0 --terrain any --max-wind 4 --timesteps 4000000
     python train.py --run-name look --resume checkpoints/windy_latest.zip --start-noise 0.08 --lr 0.0002 --turning \
                     --spawn-radius 1.5 --spawn-speed 2.0 --terrain any --max-wind 4 --timesteps 4000000
+    python train.py --run-name steady --resume checkpoints/look_latest.zip --start-noise 0.05 --lr 0.0001 --turning 0.5 \
+                    --spawn-radius 1.5 --spawn-speed 2.0 --terrain any --max-wind 4 --timesteps 2500000
 
 Without --run-name the run is called "hover", and overwrites checkpoints/hover_latest.zip.
 
