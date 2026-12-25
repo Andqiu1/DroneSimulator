@@ -91,6 +91,68 @@ def test_flies_to_a_new_waypoint(env):
     assert np.degrees(tilt.max()) < 35
 
 
+# ---------------------------------------------------------------- wind
+def in_wind(steady, turbulence=0.0, seconds=14.0, gains=None):
+    """Hover in a wind blowing along +x, which starts all at once.
+
+    Returns the distance from the target at every step, the controller, and the
+    longest time the drone stood still although it was being asked to move.
+    """
+    from env.wind import WindConfig
+
+    windy = DroneEnv(EnvConfig(num_obstacles=0, wind=WindConfig(steady=(steady, 0.0, 0.0), turbulence=turbulence)))
+    windy.reset(seed=1, options={**CALM, "position": (4.0, 3.0, 2.0), "target": (4.0, 3.0, 2.0)})
+    controller = FlightController.for_drone(windy.dyn, gains)
+    distance, held = [], 0.0
+    for _ in range(int(seconds * 60)):
+        _, _, terminated, _, info = windy.step(np.array(controller.hold_position(windy.readings, windy.dt), dtype=np.float32))
+        assert not terminated, f"crashed ({info['crash']})"
+        distance.append(info["distance"])
+        held = max(held, controller._held_for)
+    return np.array(distance), controller, held
+
+
+def test_a_steady_wind_is_leaned_into_until_the_drone_is_back_on_target():
+    distance, controller, held = in_wind(4.0)
+    assert distance[:180].max() > 0.3  # the wind did blow it well off target at first
+    assert held > controller.gains.held_after  # and held it there, until the rule switched on
+    assert distance[-180:].max() < 0.04  # and it is back, within 4 cm, leaning into the wind
+    assert controller._vel_i[0] < -1.0  # the push against the wind is in the integral (m/s^2, upwind)
+    assert abs(controller._vel_i[1]) < 0.3  # and only there
+
+
+def test_without_the_held_back_rule_the_wind_would_keep_it_off_target_for_good():
+    """Why the rule exists: pushed further off than the integral's "only while hovering" band, nothing is learned."""
+    distance, controller, _ = in_wind(4.0, gains=Gains(held_after=math.inf))
+    assert distance[-180:].min() > 0.3 and abs(controller._vel_i[0]) < 0.3
+
+
+def test_a_light_wind_is_dealt_with_too():
+    distance, controller, _ = in_wind(1.0)
+    assert distance.max() < 0.25 and distance[-180:].max() < 0.03
+    assert -0.6 < controller._vel_i[0] < -0.02  # a little lean is enough
+
+
+def test_gusts_push_it_about_but_it_stays_near_the_target():
+    distance, _, _ = in_wind(3.0, turbulence=0.9, seconds=20.0)
+    assert distance[-600:].mean() < 0.25 and distance[-600:].max() < 0.6
+
+
+def test_in_still_air_the_held_back_rule_never_switches_on(env):
+    """Flying to a waypoint must not look like being held back: the integral would wind up on the way."""
+    env.reset(seed=3, options={**CALM, "position": (2.0, 2.0, 1.5), "target": (2.0, 2.0, 1.5)})
+    controller = FlightController.for_drone(env.dyn)
+    longest = 0.0
+    for step in range(900):
+        if step == 120:
+            env.set_waypoint(5.0, 4.0, 2.5)  # a long hop, from a standing start
+        if step == 480:
+            env.set_waypoint(2.5, 2.0, 1.2)  # and back again
+        env.step(np.array(controller.hold_position(env.readings, env.dt), dtype=np.float32))
+        longest = max(longest, controller._held_for)
+    assert 0.1 < longest < 0.6 * controller.gains.held_after  # it noticed the standing starts, and was nowhere near switching on
+
+
 def test_holds_its_heading(env):
     _, _, yaw = fly(env, 6, options=dict(CALM, target=(4, 3, 2), position=(4, 3, 2), euler=(0.0, 0.0, 1.0)))
     assert np.abs(yaw - 1.0).max() < 0.05

@@ -1,23 +1,29 @@
 # Autonomous Quadcopter Simulator
 
 A physics-based 3D quadcopter that learns to fly itself with deep reinforcement
-learning. It will go on to see with its camera and plan its own path around
-obstacles.
+learning, plans its own path round obstacles, and can find its way through a
+room it has been told nothing about, using only its camera.
 
 **Status**
 
-- The simulator, the drone model and its sensors are built. It is a standard
-  four-rotor "X" quadcopter with full 3D physics (roll, pitch and yaw).
-- A classical flight controller makes it self-stabilising in still air. This is
-  the baseline.
-- A neural network has been trained with PPO to hover, from nothing but its
-  sensor readings. See [Results](#results).
-- You can fly it yourself as a small game: take off, fly to a landing pad and
-  set it down on its legs, in first or third person. See
-  [Fly it yourself](#fly-it-yourself).
-
-Not built yet: the camera-to-map mapper, A* pathfinding, flying through
-waypoints, and wind.
+- **The simulator.** A standard four-rotor "X" quadcopter with full 3D physics
+  (roll, pitch and yaw) and realistic, noisy sensors.
+- **A flight controller** (classical PID) keeps it level, holds it on the spot
+  and flies it where it is told. This is the baseline, and it is what flies
+  the game.
+- **A neural network**, trained with PPO, does the same job from nothing but
+  its sensor readings. See [Results](#results).
+- **Obstacle courses grown from a seed number**: pillars, walls with doorways,
+  hills. The same number always builds the same course. See
+  [Courses from a seed](#courses-from-a-seed).
+- **Pathfinding.** A* finds a safe way through a course, and a path follower
+  leads the pilot along it. See [Finding a path](#finding-a-path).
+- **Exploring.** Dropped into a course it knows nothing about, the drone builds
+  its own map from its depth camera as it flies, and plans on that. See
+  [Exploring](#exploring-a-room-it-was-told-nothing-about).
+- **A game.** Fly it yourself: take off, cross the course to a landing pad and
+  set it down on its legs, in first or third person. Or press `F` and watch the
+  autopilot do it. See [Fly it yourself](#fly-it-yourself).
 
 ![Flying it yourself, third person](docs/game_third_person.png)
 
@@ -60,11 +66,27 @@ Score the network against the PID controller, without a window:
 .\.venv\Scripts\python.exe evaluate.py checkpoints/hover_latest.zip --episodes 30
 ```
 
-Train a network from scratch (about 45 minutes on a laptop CPU). `--run-name`
-keeps it from overwriting the supplied `checkpoints/hover_latest.zip`:
+Watch a mission: the drone crosses obstacle course number 7 on a path it
+planned (leave out `--seed 7` for a different course every time):
 
 ```powershell
-.\.venv\Scripts\python.exe train.py --run-name mine
+.\.venv\Scripts\python.exe evaluate.py --pid --mission --seed 7
+```
+
+The same course, but this time the drone is not told what is in it. It has to
+map the room with its camera as it goes:
+
+```powershell
+.\.venv\Scripts\python.exe evaluate.py --pid --mission --explore --seed 7
+```
+
+Train a network from scratch (lesson 1 takes about 80 minutes on a laptop CPU;
+see [Training](#training-the-neural-network) for the lessons after it).
+`--run-name` keeps it from overwriting the supplied
+`checkpoints/hover_latest.zip`:
+
+```powershell
+.\.venv\Scripts\python.exe train.py --run-name mine --timesteps 3000000
 ```
 
 Run the tests:
@@ -79,6 +101,9 @@ Run the tests:
 motors off. Hold `Space` to take off, fly to the green pad and land on it. The
 column of light and the green marker on the compass show where the pad is.
 
+Every room is a numbered obstacle course (the number is at the top left). `N`
+moves on to the next one.
+
 | Key | What it does |
 | --- | --- |
 | `W` / `S` | Fly forward / back |
@@ -91,8 +116,10 @@ column of light and the green marker on the compass show where the pad is.
 | `V` | Switch between third person and first person |
 | `B` | Room view: stand outside and look in. `[` and `]` walk around the room |
 | `1` / `2` | Easy / Sport flying (see below) |
+| `F` | Autopilot: the computer plans a path, flies it and lands. Any flight key takes over again |
+| `P` | Show or hide the planned path to the pad (the yellow line) |
 | `R` | Put the drone back on its pad. After a crash: bring out the next drone |
-| `N` | New game in a new room |
+| `N` | New game on the next course |
 | `K` | Knock the drone: a shove and a spin |
 | `C` | Show what the camera can see |
 | `H` | Hide or show the key list |
@@ -101,8 +128,8 @@ column of light and the green marker on the compass show where the pad is.
 balance the drone yourself.
 
 - **Easy** (the default): the keys ask for a direction. Let go and the drone
-  brakes, levels out and holds its position. Knock it (`K`) and it flies back
-  to where it was.
+  brakes, levels out and stays exactly where it stops. Knock it (`K`) and it
+  flies back to where it was.
 - **Sport**: the keys lean the drone, up to 25°. Let go and it levels out, but
   it keeps drifting until the air slows it down.
 
@@ -155,17 +182,154 @@ is all the drone itself knows. The exceptions are the obstacle outlines on the
 map and the thrust, power and current figures, which come straight from the
 simulator.
 
+**The autopilot** (`F`) uses the planner described under
+[Finding a path](#finding-a-path): it takes off, follows the yellow line round
+the obstacles and lands on the pad, steering with the same forward, sideways,
+climb and turn controls as your keys. In 20 one-minute games across all five
+kinds of course it made 214 deliveries without a crash.
+
+![The autopilot flying course 12](docs/game_autopilot.png)
+
 Options: `--view first`, `--mode sport`, `--mouse 0.3` (mouse sensitivity),
-`--obstacles 8`, `--drones 5`, `--no-noise` (perfect sensors), `--seed 3` (the
-same room every time), `--demo` (the computer flies).
+`--seed 7` (start on course 7), `--terrain hills` (what the courses are made
+of: `scatter`, `pillars`, `walls`, `hills`, `mixed`, or `any`, the default),
+`--obstacles 8` (how much to build; 0 is an empty room), `--drones 5`,
+`--no-noise` (perfect sensors), `--demo` (the autopilot flies from the start).
 
 On Windows, pressing `Shift` five times in a row brings up the "Sticky Keys"
 offer. Say no and switch that shortcut off (Settings, Accessibility, Keyboard),
 or descend with `Left Ctrl` instead.
 
-`evaluate.py` has its own keys: `Space` knock, `R` new episode, `V` next view,
-`Q` / `E` walk around the room, `C` camera, `P` swap pilot, `G` gust of wind,
-`O` drop a surprise obstacle.
+`evaluate.py` has its own keys: `Space` knock, `R` new episode, `N` next
+course, `V` next view, `Q` / `E` walk around the room, `C` camera, `P` swap
+pilot, `G` gust of wind, `O` drop a surprise obstacle.
+
+## Courses from a seed
+
+`env/terrain.py` grows a whole obstacle course from one number, the **seed**.
+
+```python
+from env import terrain
+terrain.generate(world, seed=7, style="hills")
+```
+
+A seed starts a random number generator, and from then on every "random"
+choice is really the next number in a fixed sequence. Same seed, same sequence,
+same course: on any computer, on any day. So a course has a name ("seed 7,
+hills"). It can be flown again, shared with someone else, or used to compare
+two pilots fairly.
+
+| Style | What it builds |
+| --- | --- |
+| `scatter` | a few loose boxes: pillars, blocks hanging from the ceiling, floating blocks |
+| `pillars` | a forest of floor-to-ceiling columns, never too close together to pass between |
+| `walls` | walls right across the room, each with one doorway or window to find |
+| `hills` | blocky rolling ground, like a landscape made of bricks |
+| `mixed` | a wall, some hills, a couple of columns and a hanging block |
+| `any` | one of the above, picked by the seed |
+
+Everything is built from boxes, because boxes are what the rest of the
+simulator understands (collisions, the camera, the pictures). The space around
+the drone's start and around its target is always left empty.
+
+Where seeds are used:
+
+- the game: `play_manual.py --seed 7 --terrain hills`
+- missions: `evaluate.py --pid --mission --seed 7 --terrain walls`
+- training: `train.py --terrain any` (a new course every episode)
+- your own code: `EnvConfig(terrain="walls", terrain_seed=7)` flies that one
+  course every episode; with `terrain_seed=None`, `reset(seed=...)` decides.
+
+## Finding a path
+
+`env/pathfinder.py` plans the route and `controllers/navigator.py` flies it.
+
+**1. The map.** The room is cut into cubes 25 cm across ("cells"), and each is
+marked blocked or free. A cell is blocked if it is within 50 cm of any obstacle,
+wall, floor or ceiling. The drone is not a point (its propellers reach 25 cm
+from its centre) and it never flies a line perfectly, so everything is treated
+as fatter than it is. After that the drone can be treated as a point: wherever
+a free cell is, the whole drone fits.
+
+**2. The search (A\*).** Starting from the drone's cell, keep extending the
+most promising route found so far, where "promising" means: distance flown so
+far + straight-line distance still to go. Because the straight-line distance
+never overestimates, the first route that reaches the goal is the shortest one
+there is. Routes that brush past obstacles cost a little extra, so the path
+keeps its distance where it can.
+
+**3. Shortening.** A\* goes cell by cell, in a staircase. Afterwards the path
+is cut down to the few corners that matter, by skipping ahead to the farthest
+point that can be reached in a clear straight line.
+
+**4. Following it: the carrot.** The pilots know one trick: fly to a waypoint
+and stop there. To make one follow a whole path, the waypoint becomes a
+*carrot*: a point that moves along the path, always a little ahead of the
+drone. The pilot chases it and never quite catches it, until the carrot reaches
+the end of the path and waits. Then the pilot does its usual trick and stops
+dead on it. The carrot waits at each corner until the drone is nearly there;
+otherwise the drone would cut the corner, straight through whatever the path
+was avoiding.
+
+```python
+from controllers import new_mission
+navigator = new_mission(env, seed=7, style="walls")   # builds the course, plans the path
+# then, every step:
+navigator.update()                                     # moves the waypoint along the path
+```
+
+If the map changes in flight, the path is planned again. Try it: in
+`evaluate.py --pid --mission`, press `O` to drop a pillar in front of the
+drone.
+
+## Exploring a room it was told nothing about
+
+With `--explore` the drone starts with an empty map. `env/perception_mapper.py`
+builds the map from the depth camera's pictures, 30 times a second, and the
+path is planned again whenever the map changes.
+
+![Exploring: the map on the right is what the drone has worked out so far](docs/exploring.png)
+
+In the picture, the map panel on the right is the drone's own: grey is space
+it has not looked at yet, orange is what it has found.
+
+Every cube of the room is in one of three states:
+
+| State | Meaning |
+| --- | --- |
+| solid | the camera has seen a surface here (twice, so that one noisy pixel is not believed) |
+| seen | a camera ray has passed through: empty |
+| unseen | nobody has looked yet: could be anything |
+
+**The camera's blind spots decide everything.** It points forwards and 30°
+down, so it sees from almost straight down to only 20° above level. It cannot
+see what is above the drone or behind it. A first version ignored that. It
+planned hopefully through space it had not looked at, and when a wall appeared
+in front of it, it planned a way "over" the top, into space the camera had
+never seen. It crashed in 7 of 180 courses, every time while climbing.
+
+The rules that fixed it:
+
+- **Only go where the camera can check first.** The planner may enter unseen
+  space only by a move the camera watches: level, or forwards and down. Never
+  upwards. To climb, the drone must use space it has already seen to be empty.
+- **Look where you are going.** The nose turns to point along the path, and the
+  carrot waits one cube short of unseen space until the camera has looked
+  into it.
+- **Mind your head.** The top of a doorway can sit just above the camera's
+  view while the space under it counts as seen. So the planner never climbs
+  right up against unseen space, and prefers to fly a cube or two below it.
+- **No way through? Look round.** The drone flies as near to the goal as it
+  can, then turns on the spot to look at everything.
+- **Still no way? Go up.** From higher up, the camera sees higher. It climbs
+  (through space it has seen) and looks round again from the top.
+- **Give up safely.** If nothing helps, it says so and hovers where it is,
+  rather than fly somewhere it cannot see.
+
+Only the PID controller can explore so far: it can turn its nose where it is
+told, and the neural network has not been taught that.
+
+Results are under [Results](#results).
 
 ## Project layout
 
@@ -174,8 +338,11 @@ env/
   airframe.py      the drone as a list of parts: mass, centre of mass, inertia
   dynamics.py      3D rigid-body physics: motors, thrust, drag, battery, landing legs
   rotations.py     quaternion helpers (how the drone's attitude is stored)
-  wind.py          steady wind + gusts (all zero so far)
+  wind.py          steady wind + gusts
   world.py         the room, obstacles, collisions, ray casting
+  terrain.py       seeded obstacle courses: pillars, walls, hills
+  pathfinder.py    the map of blocked and free cells, and the A* search
+  perception_mapper.py   builds that map from the camera's pictures
   camera.py        the 32x32 depth camera
   sensors.py       gyro, accelerometer, AHRS, optical flow, battery monitor
   drone_env.py     the Gymnasium environment: observations, reward, episode end
@@ -183,13 +350,14 @@ env/
   rendering.py     the 3D viewer (room, third person, first person) and instrument panel
 controllers/
   flight_controller.py   classical cascaded PID controller (the baseline)
+  navigator.py           follows a planned path (the "carrot"), replans, explores
 models/
   custom_drone_net.py    the network's CNN + MLP "front end"
 play_manual.py     fly it yourself: the game
 train.py           train a network with PPO
-evaluate.py        watch or score a trained network
+evaluate.py        watch or score a pilot: hovering, missions, exploring
 plot_training.py   draw the learning curves from a training run
-tests/             165 checks on the physics, sensors, environment, controller and game
+tests/             checks on the physics, sensors, controller, game, terrain, planner and mapper
 ```
 
 ## The drone
@@ -246,7 +414,12 @@ at 62.7% and the rear at 61.5%. With equal throttle the nose slowly drops.
   drains, and thrust falls with it. Hovering draws 130 W (about 17 minutes).
 - **Air.** Body drag that depends on which way the drone is moving (flat-on is
   draggier than edge-on), rotor drag, and damping of spin. All of it uses speed
-  relative to the air, so wind will need no physics changes.
+  relative to the air, so wind is simply air that moves.
+- **Wind** (`env/wind.py`). A steady breeze plus gusts. Gusts are random but
+  smooth: each lasts about a second and a half, and their typical size is 30%
+  of the steady wind. A "4 m/s wind" episode draws a steady wind of anything
+  up to 4 m/s from a random direction. Holding still in a 4 m/s wind takes a
+  lean of about 9°.
 - **Ground effect.** A little extra lift within a rotor diameter or so of the
   floor.
 - **Landing legs** (only when landing is switched on, as it is in the game).
@@ -272,7 +445,7 @@ The camera is under the nose, pointing 30° below straight ahead, with a 100°
 field of view. It is a depth camera: **colour says what a pixel is** (orange
 obstacle, pale blue wall, blue floor tiles, green target) and **brightness says
 how far away** (bright is near, black is beyond 6 m). `Camera.decode` turns a
-picture back into distances, which is what the mapper will build on.
+picture back into distances, which is what the mapper builds on.
 
 ## What the AI sees and does
 
@@ -284,7 +457,7 @@ Stable-Baselines3's `check_env`.
 **Observation:** a dictionary.
 
 - `camera`: the 32×32×3 picture.
-- `telemetry`: 20 numbers scaled to −1..1, all in the drone's own axes:
+- `telemetry`: 23 numbers scaled to −1..1, all in the drone's own axes:
 
 | Index | Name | Meaning |
 | --- | --- | --- |
@@ -295,24 +468,40 @@ Stable-Baselines3's `check_env`.
 | 13 | `battery` | charge left |
 | 14-16 | `vel_x, vel_y, vel_z` | velocity ÷ 5 m/s |
 | 17-19 | `waypoint_x, waypoint_y, waypoint_z` | vector to the waypoint ÷ 2 m |
+| 20-22 | `drift_x, drift_y, drift_z` | the drift memory (below) ÷ 0.5 m·s |
+
+**The drift memory** is the network's only memory. The network itself forgets
+everything between one step and the next, so on its own it could never notice
+"I have been sitting 3 cm to the left for the last two seconds", which is the
+sign of a slightly wrong idea of level, or of a steady wind. `drift` is a
+running total of the waypoint error, kept while the drone is nearly stopped:
+3 cm off for 2 s reads the same as 6 cm off for 1 s. It is what the "I" in a
+PID controller is, handed to the network as one more sensor. It is worked out
+from sensor readings only.
 
 **Each episode** the drone is dropped within 0.6 m of a target, tilted up to
 20°, spinning and drifting. It has 20 seconds to steady itself and hold over the
-target.
+target. (Later lessons throw it in from further away and faster, among
+obstacles, and add wind: see [Training](#training-the-neural-network).)
 
 **Reward per step:**
 
 | Term | Value |
 | --- | --- |
 | Getting closer to the waypoint | +5 per metre |
-| Holding near it | up to +1, fading with distance |
+| Holding near it | up to +1, fading with distance (37% left at 50 cm) |
+| Being exactly on it | up to +1 more, fading fast (37% left at 4 cm) |
 | Tilt | −0.3 per radian |
 | Spinning | −0.05 per rad/s |
 | Moving | −0.1 per m/s |
 | Twitchy throttle | −0.1 per unit of change |
 | Crash (wall, floor, obstacle, or flipping past 90°) | −100 and the episode ends |
 
-A perfect hover on the target earns about +1 per step: 1200 per episode.
+A perfect hover on the target earns about +2 per step: 2400 per episode.
+
+The "exactly on it" reward is what makes the last few centimetres matter.
+Without it, hovering 5 cm from the target earned 90% of the reward for hovering
+on it, and the network settled for that.
 
 **Landing is off by default**, and the hover network is trained that way: the
 floor is a wall like any other. `EnvConfig(landing=True)` makes the floor solid
@@ -332,6 +521,14 @@ position error -> wanted velocity -> wanted lean and thrust -> wanted spin rates
 
 It only reads the sensors, and only knows the drone's spec sheet. It does not
 know the centre of mass is off-centre; its integral terms learn that in flight.
+
+**Stopping dead.** Letting go of the keys in the game means "stop, and stay
+exactly there". That takes two steps. First the drone brakes, steering only by
+its speed. Only when it has all but stopped is the place to stay chosen: the
+place it is about to come to rest. From then on, any drift away from that
+place is flown back. Choosing the place any earlier, while the drone is still
+rolling on, would mean flying back to it afterwards, which is the "goes
+forward, stops, then comes back a bit" that an earlier version did.
 
 The game flies through the same controller. Easy mode enters at the "wanted
 velocity" layer and sport mode at the "wanted lean" layer. Turning works the
@@ -366,13 +563,34 @@ Three choices matter:
    it was switched off for real flying. Shrinking the jitter late in training
    lets the network re-learn the exact hover throttle.
 
+**Three lessons.** The network is taught in stages, each carrying on from the
+network the stage before produced. This is called a *curriculum*: learn the
+easy version first, then make it harder.
+
+| Lesson | What is new | Command |
+| --- | --- | --- |
+| 1. `exact` | Hover exactly on the target, from a gentle throw | `train.py --run-name exact --timesteps 3000000` |
+| 2. `brake` | Thrown in from up to 1.5 m away at up to 2 m/s, among every kind of obstacle course: fly in and stop dead | `train.py --run-name brake --resume checkpoints/exact_latest.zip --start-noise 0.08 --spawn-radius 1.5 --spawn-speed 2.0 --terrain any --timesteps 3000000` |
+| 3. `windy` | The same, in wind that rises to 4 m/s with gusts | `train.py --run-name windy --resume checkpoints/brake_latest.zip --start-noise 0.08 --spawn-radius 1.5 --spawn-speed 2.0 --terrain any --max-wind 4 --timesteps 4000000` |
+
+Within a lesson the difficulty is also turned up gradually: the throws widen
+over the first quarter of the run, and the wind stays at zero for the first
+30% and reaches full strength at 80%.
+
+A network that has finished a lesson flies with a very steady hand. To learn
+something new it has to start experimenting again, so `--start-noise` turns
+its exploration noise back up at the start of the next lesson.
+
 Useful options:
 
 | Option | What it does |
 | --- | --- |
 | `--timesteps 500000` | a shorter (or longer) run |
-| `--resume checkpoints/hover_latest.zip` | carry on training a saved network |
+| `--resume checkpoints/exact_latest.zip` | carry on training a saved network |
+| `--spawn-radius 1.5 --spawn-speed 2.0` | throw the drone in from further away, and faster, by the end |
+| `--terrain any` | what the practice courses are made of (see [Courses from a seed](#courses-from-a-seed)) |
 | `--max-wind 4` | wind curriculum: still air at first, rising to 4 m/s |
+| `--start-noise 0.08` | exploration noise to start with, when resuming for a new lesson |
 | `--run-name windy` | names the log folder and the checkpoints |
 
 While it trains, `python plot_training.py` draws the learning curves into
@@ -380,87 +598,150 @@ While it trains, `python plot_training.py` draws the learning curves into
 
 ## Results
 
-The trained network is `checkpoints/hover_latest.zip` (2 million steps, about
-48 minutes on a laptop CPU with no GPU).
+All of these can be run again with the commands shown. The numbers are from
+one run of each, on noisy sensors.
 
-**Network against the PID controller.** 30 episodes, the same random tumbling
-starts for both, noisy sensors, still air (`evaluate.py --episodes 30 --seed 5000`):
+### The network against the PID controller
 
-| Pilot | Crashes | Reward per episode | Within 15 cm after | Error over the last 5 s | Worst episode | Tilt over the last 5 s |
+The supplied network is `checkpoints/hover_latest.zip`.
+
+**Hovering.** 30 episodes, the same random tumbling starts for both pilots,
+still air (`evaluate.py checkpoints/hover_latest.zip --episodes 30 --seed 5000`):
+
+| Pilot | Crashes | Reward per episode | Within 15 cm after | Flies past by | Error over the last 5 s | Worst episode | Tilt |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Network after lesson 1 | 0 / 30 | 1779 | 0.9 s | 2.9 cm | 1.8 cm | 7.4 cm | 0.5° |
+| Network after lesson 2 | 0 / 30 | 1817 | 0.9 s | 3.0 cm | 1.3 cm | 2.4 cm | 0.5° |
+| PID controller | 0 / 30 | 1906 | 1.1 s | 3.6 cm | 1.1 cm | 1.6 cm | 0.3° |
+
+"Flies past by" is how far beyond the target the drone goes before coming
+back, along the line it flew in on.
+
+**Thrown in hard**: from up to 1.5 m away at up to 2 m/s (add
+`--spawn-radius 1.5 --spawn-speed 2`):
+
+| Pilot | Crashes | Reward per episode | Within 15 cm after | Flies past by | Error over the last 5 s | Worst episode | Tilt |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Network after lesson 1 | 0 / 30 | 1754 | 1.3 s | 4.5 cm | 1.7 cm | 6.8 cm | 0.5° |
+| Network after lesson 2 | 0 / 30 | 1742 | 1.3 s | 4.6 cm | 1.4 cm | 6.4 cm | 0.6° |
+| PID controller | 0 / 30 | 1858 | 1.6 s | 7.9 cm | 1.1 cm | 1.6 cm | 0.3° |
+
+The network stops sooner than the PID and overshoots less. The PID ends up a
+few millimetres closer to the target, and that is where most of its extra
+reward comes from: the "exactly on it" reward is at its steepest right at the
+target. A little more is for flying more smoothly (less spin, steadier
+throttles).
+
+**Knocked hard in mid-hover** (10 trials, a shove of up to 1.5 m/s with a spin
+of up to 4 rad/s): neither crashed. The network was back within 15 cm after
+1.2 s (2.1 s at worst), the PID after 1.4 s (1.6 s at worst).
+
+### Closing the gap to the PID
+
+The first network trained for this project hovered 4.6 cm from the target,
+where the PID managed 0.9 cm. The reason was memory. The PID has integral
+terms: a memory that slowly learns whatever small push is needed to cancel a
+steady error. The network had none. It saw one instant of sensor readings and
+reacted, so it could not know that it had been sitting a few centimetres to
+one side for the last two seconds.
+
+Two changes closed the gap, to 1.3 cm:
+
+1. **The drift memory** (see [What the AI sees and does](#what-the-ai-sees-and-does)):
+   three extra inputs that add up the error over time. This is the PID's
+   integral term, handed to the network as a sensor.
+2. **A reward for being exactly on target**, which fades within a few
+   centimetres. Before, being 5 cm off cost almost nothing.
+
+### Flying a planned path
+
+20 seeded courses of every kind, the course known in advance
+(`evaluate.py checkpoints/hover_latest.zip --mission --episodes 20 --seed 0`).
+The network was never trained to follow a path. It was trained to fly to a
+waypoint and stop, and the path follower moves the waypoint:
+
+| Pilot | Arrived | Crashes | Time | Closest it came to anything | Flies past the goal by | Error at the goal |
 | --- | --- | --- | --- | --- | --- | --- |
-| Neural network | 0 / 30 | 1040 | 1.1 s | 4.6 cm | 9.4 cm | 0.3° |
-| PID controller | 0 / 30 | 1113 | 1.0 s | 0.9 cm | 1.5 cm | 0.4° |
+| Network after lesson 1 | 20 / 20 | 0 | 5.3 s | 15 cm | 5.0 cm | 2.9 cm |
+| Network after lesson 2 | 20 / 20 | 0 | 4.7 s | 27 cm | 1.9 cm | 3.8 cm |
+| PID controller | 20 / 20 | 0 | 5.2 s | 32 cm | 5.4 cm | 2.5 cm |
 
-The network catches the tumbling drone as fast as the PID and holds it slightly
-steadier. It parks about 5 cm from the target, where the PID gets within 1 cm.
+Lesson 2 practised among obstacles of every kind, and it shows here: the
+closest approach went from 15 cm to 27 cm.
 
-Knocked hard in mid-hover (10 trials, a shove of up to 1.5 m/s with a spin of
-up to 4 rad/s), neither crashed. The PID was back within 15 cm after 1.1 s, the
-network after 1.9 s.
+### Exploring
 
-**How it learned.** Every saved checkpoint, flown on the same 12 episodes:
+205 seeded courses the drone was told nothing about, flown by the PID
+controller (`evaluate.py --pid --mission --explore --episodes 80 --seed 100`,
+and 25 of each kind with `--terrain walls --seed 300` and so on). For
+comparison, the same courses flown with the map known in advance:
 
-| Training steps | Crashes | Reward | Error over the last 5 s | Tilt |
-| --- | --- | --- | --- | --- |
-| 0 (untrained) | every episode, within about 1.5 s | −135 | | |
-| 250,000 | 0 / 12 | 769 | 20.5 cm | 1.0° |
-| 500,000 | 0 / 12 | 955 | 7.9 cm | 0.7° |
-| 750,000 | 0 / 12 | 1033 | 5.3 cm | 0.3° |
-| 1,000,000 | 0 / 12 | 983 | 7.9 cm | 0.3° |
-| 1,500,000 | 0 / 12 | 1029 | 5.3 cm | 0.3° |
-| 2,000,000 | 0 / 12 | 1049 | 4.7 cm | 0.3° |
+| Courses | Arrived | Crashes | Gave up | Time (map known) | Time (exploring) | Closest (map known) | Closest (exploring) | Plans per course |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| 80 of any kind | 80 / 80 | 0 | 0 | 5.2 s | 7.6 s | 25 cm | 29 cm | 3.1 |
+| 25 walls | 25 / 25 | 0 | 0 | 6.1 s | 9.0 s | 24 cm | 22 cm | 6.0 |
+| 25 mixed | 25 / 25 | 0 | 0 | 5.3 s | 8.3 s | 27 cm | 28 cm | 3.5 |
+| 25 pillars | 25 / 25 | 0 | 0 | 5.1 s | 7.2 s | 34 cm | 32 cm | 2.4 |
+| 25 hills | 25 / 25 | 0 | 0 | 4.7 s | 7.5 s | 49 cm | 32 cm | 2.6 |
+| 25 scatter | 25 / 25 | 0 | 0 | 4.8 s | 7.1 s | 39 cm | 37 cm | 1.3 |
 
-![Learning curves](docs/training_hover.png)
+Exploring takes about half as long again, because the drone flies more slowly
+and has to stop and look. It kept as far from the obstacles as the drone that
+knew the course.
 
-It stopped crashing after about 250,000 steps (6 minutes). Everything after
-that was precision. Training saves a checkpoint every 250,000 steps into
-`checkpoints/`, so after a run of your own you can watch any stage fly, for
-example `evaluate.py checkpoints/mine_249996_steps.zip`. Only the finished
-network, `hover_latest.zip`, is kept in the repository.
+How it got there, on the same 180 to 205 courses:
 
-**Why the PID is still more precise.** The PID has integral terms: a memory
-that slowly learns whatever small push is needed to cancel a steady error. The
-network has no memory. It sees one instant of sensor readings and reacts. Two
-steady errors are left over:
+| Version | Crashes | Did not arrive | Closest call |
+| --- | --- | --- | --- |
+| 1. Plan hopefully through unseen space; plan again when blocked | 7 of 180 | not known (see below) | 2 cm |
+| 2. Only go where the camera can check first; look round; give up safely | 0 of 205 | 7 | 12 cm |
+| 3. Map surfaces where they were measured, not by whole cubes | 0 of 205 | 0 | 1 cm |
+| 4. Mind your head: stay below space nobody has looked at | 0 of 205 | 0 | 22 cm |
 
-- It hovers 2.6 cm low on average. At 1 million steps, before the exploration
-  noise was turned down, it was 5.7 cm low (see "Training the neural network").
-- A few centimetres sideways, different each episode. Each flight's gyro has
-  its own small bias, which tilts the drone's idea of "level" by a fraction of
-  a degree. The PID's integrators cancel that; the network cannot know about it.
+Version 1 also had a bug in its own scoring: a drone that was stuck in front
+of a wall counted as "arrived". Version 2 stopped the crashes but lost its way
+7 times (4 ran out of time, 3 gave up): its map made every obstacle up to
+25 cm fatter than it was, which closed real gaps. Version 3 fixed the map and
+found every way through, and then showed one more blind spot: it once passed
+1 cm under the top of a doorway that had been just above the camera's view.
 
-Ways to close the gap, for later: give the network a memory (feed it the
-running sum of its position error, or use a recurrent policy), or reward
-precision more sharply.
+Some hand-built rooms, to see what it does when it gets hard:
 
-**How this model was made, exactly.** Training ran 1.5 million steps with the
-exploration noise left alone. The noise schedule was then added and training
-was resumed for the final 500,000 steps
-(`train.py --resume checkpoints/hover_1499976_steps.zip --timesteps 500000`).
-`train.py` now applies the schedule within a single run (from 40% to 90% of the
-way through).
+| Room | What happened |
+| --- | --- |
+| A wall right across, no way through | Looked round, climbed for a better look twice, then gave up and hovered (26 s) |
+| The same wall with a door at one side | Found the door: 7 s |
+| A window high in the wall (2.0 to 3.6 m up) | Climbed where it had looked, found the window: 15 s |
+| A 2 m wall with a gap over the top | Over the top: 15 s |
+| Empty room, goal 2.4 m higher than the start and almost straight above it | Climbed through space it had seen: 15 s |
 
-**The one-command recipe, checked.** A second network was trained from nothing
-with `train.py --run-name single_run` and no other options: 2 million steps in
-one go. Scored on the same 30 episodes as above:
+**Limits.** These are worth knowing:
 
-| Network | Crashes | Reward per episode | Within 15 cm after | Error over the last 5 s | Worst episode | Tilt over the last 5 s |
-| --- | --- | --- | --- | --- | --- | --- |
-| `hover_latest.zip` (two stages, supplied) | 0 / 30 | 1040 | 1.1 s | 4.6 cm | 9.4 cm | 0.3° |
-| One command, from scratch | 0 / 30 | 1007 | 1.2 s | 6.2 cm | 11.0 cm | 0.3° |
+- Every one of these courses fits in one 8 × 6 × 4 m room. The drone has not
+  been tried in anything bigger.
+- The "mind your head" rule is a preference, not a guarantee. Where the only
+  way on runs right under unseen space, the drone takes it.
+- The map never forgets, so an obstacle that moved away would stay on it.
+- Still air only, and only the PID controller (see [Roadmap](#roadmap)).
 
-So the single command does produce a network that hovers and never crashed. It
-came out a little less precise than the supplied one (6.2 cm against 4.6 cm).
-With one run of each, that could be the recipe or just run-to-run luck; it has
-not been repeated to find out. It hovers 2.3 cm low, and after the same hard
-knocks it was back within 15 cm in 1.5 s on average (2.4 s at worst), without
-crashing in any of 10 trials.
+### How it learned
+
+![Learning curves over the lessons](docs/training_lessons.png)
+
+The dotted lines mark where each lesson begins. The reward dips at the start
+of a lesson because the task has just been made harder, and because the
+exploration noise has been turned back up.
+
+Training saves a checkpoint every 250,000 steps into `checkpoints/`, so after
+a run of your own you can watch any stage fly, for example
+`evaluate.py checkpoints/mine_249996_steps.zip`. Only the finished network,
+`hover_latest.zip`, is kept in the repository.
 
 **Speed.** One simulator runs about 2,100 steps per second on one core.
 Training with 12 simulators managed 650 to 900 steps per second overall with
-the laptop to itself; the laptop slows to roughly 60% speed when hot. The
-from-scratch run above shared the laptop with other work and averaged 350
-steps per second (97 minutes).
+the laptop to itself; the laptop slows to roughly 60% speed when hot. Lessons
+1 and 2 (3 million steps each) took 81 and 72 minutes on a laptop that was
+also busy with other work.
 
 The game runs the physics 60 times a second. Flying and drawing one frame takes
 about 10 ms without a window. In a real window it measured 14.6 ms in third
@@ -493,28 +774,55 @@ pin down:
   the mouse is followed the same way round and never tips the drone.
 - In third person the viewer is the same distance behind the drone whichever
   way it points, including straight after a sudden turn.
+- Let go of the keys and the drone stops without coming back (less than
+  4 cm), in every direction. Five seconds later it is still within 4 cm of
+  where it stopped.
+- The same seed builds the same course, box for box; a different seed builds a
+  different one. Every wall has an opening big enough to fly through. The
+  space around the start and the target stays empty.
+- The planner goes round a wall the short way, over a low wall, and through a
+  window. With no way through, it says so.
+- A pilot following the carrot across seeded courses never comes within 15 cm
+  of anything, strays less than 30 cm from the path, and stops within 5 cm of
+  the goal.
+- From camera pictures alone, a box is mapped to within one cube of where it
+  really is, and noisy pictures do not make it fatter.
+- An exploring drone never moves the carrot into space it has not looked at.
+  Faced with a wall with no way through, it gives up and hovers.
+- A steady 4 m/s wind blows the drone 40 cm off target; within a few seconds
+  it has leaned into the wind and is back within 4 cm.
 
 ## Changes from the original brief
 
 - **3D, not 2D.** A standard X quadcopter with four motors, so the action is
-  four throttles and the telemetry has 20 values.
+  four throttles and the telemetry has 23 values.
 - **`pygame-ce`** instead of `pygame` (see Setup).
 - **The camera is a depth camera** with colour-coded surfaces, so that a map
   can be rebuilt from the picture alone.
-- **Dense reward** for hover: the +15 sub-waypoint and +100 goal bonuses will
-  arrive with waypoint following.
+- **Dense reward, no bonuses.** The brief's +15 per sub-waypoint and +100 for
+  the goal are not used. The path follower gives the pilot a waypoint that is
+  always close (the carrot), so the per-step reward for closing in on it and
+  holding it is enough, and a network trained only to "fly to the waypoint and
+  stop" can follow a whole path.
+- **The network does not plan.** Planning (A\*) and mapping are ordinary
+  programs. The network's job is the flying: turning "go there" into four
+  throttles.
 - **`play_manual.py` is a game** (take off, land on pads, score) with first and
-  third person views, not only a test flight. Its panel already shows the
-  camera feed and a map of the room; the occupancy map and the A* path will be
-  drawn on that map once the mapper and pathfinder exist.
+  third person views, numbered courses and an autopilot, not only a test
+  flight.
 
 ## Roadmap
 
-In this order (there is no fixed schedule):
+What could come next (there is no fixed schedule):
 
-1. `env/perception_mapper.py` (camera pictures → a map of the room) and
-   `env/pathfinder.py` (A* on that map, replanning as it learns more).
-2. Train the network to follow the planner's waypoints; add wind with the
-   curriculum in `train.py`.
-3. Full missions through unknown rooms; gusts and surprise obstacles in
-   `evaluate.py`.
+1. **Teach the network to turn.** It holds whatever heading it starts with.
+   Exploring needs the nose (and the camera) pointed along the path, so for now
+   only the PID controller can explore. A "wanted heading" input and a reward
+   for facing it would fix that.
+2. **Wind on missions.** Missions and exploring are flown in still air. The
+   PID's integral terms turn with the drone, which is right for the errors they
+   were designed to cancel and wrong for wind.
+3. **Use the camera in the network.** The network is given the picture, but
+   nothing in its lessons so far needs it: the planner keeps it away from
+   obstacles.
+4. **Moving obstacles**, and a mapper that can forget.

@@ -1,14 +1,18 @@
 """Train the drone's neural network with PPO (reinforcement learning).
 
-    python train.py                          # 2 million steps of hover practice
-    python train.py --timesteps 500000       # a shorter run
-    python train.py --resume checkpoints/hover_latest.zip --timesteps 1000000
+    python train.py --run-name mine          # 2 million steps of hover practice
+    python train.py --run-name mine --timesteps 500000       # a shorter run
+    python train.py --run-name more --resume checkpoints/mine_latest.zip --timesteps 1000000
 
-    # the lessons after hovering, each carrying on from the one before:
-    python train.py --run-name brake --resume checkpoints/hover_latest.zip --start-noise 0.08 \
+    # The three lessons the supplied network (checkpoints/hover_latest.zip) was taught,
+    # each carrying on from the one before:
+    python train.py --run-name exact --timesteps 3000000
+    python train.py --run-name brake --resume checkpoints/exact_latest.zip --start-noise 0.08 \
                     --spawn-radius 1.5 --spawn-speed 2.0 --terrain any --timesteps 3000000
     python train.py --run-name windy --resume checkpoints/brake_latest.zip --start-noise 0.08 \
                     --spawn-radius 1.5 --spawn-speed 2.0 --terrain any --max-wind 4 --timesteps 4000000
+
+Without --run-name the run is called "hover", and overwrites checkpoints/hover_latest.zip.
 
 The network starts out knowing nothing: it sends random throttles and crashes
 within a second. Every crash and every good moment nudges it, and over a few

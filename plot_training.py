@@ -2,7 +2,7 @@
 
     python plot_training.py                             # reads logs/hover/progress.csv
     python plot_training.py --run-name myrun
-    python plot_training.py --run-name hover hover_final  # a run followed by its --resume continuation
+    python plot_training.py --run-name exact brake windy  # a run followed by its --resume continuations (lessons)
 
 Saves logs/<run-name>/training.png. You can run it while training is still going.
 """
@@ -19,7 +19,7 @@ matplotlib.use("Agg")  # draw straight to a file; no window needed
 import matplotlib.pyplot as plt
 
 PANELS = (
-    ("rollout/ep_rew_mean", "Reward per episode", "higher is better; a perfect hover scores about 1200"),
+    ("rollout/ep_rew_mean", "Reward per episode", "higher is better; a perfect hover scores about 2400"),
     ("rollout/ep_len_mean", "Episode length (steps)", "1200 = survived the whole 20 seconds"),
     ("rollout/crash_rate", "Crash rate", "share of recent episodes that ended in a crash"),
     ("rollout/final_distance", "Distance from target at the end (m)", "includes the wobble from exploration noise"),
@@ -32,10 +32,12 @@ def main() -> None:
     args = parser.parse_args()
 
     folder = Path("logs") / args.run_name[0]
-    rows = []
+    rows, starts = [], []  # starts: (millions of steps, name) where each run begins
     for name in args.run_name:
         with open(Path("logs") / name / "progress.csv", newline="") as f:
-            rows += list(csv.DictReader(f))
+            run = list(csv.DictReader(f))
+        starts.append((float(run[0]["time/total_timesteps"]) / 1e6, name))
+        rows += run
 
     figure, axes = plt.subplots(2, 2, figsize=(11, 7), sharex=True)
     for axis, (column, title, note) in zip(axes.flat, PANELS):
@@ -45,6 +47,11 @@ def main() -> None:
         axis.text(0.0, 1.02, note, transform=axis.transAxes, va="bottom", fontsize=8, color="#666666")
         axis.grid(alpha=0.25)
         axis.spines[["top", "right"]].set_visible(False)
+        if len(starts) > 1:  # several lessons: mark where each one begins
+            for at, name in starts:
+                axis.axvline(at, color="#999999", linewidth=1, linestyle=":")
+                axis.annotate(name, (at, 0.0), xycoords=("data", "axes fraction"), xytext=(4, 4),
+                              textcoords="offset points", fontsize=8, color="#666666")  # fmt: skip
     for axis in axes[1]:
         axis.set_xlabel("training steps (millions)")
     figure.tight_layout()

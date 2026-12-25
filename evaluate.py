@@ -351,7 +351,7 @@ def watch(pilots, seed: int | None, max_frames: int, screenshot: str, mission: s
                 )  # fmt: skip
                 hud.append(
                     f"EXPLORING ({doing}): {int(navigator.mapper.solid.sum())} cubes mapped, "
-                    f"{100 * navigator.mapper.seen.mean():.0f}% of the room seen, path planned {navigator.plans} times"
+                    f"{100 * navigator.mapper.seen.mean():.0f}% of the room seen, {navigator.plans} plans"
                 )
         footer = (
             "SPACE knock   G gust   O obstacle   P swap pilot   R new episode   V view   Q/E orbit   C camera   ESC quit"

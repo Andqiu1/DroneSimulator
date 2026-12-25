@@ -1,8 +1,14 @@
 """Gymnasium environment for the 3D quadcopter.
 
-Day-1 task: **hover**. The drone is dropped into still air near a target point,
-already tilted, spinning and drifting, and has to steady itself and hold
-position over the target.
+The task: **fly to the waypoint and hold it**. The drone is dropped in near a
+target point, already tilted, spinning and drifting, and has to steady itself
+and hold position over the target. Everything else is built on that one
+skill: following a path is chasing a waypoint that keeps moving
+(controllers/navigator.py).
+
+How hard it is can be turned up: thrown in from further away and faster
+(``set_spawn``), among obstacle courses (``set_terrain``), in wind
+(``set_wind_strength``).
 
 Each step the agent sends four numbers, one throttle per motor (0..1), and
 receives a dictionary observation:

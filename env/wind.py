@@ -1,8 +1,12 @@
 """Wind: a steady breeze plus random gusts.
 
-Day 1 flies in still air, so the default configuration is all zeros and this
-module does nothing. It exists now so the physics already computes drag from
-air-relative velocity; turning the wind up later needs no physics changes.
+The default configuration is all zeros: still air, and this module does
+nothing. The physics computes drag from the drone's speed relative to the air,
+so wind is simply air that moves.
+
+``DroneEnv.set_wind_strength(4)`` gives every episode a steady wind of up to
+4 m/s from a random direction, with gusts 30% as strong. Training raises that
+number gradually (``train.py --max-wind 4``).
 
 Gusts are an Ornstein-Uhlenbeck process: random, but smooth in time, and
 always pulled back toward zero. That is the usual cheap stand-in for real

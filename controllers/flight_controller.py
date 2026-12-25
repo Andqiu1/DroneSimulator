@@ -44,6 +44,10 @@ class Gains:
     vel_i_limit: float = 3.0  # m/s^2
     vel_i_band: float = 0.15  # m/s; the integral only learns while hovering (see _velocity_axis)
     vel_i_turns: bool = True  # the sideways integrals turn with the drone (see fly_velocity)
+    # "Held back": asked to move, yet standing still. Something steady is pushing (wind). See hold_position.
+    held_speed: float = 0.3  # m/s; slower than this counts as standing still...
+    held_after: float = 1.0  # s; ...and after this long of it, the integral may learn after all...
+    held_learn: float = 0.4  # m/s; ...as if the speed error were no bigger than this, so that it creeps back
     vel_lead: float = 0.1  # s; how far ahead the sideways speed is predicted (see fly_velocity)
     max_tilt: float = math.radians(30.0)
     # angle loop
@@ -101,6 +105,8 @@ class FlightController:
     def reset(self) -> None:
         self._vel_i = [0.0, 0.0, 0.0]
         self._vel_i_yaw: float | None = None  # the heading the sideways integrals were last lined up with
+        self._slow = [0.0, 0.0, 0.0]  # the measured velocity, smoothed over about a third of a second
+        self._held_for = 0.0  # s: how long it has been standing still although asked to move
         self._rate_i = [0.0, 0.0, 0.0]
         self.yaw_target: float | None = None  # heading to hold; set from the first reading
 
@@ -112,10 +118,22 @@ class FlightController:
         speed = math.sqrt(v[0] ** 2 + v[1] ** 2 + v[2] ** 2)
         if speed > g.max_speed:
             v = [c * g.max_speed / speed for c in v]
-        return self.fly_velocity(s, v, dt, yaw_rate)
+        # Is the drone being held back? The integral terms normally learn only
+        # while it hovers close to the waypoint (see _velocity_axis). A steady
+        # wind can push it further off than that and hold it there: the
+        # position loop is pushing back as hard as it can, nothing moves, and
+        # nothing is learned. So if the drone has been standing still for a
+        # while although the waypoint is somewhere else, the integral terms
+        # are allowed to learn after all, gently, and it creeps back.
+        blend = min(1.0, dt / 0.3)
+        self._slow = [old + blend * (new - old) for old, new in zip(self._slow, s.velocity)]
+        still = math.sqrt(self._slow[0] ** 2 + self._slow[1] ** 2 + self._slow[2] ** 2) < g.held_speed
+        asked_to_move = speed >= g.vel_i_band
+        self._held_for = self._held_for + dt if still and asked_to_move else 0.0
+        return self.fly_velocity(s, v, dt, yaw_rate, held_back=self._held_for > g.held_after)
 
     def fly_velocity(
-        self, s: SensorReadings, velocity, dt: float, yaw_rate: float = 0.0, learn=(True, True)
+        self, s: SensorReadings, velocity, dt: float, yaw_rate: float = 0.0, learn=(True, True), held_back: bool = False
     ) -> tuple[float, ...]:
         """Hold a velocity (m/s, world frame). ``(0, 0, 0)`` means "stop and stay put".
 
@@ -123,6 +141,8 @@ class FlightController:
         and vertically. A pilot who is braking to a stop turns it off: the speed
         that is still left while braking is not a steady error, and "learning"
         it would push the drone backwards once it has stopped.
+
+        ``held_back``: see ``hold_position``.
         """
         g = self.gains
         limit = self.gravity * math.tan(g.max_tilt)
@@ -143,9 +163,9 @@ class FlightController:
         # next `vel_lead` seconds. That acceleration comes from the
         # accelerometer, turned into world axes (gravity has no sideways part).
         now = rotate(s.quat, s.accel)
-        ax = self._velocity_axis(0, velocity[0], s.velocity[0], -limit, limit, dt, g.vel_lead * now[0], learn[0])
-        ay = self._velocity_axis(1, velocity[1], s.velocity[1], -limit, limit, dt, g.vel_lead * now[1], learn[0])
-        az = self._climb_acceleration(s, velocity[2], dt, learn[1])
+        ax = self._velocity_axis(0, velocity[0], s.velocity[0], -limit, limit, dt, g.vel_lead * now[0], learn[0], held_back)
+        ay = self._velocity_axis(1, velocity[1], s.velocity[1], -limit, limit, dt, g.vel_lead * now[1], learn[0], held_back)
+        az = self._climb_acceleration(s, velocity[2], dt, learn[1], held_back)
 
         # The rotors only push along the drone's own "up". To accelerate
         # sideways it must lean so that "up" points along the push we want.
@@ -252,9 +272,11 @@ class FlightController:
         self.yaw_target = _wrap(self.yaw_target + yaw_rate * dt)
         return self.yaw_target
 
-    def _climb_acceleration(self, s: SensorReadings, climb_rate: float, dt: float, learn: bool = True) -> float:
+    def _climb_acceleration(
+        self, s: SensorReadings, climb_rate: float, dt: float, learn: bool = True, held_back: bool = False
+    ) -> float:
         low, high = -0.6 * self.gravity, 0.9 * self.gravity
-        return self._velocity_axis(2, climb_rate, s.velocity[2], low, high, dt, learn=learn)
+        return self._velocity_axis(2, climb_rate, s.velocity[2], low, high, dt, learn=learn, held_back=held_back)
 
     def _velocity_axis(
         self,
@@ -266,6 +288,7 @@ class FlightController:
         dt: float,
         gaining: float = 0.0,
         learn: bool = True,
+        held_back: bool = False,
     ) -> float:
         """PI controller for one velocity axis. Returns the wanted acceleration (m/s^2).
 
@@ -280,9 +303,11 @@ class FlightController:
         # while hovering (a slightly wrong attitude estimate, wind). It must not
         # charge up while cruising or braking, or the drone arrives with a
         # wrong correction and gets pushed back off the target.
+        # The exception is a drone that is being held back (see hold_position).
         hovering = abs(target) < g.vel_i_band and abs(error) < g.vel_i_band
-        if learn and hovering and low < accel < high:
-            self._vel_i[axis] = _clamp(self._vel_i[axis] + g.vel_i * error * dt, g.vel_i_limit)
+        if learn and (hovering or held_back) and low < accel < high:
+            push = error if hovering else _clamp(error, g.held_learn)
+            self._vel_i[axis] = _clamp(self._vel_i[axis] + g.vel_i * push * dt, g.vel_i_limit)
         return min(high, max(low, accel))
 
     def _thrust_for(self, s: SensorReadings, az: float) -> float:
