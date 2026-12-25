@@ -8,7 +8,7 @@ import pytest
 
 from env import DroneEnv, EnvConfig
 from env.sensors import SensorNoise
-from evaluate import NetworkPilot, PidPilot, clearance, drop_obstacle, fly_episode, fly_mission, score, score_missions, watch
+from evaluate import MISSION_SECONDS, NetworkPilot, PidPilot, clearance, drop_obstacle, fly_episode, fly_mission, score, score_missions, watch  # fmt: skip
 
 STILL = dict(euler=(0.0, 0.0, 0.0), omega=(0.0, 0.0, 0.0), velocity=(0.0, 0.0, 0.0))
 SUPPLIED = "checkpoints/hover_latest.zip"
@@ -50,6 +50,22 @@ def test_a_mission_report_adds_up():
     assert run["planned"] <= run["flown"] < run["planned"] + 1.0  # it flew the path, and little more
     assert run["flown"] / run["seconds"] < 2.5 and run["closest"] > 0.2
     assert run["error"] < 0.1 and -0.05 < run["past"] < 0.3
+
+
+def test_a_mission_in_a_strong_wind_is_flown_without_being_blown_into_things():
+    """Mission 10 threads a doorway. In a 4 m/s wind, a controller that could not feel the wind hit the wall."""
+    from controllers import FlightController
+    from controllers.flight_controller import Gains
+
+    env = DroneEnv(EnvConfig(episode_seconds=MISSION_SECONDS))
+    env.set_wind_strength(4.0)
+    pilot = PidPilot(env)
+    run = fly_mission(env, pilot, seed=10, style="any")
+    assert env.wind.config.steady != (0.0, 0.0, 0.0)  # there was a wind
+    assert run["arrived"] and not run["crashed"] and run["closest"] > 0.15
+    pilot.controller = FlightController.for_drone(env.dyn, Gains(wind_feel=0.0))
+    numb = fly_mission(env, pilot, seed=10, style="any")
+    assert numb["crashed"] or numb["closest"] < run["closest"]
 
 
 def test_an_exploring_mission_report_says_how_often_it_planned():
@@ -113,13 +129,15 @@ def test_the_mission_table_lists_what_went_wrong(capsys):
     env = DroneEnv()
     score_missions([PidPilot(env)], episodes=2, seed=3, style="pillars")
     out = capsys.readouterr().out
-    assert "seeds 3 to 4" in out and "gave up" not in out
+    assert "seeds 3 to 4" in out and "gave up" not in out and "wind" not in out
     row = next(line for line in out.splitlines() if line.startswith("PID"))
     assert "2/2" in row and "0/2" in row
     score_missions([PidPilot(env)], episodes=1, seed=4, style="walls", explore=True)
     out = capsys.readouterr().out
     assert "NOT known in advance" in out and "gave up" in out
     assert next(line for line in out.splitlines() if line.startswith("PID")).rstrip().endswith("0/1")
+    score_missions([PidPilot(env)], episodes=1, seed=3, style="pillars", wind=2.0)
+    assert "steady wind of up to 2 m/s" in capsys.readouterr().out
 
 
 # ---------------------------------------------------------------- the viewer

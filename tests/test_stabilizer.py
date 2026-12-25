@@ -12,7 +12,7 @@ from controllers import FlightController
 from controllers.flight_controller import Gains
 from env import DroneEnv, EnvConfig
 from env.dynamics import MotorParams
-from env.rotations import euler_from_quat
+from env.rotations import euler_from_quat, rotate
 from env.sensors import SensorNoise
 
 CALM = dict(euler=(0.0, 0.0, 0.0), omega=(0.0, 0.0, 0.0), velocity=(0.0, 0.0, 0.0))
@@ -112,8 +112,86 @@ def in_wind(steady, turbulence=0.0, seconds=14.0, gains=None):
     return np.array(distance), controller, held
 
 
+NUMB = dict(wind_feel=0.0)  # a controller that cannot feel the wind, and has only its integral terms to fall back on
+
+
+def test_it_feels_a_wind_and_leans_into_it_before_being_blown_far():
+    """A 4 m/s wind that starts all at once. The accelerometer feels the push within a tenth of a second."""
+    distance, controller, _ = in_wind(4.0)
+    numb, _, _ = in_wind(4.0, gains=Gains(**NUMB))
+    assert distance.max() < 0.45 and distance.max() < 0.7 * numb.max()  # blown less far...
+    assert distance[60:300].mean() < 0.5 * numb[60:300].mean()  # ...and back much sooner
+    assert distance[-180:].max() < 0.04
+    assert 1.3 < controller._wind[0] < 1.9 and abs(controller._wind[1]) < 0.15  # m/s^2: what a 4 m/s wind along +x does
+    assert abs(controller._vel_i[0]) < 0.6  # the integral is left with only the little that was not felt
+
+
+def test_gusts_do_less_when_they_are_felt():
+    distance, _, _ = in_wind(3.0, turbulence=0.9, seconds=20.0)
+    numb, _, _ = in_wind(3.0, turbulence=0.9, seconds=20.0, gains=Gains(**NUMB))
+    assert distance[-600:].mean() < 0.9 * numb[-600:].mean() and distance[-600:].max() < 0.75 * numb[-600:].max()
+
+
+def test_in_still_air_feeling_for_wind_changes_nothing(env):
+    """Flying through still air makes a headwind. That is the drone's own doing, and must not be leant against."""
+
+    def hops(gains):
+        env.reset(seed=3, options={**CALM, "position": (2.0, 2.0, 1.5), "target": (2.0, 2.0, 1.5)})
+        controller = FlightController.for_drone(env.dyn, gains)
+        track, felt = [], []
+        for step in range(900):
+            if step == 120:
+                env.set_waypoint(5.0, 4.0, 2.5)  # a long hop, at over 2 m/s
+            if step == 480:
+                env.set_waypoint(2.5, 2.0, 1.2)
+            env.step(np.array(controller.hold_position(env.readings, env.dt), dtype=np.float32))
+            track.append(env.dyn.position)
+            felt.append(math.hypot(*controller._wind))
+        return np.array(track), np.array(felt), controller
+
+    track, felt, controller = hops(None)
+    numb, _, _ = hops(Gains(**NUMB))
+    assert np.linalg.norm(np.diff(track, axis=0), axis=1).max() * 60 > 2.0  # it did fly fast
+    assert felt.max() < 0.5  # m/s^2: at worst the push of a 1.3 m/s breeze, for a moment, as it tips over to set off
+    assert felt[-120:].max() < controller.gains.wind_ignore  # and hovering, nothing it would act on
+    assert np.linalg.norm(track - numb, axis=1).max() < 0.02  # the two flights are the same to within 2 cm
+
+
+def test_the_drones_own_drag_is_what_the_simulator_says_it_is():
+    """Cruising through still air, the accelerometer feels a headwind. The controller's figure for it must match."""
+    env = DroneEnv(EnvConfig(num_obstacles=0, noise=SensorNoise.none()))
+    env.reset(seed=0, options={**CALM, "position": (1.0, 3.0, 2.0), "target": (1.0, 3.0, 2.0)})
+    controller = FlightController.for_drone(env.dyn)
+    felt, expected = [], []
+    for step in range(240):
+        env.step(np.array(controller.fly_velocity(env.readings, (1.5, 0.0, 0.0), env.dt), dtype=np.float32))
+        if step > 150:
+            s = env.readings
+            felt.append(-rotate(s.quat, (s.accel[0], s.accel[1], 0.0))[0] / s.velocity[0])
+            expected.append(controller._own_drag(s, controller._thrust_for(s, 0.0)))
+    assert 1.2 < env.dyn.vx < 1.6
+    assert 0.3 < np.mean(felt) < 0.45  # m/s^2 of headwind for every m/s
+    assert np.mean(expected) == pytest.approx(np.mean(felt), rel=0.1)
+
+
+def test_only_position_hold_feels_for_wind():
+    """The game flies with fly_velocity, on and off the floor. Standing on the floor, an accelerometer feels the floor."""
+    from env.wind import WindConfig
+
+    windy = DroneEnv(EnvConfig(num_obstacles=0, wind=WindConfig(steady=(4.0, 0.0, 0.0))))
+    windy.reset(seed=1, options={**CALM, "position": (4.0, 3.0, 2.0), "target": (4.0, 3.0, 2.0)})
+    controller = FlightController.for_drone(windy.dyn)
+    for _ in range(120):
+        windy.step(np.array(controller.fly_velocity(windy.readings, (0.0, 0.0, 0.0), windy.dt), dtype=np.float32))
+    assert controller._wind == [0.0, 0.0]
+    for _ in range(30):
+        windy.step(np.array(controller.fly_velocity(windy.readings, (0.0, 0.0, 0.0), windy.dt, feel_wind=True), dtype=np.float32))
+    assert controller._wind[0] > 1.0  # asked to, it does
+
+
+# The integral terms are what is left when the wind cannot be felt (or for the part of it that is too small to act on).
 def test_a_steady_wind_is_leaned_into_until_the_drone_is_back_on_target():
-    distance, controller, held = in_wind(4.0)
+    distance, controller, held = in_wind(4.0, gains=Gains(**NUMB))
     assert distance[:180].max() > 0.3  # the wind did blow it well off target at first
     assert held > controller.gains.held_after  # and held it there, until the rule switched on
     assert distance[-180:].max() < 0.04  # and it is back, within 4 cm, leaning into the wind
@@ -123,12 +201,12 @@ def test_a_steady_wind_is_leaned_into_until_the_drone_is_back_on_target():
 
 def test_without_the_held_back_rule_the_wind_would_keep_it_off_target_for_good():
     """Why the rule exists: pushed further off than the integral's "only while hovering" band, nothing is learned."""
-    distance, controller, _ = in_wind(4.0, gains=Gains(held_after=math.inf))
+    distance, controller, _ = in_wind(4.0, gains=Gains(held_after=math.inf, **NUMB))
     assert distance[-180:].min() > 0.3 and abs(controller._vel_i[0]) < 0.3
 
 
 def test_a_light_wind_is_dealt_with_too():
-    distance, controller, _ = in_wind(1.0)
+    distance, controller, _ = in_wind(1.0, gains=Gains(**NUMB))
     assert distance.max() < 0.25 and distance[-180:].max() < 0.03
     assert -0.6 < controller._vel_i[0] < -0.02  # a little lean is enough
 

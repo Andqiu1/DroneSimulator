@@ -501,6 +501,8 @@ obstacles, and add wind: see [Training](#training-the-neural-network).)
 | Holding near it | up to +1, fading with distance (37% left at 50 cm) |
 | Being exactly on it | up to +1 more, fading fast (37% left at 4 cm) |
 | Tilt | −0.3 per radian |
+| Leaning more than 30° | −3 per radian beyond 30° |
+| Above or below the waypoint's height | −1 per metre |
 | Spinning | −0.05 per rad/s |
 | Moving | −0.1 per m/s |
 | Twitchy throttle | −0.1 per unit of change |
@@ -513,6 +515,12 @@ A perfect hover on the target earns about +2 per step: 2400 per episode.
 The "exactly on it" reward is what makes the last few centimetres matter.
 Without it, hovering 5 cm from the target earned 90% of the reward for hovering
 on it, and the network settled for that.
+
+The costs for leaning hard and for losing height were added before lesson 4,
+after watching the lesson-3 network fly a path: chasing the next point on the
+path it leaned over by more than 60° and sank 70 to 80 cm below the path,
+twice into a hill. A drone that leans that far is spending its lift on speed.
+(The PID controller never leans more than 30°.)
 
 **Landing is off by default**, and the hover network is trained that way: the
 floor is a wall like any other. `EnvConfig(landing=True)` makes the floor solid
@@ -540,6 +548,28 @@ place it is about to come to rest. From then on, any drift away from that
 place is flown back. Choosing the place any earlier, while the drone is still
 rolling on, would mean flying back to it afterwards, which is the "goes
 forward, stops, then comes back a bit" that an earlier version did.
+
+**Feeling the wind.** The rotors can only push along the drone's own "up". So
+anything the accelerometer feels along the nose, or out to the side, was not
+the rotors: it was the air. Part of that is the drone's own doing (flying
+through still air, it meets a headwind), and the controller knows from the
+spec sheet how big that part should be. Whatever is left over is wind, and the
+controller leans against it at once, a tenth of a second after the push
+begins, instead of waiting to be blown off course and then flying back.
+
+| PID controller | Could not feel the wind | Feels it |
+| --- | --- | --- |
+| Hovering in wind up to 2 m/s: error over the last 5 s | 5.2 cm | 3.6 cm |
+| Hovering in wind up to 4 m/s: error over the last 5 s (worst episode) | 12.3 cm (30.1 cm) | 7.2 cm (16.8 cm) |
+| 20 path missions in wind up to 4 m/s | 19 arrived, 1 crashed, 11.0 s each | 20 arrived, 6.1 s each, never closer than 23 cm to anything |
+| Still air (hovering, hard throws, path missions) | | the same, to the millimetre |
+
+Two cautions. A push smaller than 0.2 m/s² (a breeze of about half a metre a
+second) is ignored, because sensor error looks the same; the slow integral
+terms deal with that. And only position hold does this, and only in the air:
+a drone standing on the floor would feel the floor pushing and call it wind.
+The game, which takes off and lands, does not use it (there is no wind in the
+game).
 
 The game flies through the same controller. Easy mode enters at the "wanted
 velocity" layer and sport mode at the "wanted lean" layer. Turning works the
@@ -795,7 +825,7 @@ frame).
 
 ## Tests
 
-`pytest` runs 379 checks (about five minutes on a laptop). Some of what they
+`pytest` runs 388 checks (about five minutes on a laptop). Some of what they
 pin down:
 
 - Free fall matches the textbook; a tumbling drone conserves angular momentum.
@@ -830,8 +860,11 @@ pin down:
   really is, and noisy pictures do not make it fatter.
 - An exploring drone never moves the carrot into space it has not looked at.
   Faced with a wall with no way through, it gives up and hovers.
-- A steady 4 m/s wind blows the drone 40 cm off target; within a few seconds
-  it has leaned into the wind and is back within 4 cm.
+- A 4 m/s wind that starts all at once: the controller feels it, leans in, and
+  is blown less than 45 cm off, back within 4 cm in a few seconds. A
+  controller that cannot feel it is blown 60 cm off and takes three times as
+  long. In still air, feeling for wind changes the flight by less than 2 cm.
+- A path mission through a doorway in a 4 m/s wind is flown without a crash.
 
 ## Changes from the original brief
 
@@ -862,9 +895,10 @@ What could come next (there is no fixed schedule):
    a "which way to face" input, a reward for facing it, turning practice
    (`train.py --turning`), and a turning test (`evaluate.py --turn`). The
    supplied network has not had that lesson yet.
-2. **Wind on missions.** Missions and exploring are flown in still air. The
-   PID's integral terms turn with the drone, which is right for the errors they
-   were designed to cancel and wrong for wind.
+2. **Wind on missions.** `evaluate.py --mission --wind 4` flies the missions
+   in wind. The PID controller copes now that it can feel the wind (see
+   [The flight controller](#the-flight-controller-the-baseline)). The network
+   has practised hovering in wind, but not following a path in it.
 3. **Use the camera in the network.** The network is given the picture, but
    nothing in its lessons so far needs it: the planner keeps it away from
    obstacles.

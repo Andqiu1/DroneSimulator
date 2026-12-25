@@ -48,6 +48,11 @@ class Gains:
     held_speed: float = 0.3  # m/s; slower than this counts as standing still...
     held_after: float = 1.0  # s; ...and after this long of it, the integral may learn after all...
     held_learn: float = 0.4  # m/s; ...as if the speed error were no bigger than this, so that it creeps back
+    # Feeling the wind through the accelerometer (see _wind_push).
+    wind_feel: float = 1.0  # how much of the wind's push is leant against straight away (0 = none of it)
+    wind_tau: float = 0.1  # s; the push is smoothed over about this long
+    wind_ignore: float = 0.2  # m/s^2; a push smaller than this is left alone (it may only be sensor error)
+    wind_limit: float = 3.0  # m/s^2; never lean against more than this (the push of a 7 m/s wind)
     vel_lead: float = 0.1  # s; how far ahead the sideways speed is predicted (see fly_velocity)
     max_tilt: float = math.radians(30.0)
     # angle loop
@@ -76,6 +81,7 @@ class FlightController:
         full_voltage: float,
         gravity: float = 9.81,
         gains: Gains | None = None,
+        drag: tuple[float, float] | None = None,
     ):
         self.mass = mass
         self.inertia = inertia  # roll, pitch, yaw moments of inertia (kg*m^2)
@@ -84,6 +90,9 @@ class FlightController:
         self.torque_coeff = torque_coeff  # N*m of yaw twist per N of thrust
         self.full_voltage = full_voltage  # V
         self.gravity = gravity
+        # How hard still air holds the drone back when it flies sideways (see
+        # _own_drag). Without these figures it cannot tell wind from its own headwind.
+        self.drag = drag
         self.gains = gains or Gains()
         self.reset()
 
@@ -100,6 +109,10 @@ class FlightController:
             full_voltage=dyn.battery.cells * dyn.battery.cell_v_full,
             gravity=dyn.gravity,
             gains=gains,
+            drag=(
+                dyn.aero.rotor_drag / dyn.mass,  # the rotors: per m/s, per unit of rotor speed (all four added up)
+                0.5 * dyn.aero.air_density * 0.5 * (dyn.aero.cd_area[0] + dyn.aero.cd_area[1]) / dyn.mass,  # the body: per (m/s)^2
+            ),
         )
 
     def reset(self) -> None:
@@ -107,6 +120,7 @@ class FlightController:
         self._vel_i_yaw: float | None = None  # the heading the sideways integrals were last lined up with
         self._slow = [0.0, 0.0, 0.0]  # the measured velocity, smoothed over about a third of a second
         self._held_for = 0.0  # s: how long it has been standing still although asked to move
+        self._wind = [0.0, 0.0]  # m/s^2, world axes: the wind's push as last felt, smoothed
         self._rate_i = [0.0, 0.0, 0.0]
         self.yaw_target: float | None = None  # heading to hold; set from the first reading
 
@@ -130,10 +144,17 @@ class FlightController:
         still = math.sqrt(self._slow[0] ** 2 + self._slow[1] ** 2 + self._slow[2] ** 2) < g.held_speed
         asked_to_move = speed >= g.vel_i_band
         self._held_for = self._held_for + dt if still and asked_to_move else 0.0
-        return self.fly_velocity(s, v, dt, yaw_rate, held_back=self._held_for > g.held_after)
+        return self.fly_velocity(s, v, dt, yaw_rate, held_back=self._held_for > g.held_after, feel_wind=True)
 
     def fly_velocity(
-        self, s: SensorReadings, velocity, dt: float, yaw_rate: float = 0.0, learn=(True, True), held_back: bool = False
+        self,
+        s: SensorReadings,
+        velocity,
+        dt: float,
+        yaw_rate: float = 0.0,
+        learn=(True, True),
+        held_back: bool = False,
+        feel_wind: bool = False,
     ) -> tuple[float, ...]:
         """Hold a velocity (m/s, world frame). ``(0, 0, 0)`` means "stop and stay put".
 
@@ -142,7 +163,10 @@ class FlightController:
         that is still left while braking is not a steady error, and "learning"
         it would push the drone backwards once it has stopped.
 
-        ``held_back``: see ``hold_position``.
+        ``held_back``: see ``hold_position``. ``feel_wind``: lean against the
+        wind as soon as the accelerometer feels it push (see ``_wind_push``).
+        Only for a drone in the air: standing on the floor, the accelerometer
+        feels the floor instead.
         """
         g = self.gains
         limit = self.gravity * math.tan(g.max_tilt)
@@ -166,6 +190,9 @@ class FlightController:
         ax = self._velocity_axis(0, velocity[0], s.velocity[0], -limit, limit, dt, g.vel_lead * now[0], learn[0], held_back)
         ay = self._velocity_axis(1, velocity[1], s.velocity[1], -limit, limit, dt, g.vel_lead * now[1], learn[0], held_back)
         az = self._climb_acceleration(s, velocity[2], dt, learn[1], held_back)
+        if feel_wind and self.drag is not None:
+            push = self._wind_push(s, dt, self._thrust_for(s, az))
+            ax, ay = _clamp(ax - push[0], limit), _clamp(ay - push[1], limit)
 
         # The rotors only push along the drone's own "up". To accelerate
         # sideways it must lean so that "up" points along the push we want.
@@ -186,6 +213,44 @@ class FlightController:
             (nose[0], left[0], up[0], nose[1], left[1], up[1], nose[2], left[2], up[2])
         )
         return self.fly_attitude(s, wanted, self._thrust_for(s, az), dt, yaw_rate)
+
+    def _own_drag(self, s: SensorReadings, thrust: float) -> float:
+        """How hard still air holds the drone back, in m/s^2 for every m/s it flies sideways.
+
+        Most of it is the rotors: a spinning rotor resists being dragged
+        sideways through the air, the more so the faster it spins (and how fast
+        they spin follows from the thrust being asked for). The rest is the
+        body, whose drag grows with the square of the speed.
+        """
+        full = self.max_thrust * (s.voltage / self.full_voltage) ** 2
+        spinning = 4.0 * math.sqrt(max(0.0, thrust) / (4.0 * full))  # the four rotor speeds added up (1 each = flat out)
+        return self.drag[0] * spinning + self.drag[1] * math.hypot(s.velocity[0], s.velocity[1])
+
+    def _wind_push(self, s: SensorReadings, dt: float, thrust: float) -> tuple[float, float]:
+        """How hard the wind is pushing the drone sideways right now (m/s^2, world axes).
+
+        The rotors can only push along the drone's own "up". So whatever the
+        accelerometer feels along the nose, or out to the left, was not the
+        rotors: it was the air. Some of that is the drone's own doing (flying
+        through still air it meets a headwind, see ``_own_drag``). What is
+        left over is wind.
+
+        Leaning against that push straight away is much quicker than waiting
+        to be blown off course and then flying back. A very small push is left
+        alone: it may be nothing but sensor error, and the integral terms deal
+        with what is small and steady.
+        """
+        g = self.gains
+        air = rotate(s.quat, (s.accel[0], s.accel[1], 0.0))
+        drag = self._own_drag(s, thrust)
+        felt = (air[0] + drag * s.velocity[0], air[1] + drag * s.velocity[1])
+        blend = min(1.0, dt / g.wind_tau)
+        self._wind = [old + blend * (new - old) for old, new in zip(self._wind, felt)]
+        size = math.hypot(self._wind[0], self._wind[1])
+        if size <= g.wind_ignore:
+            return 0.0, 0.0
+        keep = g.wind_feel * min(size - g.wind_ignore, g.wind_limit) / size
+        return keep * self._wind[0], keep * self._wind[1]
 
     def fly_tilt(
         self, s: SensorReadings, roll: float, pitch: float, climb_rate: float, yaw_rate: float, dt: float

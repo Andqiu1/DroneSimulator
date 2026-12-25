@@ -198,7 +198,7 @@ def test_time_limit_truncates_without_terminating():
 def test_reward_terms_add_up(env):
     env.reset(seed=0)
     _, reward, _, _, info = env.step(env.action_space.sample())
-    assert set(info["reward_terms"]) == {"progress", "hold", "exact", "tilt", "spin", "speed", "jerk", "face", "turn", "crash"}  # fmt: skip
+    assert set(info["reward_terms"]) == {"progress", "hold", "exact", "tilt", "lean", "height", "spin", "speed", "jerk", "face", "turn", "crash"}  # fmt: skip
     assert info["reward_terms"]["face"] == info["reward_terms"]["turn"] == 0.0  # nobody asked it to face anywhere
     assert reward == pytest.approx(sum(info["reward_terms"].values()))
 
@@ -576,6 +576,40 @@ def test_drawing_survives_being_pressed_against_a_wall():
             renderer.view_mode = view
             renderer.draw()
     renderer.close()
+
+
+def test_leaning_further_than_the_flight_controller_would_costs_extra(env):
+    def lean_cost(degrees):
+        env.reset(seed=0, options=dict(ON_TARGET, euler=(math.radians(degrees), 0.0, 0.0)))
+        return env._reward(trim(env))[1]["lean"]
+
+    assert lean_cost(0.0) == lean_cost(29.0) == 0.0  # up to 30 degrees: only the ordinary small cost of tilting
+    assert lean_cost(60.0) == pytest.approx(-3.0 * math.radians(30.0), rel=0.01)  # 3 per radian beyond that, per step
+    assert lean_cost(45.0) == pytest.approx(lean_cost(60.0) / 2.0, rel=0.02)
+
+
+def test_being_off_the_waypoints_height_costs_more_than_being_off_to_the_side(env):
+    def terms(offset):
+        position = (4.0 + offset[0], 3.0 + offset[1], 2.0 + offset[2])
+        env.reset(seed=0, options=dict(CALM, target=(4.0, 3.0, 2.0), position=position))
+        return env._reward(trim(env))[1]
+
+    beside, below, above = terms((0.4, 0.0, 0.0)), terms((0.0, 0.0, -0.4)), terms((0.0, 0.0, 0.4))
+    assert beside["height"] == 0.0
+    assert below["height"] == above["height"] == pytest.approx(-0.4)  # 1 per metre, per step
+    assert below["hold"] == pytest.approx(beside["hold"])  # the rest of the reward cannot tell the two apart
+    assert sum(below.values()) < sum(beside.values())
+
+
+def test_the_flight_controller_never_pays_for_leaning_when_thrown_in_hard(env):
+    env.set_spawn(1.5, 2.0)
+    controller = FlightController.for_drone(env.dyn)
+    for seed in range(3):
+        env.reset(seed=seed)
+        controller.reset()
+        for _ in range(300):
+            _, _, terminated, _, info = env.step(np.array(controller.hold_position(env.readings, env.dt), dtype=np.float32))
+            assert info["reward_terms"]["lean"] > -0.2 and not terminated  # (a degree or two past 30 in passing, at most)
 
 
 # ---------------------------------------------------------------- being told which way to face

@@ -298,9 +298,12 @@ def fly_mission(env: DroneEnv, pilot, seed: int, style: str, explore: bool = Fal
     }
 
 
-def score_missions(pilots, episodes: int, seed: int, style: str, explore: bool = False) -> None:
+def score_missions(pilots, episodes: int, seed: int, style: str, explore: bool = False, wind: float = 0.0) -> None:
     env = DroneEnv(EnvConfig(episode_seconds=EXPLORE_SECONDS if explore else MISSION_SECONDS))
+    env.set_wind_strength(wind)
     print(f"{episodes} missions: cross a seeded course ({style}) on the planned path and stop on the goal")
+    if wind > 0.0:
+        print(f"in a different steady wind of up to {wind:.0f} m/s, with gusts, on every mission")
     if explore:
         print("the course is NOT known in advance: the map is built from the camera on the way")
     print(f"seeds {seed} to {seed + episodes - 1}, the same courses for every pilot\n")
@@ -337,12 +340,15 @@ def score_missions(pilots, episodes: int, seed: int, style: str, explore: bool =
 
 
 # ---------------------------------------------------------------------- watching
-def watch(pilots, seed: int | None, max_frames: int, screenshot: str, mission: str = "", explore: bool = False) -> None:
+def watch(
+    pilots, seed: int | None, max_frames: int, screenshot: str, mission: str = "", explore: bool = False, wind: float = 0.0
+) -> None:
     import pygame
 
     from env.rendering import Renderer
 
     env = DroneEnv(EnvConfig(episode_seconds=(EXPLORE_SECONDS if explore else MISSION_SECONDS) if mission else 30.0))
+    env.set_wind_strength(wind)
     rng = np.random.default_rng(seed)
     course = int(rng.integers(100000)) if seed is None else seed  # which mission is being flown
     navigator = new_mission(env, course, mission, explore) if mission else None
@@ -488,7 +494,7 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=None)
     parser.add_argument("--spawn-radius", type=float, default=None, help="scoring: throw it in from up to this far (m)")
     parser.add_argument("--spawn-speed", type=float, default=None, help="scoring: throw it in at up to this speed (m/s)")
-    parser.add_argument("--wind", type=float, default=0.0, help="scoring: wind of up to this speed (m/s)")
+    parser.add_argument("--wind", type=float, default=0.0, help="wind of up to this speed (m/s), new every episode")
     parser.add_argument("--turn", action="store_true", help="scoring: face a new heading, then look right round")
     parser.add_argument("--mission", action="store_true", help="cross a seeded obstacle course on a planned path")
     parser.add_argument("--terrain", default="any", choices=terrain.STYLES + ("any",), help="missions: the kind of course")
@@ -514,13 +520,13 @@ def main() -> None:
     if args.episodes:
         seed = 1000 if args.seed is None else args.seed
         if args.mission:
-            score_missions(pilots, args.episodes, seed, args.terrain, args.explore)
+            score_missions(pilots, args.episodes, seed, args.terrain, args.explore, args.wind)
         elif args.turn:
             score_turning(pilots, args.episodes, seed)
         else:
             score(pilots, args.episodes, seed, args.spawn_radius, args.spawn_speed, args.wind)
     else:
-        watch(pilots, args.seed, args.max_frames, args.screenshot, args.terrain if args.mission else "", args.explore)
+        watch(pilots, args.seed, args.max_frames, args.screenshot, args.terrain if args.mission else "", args.explore, args.wind)  # fmt: skip
 
 
 if __name__ == "__main__":

@@ -94,6 +94,9 @@ class RewardConfig:
     exact: float = 1.0  # per step, for being *exactly* on the waypoint...
     exact_radius: float = 0.04  # m: ...this one has dropped to ~37% only 4 cm away
     tilt: float = 0.3  # per radian of tilt, per step
+    lean: float = 3.0  # per radian of tilt beyond lean_free, per step: leaning hard trades height for speed
+    lean_free: float = math.radians(30.0)  # the flight controller never leans further than this either
+    height: float = 1.0  # per metre above or below the waypoint's height, per step (on top of being off it at all)
     spin: float = 0.05  # per rad/s, per step
     speed: float = 0.1  # per m/s, per step
     jerk: float = 0.1  # per unit of throttle change (summed over motors), per step
@@ -482,6 +485,8 @@ class DroneEnv(gym.Env):
             "hold": rw.hold * math.exp(-distance / rw.hold_radius),
             "exact": rw.exact * math.exp(-distance / rw.exact_radius),
             "tilt": -rw.tilt * dyn.tilt,
+            "lean": -rw.lean * max(0.0, dyn.tilt - rw.lean_free),
+            "height": -rw.height * abs(self.waypoint[2] - dyn.z),
             "spin": -rw.spin * math.sqrt(dyn.wx**2 + dyn.wy**2 + dyn.wz**2),
             "speed": -rw.speed * math.sqrt(dyn.vx**2 + dyn.vy**2 + dyn.vz**2),
             "jerk": -rw.jerk * float(np.abs(throttle - self._prev_action).sum()),
