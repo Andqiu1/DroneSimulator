@@ -8,18 +8,20 @@ room it has been told nothing about, using only its camera.
 
 - **The simulator.** A standard four-rotor "X" quadcopter with full 3D physics
   (roll, pitch and yaw) and realistic, noisy sensors.
-- **A flight controller** (classical PID) keeps it level, holds it on the spot
-  and flies it where it is told. This is the baseline, and it is what flies
-  the game.
-- **A neural network**, trained with PPO, does the same job from nothing but
-  its sensor readings. See [Results](#results).
+- **A flight controller** (classical PID) keeps it level, holds it on the spot,
+  leans against a wind it can feel, and flies it where it is told. This is the
+  baseline, and it is what flies the game.
+- **A neural network**, trained with PPO in four lessons, does the same job
+  from nothing but its sensor readings: hover, fly in and stop dead, hold
+  against wind, and turn its nose where it is told. See [Results](#results).
 - **Obstacle courses grown from a seed number**: pillars, walls with doorways,
   hills. The same number always builds the same course. See
   [Courses from a seed](#courses-from-a-seed).
 - **Pathfinding.** A* finds a safe way through a course, and a path follower
   leads the pilot along it. See [Finding a path](#finding-a-path).
 - **Exploring.** Dropped into a course it knows nothing about, the drone builds
-  its own map from its depth camera as it flies, and plans on that. See
+  its own map from its depth camera as it flies, and plans on that. The PID
+  controller can fly it, and so can the trained network. See
   [Exploring](#exploring-a-room-it-was-told-nothing-about).
 - **A game.** Fly it yourself: take off, cross the course to a landing pad and
   set it down on its legs, in first or third person. Or press `F` and watch the
@@ -78,6 +80,13 @@ map the room with its camera as it goes:
 
 ```powershell
 .\.venv\Scripts\python.exe evaluate.py --pid --mission --explore --seed 7
+```
+
+And the same again with the neural network doing the flying (`P` swaps to the
+PID controller and back):
+
+```powershell
+.\.venv\Scripts\python.exe evaluate.py checkpoints/hover_latest.zip --mission --explore --seed 7
 ```
 
 Train a network from scratch (lesson 1 takes about 80 minutes on a laptop CPU;
@@ -326,8 +335,10 @@ The rules that fixed it:
 - **Give up safely.** If nothing helps, it says so and hovers where it is,
   rather than fly somewhere it cannot see.
 
-Only the PID controller can explore so far: it can turn its nose where it is
-told, and the neural network has not been taught that.
+Exploring needs a pilot that can turn its nose where it is told, because the
+camera looks where the nose points. The PID controller can. The network could
+not until lesson 4 taught it (the networks from lessons 1 to 3 still cannot,
+and `evaluate.py` says so if you ask one of them to explore).
 
 Results are under [Results](#results).
 
@@ -357,6 +368,7 @@ play_manual.py     fly it yourself: the game
 train.py           train a network with PPO
 evaluate.py        watch or score a pilot: hovering, missions, exploring
 plot_training.py   draw the learning curves from a training run
+checkpoints/       the supplied network (hover_latest.zip), and lessons/ with the network after each lesson
 tests/             checks on the physics, sensors, controller, game, terrain, planner and mapper
 ```
 
@@ -628,6 +640,11 @@ face). `train.py` widens the saved network to take them, with the new inputs'
 weights at zero. So it starts the lesson flying exactly as it did, ignoring
 the new inputs, and learns to use them from there.
 
+The network each lesson ended with is kept in `checkpoints/lessons/`, together
+with the reward statistics `--resume` needs. So any lesson can be run again
+from the one before it, for example lesson 4 with
+`--resume checkpoints/lessons/3_windy.zip`.
+
 The *learning rate* is how big a change each round of training may make to the
 network. It slides from `--lr` at the start of a run down to `--final-lr`
 (0.00003) at the end: big steps first, careful ones last. A lesson that carries
@@ -654,20 +671,44 @@ While it trains, `python plot_training.py` draws the learning curves into
 ## Results
 
 All of these can be run again with the commands shown. The numbers are from
-one run of each, on noisy sensors.
+one run of each, on noisy sensors, with the same episodes for every pilot.
+
+The network as it was at the end of each lesson is kept in
+`checkpoints/lessons/` (`1_exact.zip`, `2_brake.zip`, `3_windy.zip`,
+`4_look.zip`), so every row below can be flown again: put that file in place
+of `checkpoints/hover_latest.zip` in the command. The supplied network,
+`checkpoints/hover_latest.zip`, is the one from lesson 4.
+
+**In short.** Each lesson added a skill. The last one cost some precision:
+
+| | Lesson 1 | Lesson 2 | Lesson 3 | Lesson 4 | PID |
+| --- | --- | --- | --- | --- | --- |
+| Hovering, still air: distance from the target | 1.8 cm | 1.3 cm | **0.9 cm** | 3.0 cm | 1.1 cm |
+| Hovering in a 4 m/s wind | 17.4 cm | 18.9 cm | 12.1 cm | 10.5 cm | **7.2 cm** |
+| Path missions crossed, of 20 | 20 | 20 | 18 (2 crashes) | 20 | 20 |
+| The nearest it came to anything on them | 15 cm | 27 cm | hit something | 10 cm | **32 cm** |
+| Turns its nose where it is told | no | no | no | yes | yes |
+| Unknown courses explored, of 20 | cannot | cannot | cannot | 20 | 20 |
+
+So there are three networks worth knowing. Lesson 3's is the most exact
+hoverer, a little better than the PID in still air. Lesson 2's is the safest
+on a known path. Lesson 4's is the only one that can explore, it crossed all
+20 path missions in still air, and it is the best network in wind. But it
+hovers less exactly, it passes closer to obstacles than the PID does, and on a
+bigger set of courses it is not crash-free (see [Exploring](#exploring)).
 
 ### The network against the PID controller
 
-The supplied network is `checkpoints/hover_latest.zip`.
-
-**Hovering.** 30 episodes, the same random tumbling starts for both pilots,
+**Hovering.** 30 episodes, the same random tumbling starts for every pilot,
 still air (`evaluate.py checkpoints/hover_latest.zip --episodes 30 --seed 5000`):
 
 | Pilot | Crashes | Reward per episode | Within 15 cm after | Flies past by | Error over the last 5 s | Worst episode | Tilt |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Network after lesson 1 | 0 / 30 | 1779 | 0.9 s | 2.9 cm | 1.8 cm | 7.4 cm | 0.5° |
-| Network after lesson 2 | 0 / 30 | 1817 | 0.9 s | 3.0 cm | 1.3 cm | 2.4 cm | 0.5° |
-| PID controller | 0 / 30 | 1906 | 1.1 s | 3.6 cm | 1.1 cm | 1.6 cm | 0.3° |
+| Network after lesson 1 | 0 / 30 | 1741 | 0.9 s | 2.9 cm | 1.8 cm | 7.4 cm | 0.5° |
+| Network after lesson 2 | 0 / 30 | 1784 | 0.9 s | 3.0 cm | 1.3 cm | 2.4 cm | 0.5° |
+| Network after lesson 3 | 0 / 30 | 1856 | 0.9 s | 3.6 cm | 0.9 cm | 1.6 cm | 0.5° |
+| Network after lesson 4 | 0 / 30 | 1613 | 0.9 s | 4.1 cm | 3.0 cm | 13.0 cm | 0.6° |
+| PID controller | 0 / 30 | 1876 | 1.1 s | 3.6 cm | 1.1 cm | 1.6 cm | 0.3° |
 
 "Flies past by" is how far beyond the target the drone goes before coming
 back, along the line it flew in on.
@@ -677,19 +718,76 @@ back, along the line it flew in on.
 
 | Pilot | Crashes | Reward per episode | Within 15 cm after | Flies past by | Error over the last 5 s | Worst episode | Tilt |
 | --- | --- | --- | --- | --- | --- | --- | --- |
-| Network after lesson 1 | 0 / 30 | 1754 | 1.3 s | 4.5 cm | 1.7 cm | 6.8 cm | 0.5° |
-| Network after lesson 2 | 0 / 30 | 1742 | 1.3 s | 4.6 cm | 1.4 cm | 6.4 cm | 0.6° |
-| PID controller | 0 / 30 | 1858 | 1.6 s | 7.9 cm | 1.1 cm | 1.6 cm | 0.3° |
+| Network after lesson 1 | 0 / 30 | 1678 | 1.3 s | 4.5 cm | 1.7 cm | 6.8 cm | 0.5° |
+| Network after lesson 2 | 0 / 30 | 1661 | 1.3 s | 4.6 cm | 1.4 cm | 6.4 cm | 0.6° |
+| Network after lesson 3 | 0 / 30 | 1757 | 1.4 s | 3.8 cm | 1.0 cm | 4.1 cm | 0.5° |
+| Network after lesson 4 | 0 / 30 | 1600 | 1.5 s | 5.1 cm | 1.9 cm | 5.4 cm | 0.6° |
+| PID controller | 0 / 30 | 1803 | 1.6 s | 7.9 cm | 1.1 cm | 1.6 cm | 0.3° |
 
-The network stops sooner than the PID and overshoots less. The PID ends up a
-few millimetres closer to the target, and that is where most of its extra
-reward comes from: the "exactly on it" reward is at its steepest right at the
-target. A little more is for flying more smoothly (less spin, steadier
-throttles).
+Thrown in hard, every network stops sooner than the PID and flies past the
+target by less. After lesson 3 the network also ends up closer to the target
+than the PID. The PID still earns a little more reward, for flying more
+smoothly (less spin, steadier throttles).
 
-**Knocked hard in mid-hover** (10 trials, a shove of up to 1.5 m/s with a spin
-of up to 4 rad/s): neither crashed. The network was back within 15 cm after
-1.2 s (2.1 s at worst), the PID after 1.4 s (1.6 s at worst).
+**Why lesson 4 hovers less exactly.** The average hides two different kinds
+of episode. In about three out of four the lesson-4 network holds within 2 cm
+(the middle episode of the 30 is 1.6 cm from the target), much like lesson 2.
+The rest go wrong in one of two ways. In these tests nobody asks for a
+heading; the PID then keeps the heading it has, but this network sometimes
+goes on turning slowly, at up to 28° a second, and it wobbles while it turns.
+Or it parks 5 to 8 cm to one side and stays there. Telling it to hold its
+heading did not help (still 3.0 cm on average). The checkpoints show when the
+precision went: halfway through lesson 4, with turning already learned, it
+still hovered 1.4 cm from the target. It slipped as the wind was turned up.
+
+**In wind.** A different steady wind in every episode, with gusts (add
+`--wind 4`, or `--wind 2`; 20 episodes):
+
+| Pilot | Crashes | Within 15 cm after | Error over the last 5 s, 4 m/s wind | Worst episode | Error, 2 m/s wind | Worst episode |
+| --- | --- | --- | --- | --- | --- | --- |
+| Network after lesson 1 | 0 / 20 | never | 17.4 cm | 42.1 cm | 7.9 cm | 19.4 cm |
+| Network after lesson 2 | 0 / 20 | never | 18.9 cm | 48.1 cm | 7.4 cm | 21.7 cm |
+| Network after lesson 3 | 0 / 20 | 1.0 s | 12.1 cm | 29.1 cm | 5.0 cm | 12.9 cm |
+| Network after lesson 4 | 0 / 20 | 2.6 s | 10.5 cm | 27.5 cm | 4.9 cm | 10.0 cm |
+| PID controller | 0 / 20 | 12.7 s | 7.2 cm | 16.8 cm | 3.6 cm | 8.8 cm |
+
+"Within 15 cm after" is for the 4 m/s wind. Nobody crashed, but lessons 1 and
+2 had never met wind and were pushed almost half a metre off in the worst
+episodes. Lesson 3 is where the wind was taught, and it shows. The PID ends
+closest of all because it can feel the wind (see
+[Feeling the wind](#the-flight-controller-the-baseline)). Its "within 15 cm"
+time is long because a gust now and then pushes it past that mark late in an
+episode, and the clock starts again.
+
+**Knocked hard in mid-hover.** At 8 s, a sudden shove of up to 1.5 m/s and a
+spin of up to 4 rad/s (`--knock --episodes 20 --seed 2000`):
+
+| Pilot | Crashes | Knocked off by | Worst | Back within 15 cm after | Worst | Error over the last 5 s |
+| --- | --- | --- | --- | --- | --- | --- |
+| Network after lesson 1 | 0 / 20 | 32 cm | 56 cm | 1.0 s | 1.6 s | 1.8 cm |
+| Network after lesson 2 | 0 / 20 | 32 cm | 47 cm | 1.0 s | 2.8 s | 2.1 cm |
+| Network after lesson 3 | 0 / 20 | 30 cm | 47 cm | 0.8 s | 1.0 s | 1.5 cm |
+| Network after lesson 4 | 0 / 20 | 32 cm | 51 cm | 0.9 s | 1.4 s | 2.5 cm |
+| PID controller | 0 / 20 | 39 cm | 63 cm | 1.3 s | 1.5 s | 1.1 cm |
+
+Every network is knocked less far than the PID, and in the middle episode it
+is back sooner. (The slowest single recovery in the table is lesson 2's, at
+2.8 s.)
+
+**Turning on the spot.** Hover, then face a heading 60° to 180° away, then
+"look right round" for six seconds (`--turn --episodes 20 --seed 5000`):
+
+| Pilot | Crashes | Faced it (within 10°, for good) | After | Heading error | Moved off its target by | Looks round at | Moved off by |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Networks after lessons 1 to 3 | were not taught to turn | | | | | | |
+| Network after lesson 4 | 0 / 20 | 12 / 20 | 1.5 s | 6.5° | 9.0 cm | 72° per second | 13.3 cm |
+| PID controller | 0 / 20 | 20 / 20 | 1.0 s | 0.5° | 2.9 cm | 107° per second | 3.2 cm |
+
+The network turns the right way every time and gets close: 6.5° off on
+average. In 8 of the 20 trials it did not stay within 10° for good. It also
+drifts three or four times as far as the PID while it turns. That is good
+enough to point a camera with a 100° view, which is what the skill is for,
+and it is not as good as the PID.
 
 ### Closing the gap to the PID
 
@@ -700,7 +798,8 @@ steady error. The network had none. It saw one instant of sensor readings and
 reacted, so it could not know that it had been sitting a few centimetres to
 one side for the last two seconds.
 
-Two changes closed the gap, to 1.3 cm:
+Two changes closed the gap, to 1.8 cm after lesson 1 and 0.9 cm after
+lesson 3:
 
 1. **The drift memory** (see [What the AI sees and does](#what-the-ai-sees-and-does)):
    three extra inputs that add up the error over time. This is the PID's
@@ -712,17 +811,53 @@ Two changes closed the gap, to 1.3 cm:
 
 20 seeded courses of every kind, the course known in advance
 (`evaluate.py checkpoints/hover_latest.zip --mission --episodes 20 --seed 0`).
-The network was never trained to follow a path. It was trained to fly to a
+No network was ever trained to follow a path. Each was trained to fly to a
 waypoint and stop, and the path follower moves the waypoint:
 
 | Pilot | Arrived | Crashes | Time | Closest it came to anything | Flies past the goal by | Error at the goal |
 | --- | --- | --- | --- | --- | --- | --- |
 | Network after lesson 1 | 20 / 20 | 0 | 5.3 s | 15 cm | 5.0 cm | 2.9 cm |
 | Network after lesson 2 | 20 / 20 | 0 | 4.7 s | 27 cm | 1.9 cm | 3.8 cm |
+| Network after lesson 3 | 18 / 20 | 2 | 5.0 s | hit something | 1.9 cm | 2.4 cm |
+| Network after lesson 4 | 20 / 20 | 0 | 5.5 s | 10 cm | 3.5 cm | 4.0 cm |
 | PID controller | 20 / 20 | 0 | 5.2 s | 32 cm | 5.4 cm | 2.5 cm |
 
 Lesson 2 practised among obstacles of every kind, and it shows here: the
 closest approach went from 15 cm to 27 cm.
+
+**Lesson 3 went backwards, and only this test showed it.** On every hovering
+test it was the best network so far. On these courses it crashed twice, both
+times among hills. Watching it fly explained why. To hold its place against a
+4 m/s wind it had learned to lean hard and fast. Chasing a moving waypoint it
+did the same: it leaned up to 63° (the PID leans 27°), and a drone leaning
+that far has little lift left to hold it up. It sank as much as 80 cm below
+its path, into the hills.
+
+Nothing in the reward had been against that. So two costs were added before
+lesson 4: one for leaning more than 30°, and one for being above or below the
+waypoint's height (see [the reward table](#what-the-ai-sees-and-does)). On
+seven of the courses, the two crashes among them, the lesson-4 network leans
+at most 32° and sinks at most 22 cm, and it crosses all 20. It still passes
+closer to things than lesson 2 did.
+
+**The same courses in a 4 m/s wind** (add `--wind 4`):
+
+| Pilot | Arrived | Crashes | Ran out of time | Time | Closest it came to anything | Error at the goal |
+| --- | --- | --- | --- | --- | --- | --- |
+| Network after lesson 1 | 19 / 20 | 1 | 0 | 12.9 s | hit something | 19.8 cm |
+| Network after lesson 2 | 16 / 20 | 1 | 3 | 14.0 s | hit something | 14.9 cm |
+| Network after lesson 3 | 18 / 20 | 2 | 0 | 9.3 s | hit something | 13.0 cm |
+| Network after lesson 4 | 18 / 20 | 2 | 0 | 8.8 s | hit something | 11.4 cm |
+| PID controller | 20 / 20 | 0 | 0 | 6.1 s | 23 cm | 11.0 cm |
+
+No network is safe on a path in strong wind. They learned to hover in wind,
+not to keep to a path in it, and the planned path may pass as little as 25 cm
+clear of the obstacles: a gust at the wrong moment is enough. The PID gets
+through because it feels the wind and leans against it before it has been
+blown far.
+
+On the full set of 205 courses in the same wind, the PID arrived on all 205
+without a crash. Its closest call was 7 cm, on a course of walls.
 
 ### Exploring
 
@@ -734,17 +869,46 @@ comparison, the same courses flown with the map known in advance:
 | Courses | Arrived | Crashes | Gave up | Time (map known) | Time (exploring) | Closest (map known) | Closest (exploring) | Plans per course |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | 80 of any kind | 80 / 80 | 0 | 0 | 5.2 s | 7.6 s | 25 cm | 29 cm | 3.1 |
-| 25 walls | 25 / 25 | 0 | 0 | 6.1 s | 9.0 s | 24 cm | 22 cm | 6.0 |
-| 25 mixed | 25 / 25 | 0 | 0 | 5.3 s | 8.3 s | 27 cm | 28 cm | 3.5 |
+| 25 walls | 25 / 25 | 0 | 0 | 6.1 s | 8.9 s | 24 cm | 29 cm | 6.2 |
+| 25 mixed | 25 / 25 | 0 | 0 | 5.3 s | 8.3 s | 27 cm | 28 cm | 3.6 |
 | 25 pillars | 25 / 25 | 0 | 0 | 5.1 s | 7.2 s | 34 cm | 32 cm | 2.4 |
-| 25 hills | 25 / 25 | 0 | 0 | 4.7 s | 7.5 s | 49 cm | 32 cm | 2.6 |
+| 25 hills | 25 / 25 | 0 | 0 | 4.7 s | 7.1 s | 49 cm | 32 cm | 2.6 |
 | 25 scatter | 25 / 25 | 0 | 0 | 4.8 s | 7.1 s | 39 cm | 37 cm | 1.3 |
 
 Exploring takes about half as long again, because the drone flies more slowly
 and has to stop and look. It kept as far from the obstacles as the drone that
 knew the course.
 
-How it got there, on the same 180 to 205 courses:
+**The network exploring.** After lesson 4 the network can point its camera
+where the explorer asks, so it can fly these too
+(`evaluate.py checkpoints/hover_latest.zip --mission --explore --episodes 20 --seed 0`,
+and with `--wind 4`):
+
+| Pilot | Air | Arrived | Crashes | Gave up | Time | Closest it came to anything | Error at the goal | Plans per course |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| Network after lesson 4 | still | 20 / 20 | 0 | 0 | 7.3 s | 14 cm | 5.0 cm | 3.1 |
+| PID controller | still | 20 / 20 | 0 | 0 | 7.6 s | 32 cm | 2.4 cm | 3.1 |
+| Network after lesson 4 | 4 m/s wind | 20 / 20 | 0 | 0 | 10.2 s | 10 cm | 14.0 cm | 2.6 |
+| PID controller | 4 m/s wind | 20 / 20 | 0 | 0 | 10.9 s | 20 cm | 11.6 cm | 2.7 |
+
+This is the whole project working together: a neural network turning sensor
+readings into four throttles, a map it builds from its own camera, and a
+planner that only sends it where the camera has looked. The network is a
+little quicker than the PID and comes twice as close to the obstacles.
+
+**On more courses the network is not crash-free.** Twenty courses flatter it.
+On the 80 mixed courses of the big set (`--episodes 80 --seed 100`) it arrived
+on 79 and crashed on one, among pillars, and on two others it came within 3 cm
+and 8 cm of something. The PID crossed all 80 and was never closer than 29 cm.
+
+**Exploring in wind is not safe yet.** On the full 205 courses in a 4 m/s
+wind, the PID arrived on 204 and crashed once (among hills), and its closest
+calls were 2 cm and 8 cm from a wall. Twenty courses were not enough to show
+that. The explorer's rules keep it out of space it has not looked at. They
+leave no extra room for being blown about.
+
+How the explorer got to where it is, on the same 180 to 205 courses in still
+air:
 
 | Version | Crashes | Did not arrive | Closest call |
 | --- | --- | --- | --- |
@@ -752,6 +916,7 @@ How it got there, on the same 180 to 205 courses:
 | 2. Only go where the camera can check first; look round; give up safely | 0 of 205 | 7 | 12 cm |
 | 3. Map surfaces where they were measured, not by whole cubes | 0 of 205 | 0 | 1 cm |
 | 4. Mind your head: stay below space nobody has looked at | 0 of 205 | 0 | 22 cm |
+| The same, with today's flight controller (it feels the wind) and navigator | 0 of 205 | 0 | 28 cm |
 
 Version 1 also had a bug in its own scoring: a drone that was stuck in front
 of a wall counted as "arrived". Version 2 stopped the crashes but lost its way
@@ -760,7 +925,7 @@ of a wall counted as "arrived". Version 2 stopped the crashes but lost its way
 found every way through, and then showed one more blind spot: it once passed
 1 cm under the top of a doorway that had been just above the camera's view.
 
-Some hand-built rooms, to see what it does when it gets hard:
+Some hand-built rooms, to see what it does when it gets hard (PID controller):
 
 | Room | What happened |
 | --- | --- |
@@ -768,7 +933,7 @@ Some hand-built rooms, to see what it does when it gets hard:
 | The same wall with a door at one side | Found the door: 7 s |
 | A window high in the wall (2.0 to 3.6 m up) | Climbed where it had looked, found the window: 15 s |
 | A 2 m wall with a gap over the top | Over the top: 15 s |
-| Empty room, goal 2.4 m higher than the start and almost straight above it | Climbed through space it had seen: 15 s |
+| Empty room, goal 2.4 m higher than the start and almost straight above it | Climbed through space it had seen: 13 s |
 
 **Limits.** These are worth knowing:
 
@@ -777,7 +942,9 @@ Some hand-built rooms, to see what it does when it gets hard:
 - The "mind your head" rule is a preference, not a guarantee. Where the only
   way on runs right under unseen space, the drone takes it.
 - The map never forgets, so an obstacle that moved away would stay on it.
-- Still air only, and only the PID controller (see [Roadmap](#roadmap)).
+- In strong wind it can be blown into something (see above).
+- The network passes closer to obstacles than the PID, and it has crashed
+  while exploring (see above). The PID has not, in still air.
 
 ### How it learned
 
@@ -787,38 +954,79 @@ The dotted lines mark where each lesson begins. The reward dips at the start
 of a lesson because the task has just been made harder, and because the
 exploration noise has been turned back up.
 
-Saved checkpoints, each flown on the same 12 episodes (standard throws, still
-air):
+Most of the downhill in this picture is the task getting harder, not the
+network getting worse. The reward slides down through lesson 3 because the
+wind is being turned up, and holding still in a 4 m/s wind earns less than
+holding still in calm air. The drop at the start of lesson 4 is the reward
+itself changing (leaning and losing height now cost something) and the task
+changing (every few seconds the drone is asked to turn). The curve shows the
+reward the network was being trained on at the time, so it cannot be compared
+from one lesson to the next. The table below can: every row is flown on the
+same 12 episodes (standard throws, still air, nobody asking for a heading) and
+scored with today's reward.
 
 | Training steps | Lesson | Crashes | Reward | Error over the last 5 s | Tilt |
 | --- | --- | --- | --- | --- | --- |
-| 0 (untrained) | | every episode, within about 1.2 s | −135 | | |
-| 250,000 | 1 | 0 / 12 | 407 | 54.8 cm | 0.8° |
-| 500,000 | 1 | 0 / 12 | 1234 | 6.0 cm | 0.4° |
-| 1,000,000 | 1 | 0 / 12 | 1252 | 8.8 cm | 0.8° |
-| 1,500,000 | 1 | 0 / 12 | 1508 | 5.2 cm | 0.7° |
-| 2,000,000 | 1 | 0 / 12 | 1318 | 7.6 cm | 0.5° |
-| 2,500,000 | 1 | 0 / 12 | 1777 | 2.3 cm | 0.6° |
-| 3,000,000 | 1 | 0 / 12 | 1800 | 1.8 cm | 0.4° |
-| 4,000,000 | 2 | 0 / 12 | 1814 | 1.2 cm | 0.5° |
-| 5,000,000 | 2 | 0 / 12 | 1802 | 1.7 cm | 0.5° |
-| 6,000,000 | 2 | 0 / 12 | 1808 | 1.4 cm | 0.5° |
+| 0 (untrained) | | every episode, within about 1.2 s | | | |
+| 250,000 | 1 | 0 / 12 | −512 | 54.8 cm | 0.8° |
+| 500,000 | 1 | 0 / 12 | 1116 | 6.0 cm | 0.4° |
+| 1,000,000 | 1 | 0 / 12 | 1118 | 8.8 cm | 0.8° |
+| 1,500,000 | 1 | 0 / 12 | 1429 | 5.2 cm | 0.7° |
+| 2,000,000 | 1 | 0 / 12 | 1249 | 7.6 cm | 0.5° |
+| 2,500,000 | 1 | 0 / 12 | 1736 | 2.3 cm | 0.6° |
+| 3,000,000 | 1 | 0 / 12 | 1764 | 1.8 cm | 0.4° |
+| 4,000,000 | 2 | 0 / 12 | 1784 | 1.2 cm | 0.5° |
+| 5,000,000 | 2 | 0 / 12 | 1771 | 1.7 cm | 0.5° |
+| 6,000,000 | 2 | 0 / 12 | 1779 | 1.4 cm | 0.5° |
+| 7,000,000 | 3 | 0 / 12 | 1774 | 1.2 cm | 0.5° |
+| 8,000,000 | 3 | 0 / 12 | 1903 | 0.9 cm | 0.5° |
+| 9,000,000 | 3 | 0 / 12 | 1796 | 1.2 cm | 0.5° |
+| 10,000,000 | 3 | 0 / 12 | 1860 | 0.9 cm | 0.5° |
+| 11,000,000 | 4 | 0 / 12 | 1781 | 1.3 cm | 0.5° |
+| 12,000,000 | 4 | 0 / 12 | 1777 | 1.4 cm | 0.6° |
+| 13,000,000 | 4 | 0 / 12 | 1760 | 1.7 cm | 0.6° |
+| 14,000,000 | 4 | 0 / 12 | 1637 | 3.0 cm | 0.7° |
 
 It had stopped crashing after about 300,000 steps (8 minutes), while still
-parking half a metre from the target. By 500,000 steps it was within 6 cm.
-The last few centimetres took longest: they arrived between 2 and 3 million
-steps, as the exploration noise was turned down.
+parking half a metre from the target, which is why that row's reward is below
+zero: being that far off costs more than staying in the air earns. By 500,000
+steps it was within 6 cm. The last few centimetres took longest: they arrived
+between 2 and 3 million steps, as the exploration noise was turned down.
+Lesson 3 took it below 1 cm. Lesson 4 gave some of that back in its last
+million steps, as described [above](#the-network-against-the-pid-controller).
+
+How the turning arrived during lesson 4 (6 trials at each checkpoint):
+
+| Steps into lesson 4 | Heading error | Looks round at | Leans at most, on 5 path missions |
+| --- | --- | --- | --- |
+| 250,000 | 52° | not at all | 56° |
+| 500,000 | 43° | 2° per second | 52° |
+| 1,000,000 | 13° | 6° per second | 43° |
+| 2,000,000 | 7° | 40° per second | 35° |
+| 3,500,000 | 5° | 67° per second | 33° |
 
 Training saves a checkpoint every 250,000 steps into `checkpoints/`, so after
 a run of your own you can watch any stage fly, for example
-`evaluate.py checkpoints/mine_249996_steps.zip`. Only the finished network,
-`hover_latest.zip`, is kept in the repository.
+`evaluate.py checkpoints/mine_249996_steps.zip`. The repository keeps the
+network from the end of each lesson (`checkpoints/lessons/`) and the supplied
+one, `hover_latest.zip`.
+
+**Three false starts.** Lesson 4 was started four times, and the first three
+were stopped early. The first had been given a time limit by mistake. The
+second showed the leaning problem described above. In the third, half a million steps in,
+the network still was not turning. The reason was in the reward: holding
+still paid so well that turning, which costs a few centimetres of wobble, was
+not worth it. A check with the PID controller made this plain: a PID that
+looked round when asked earned only 6 reward a second more than one that
+ignored the request. The turning reward was raised until doing as asked
+clearly paid (63 a second), and the fourth run learned to turn. That check is
+now a test, so the reward cannot slip back.
 
 **Speed.** One simulator runs about 2,100 steps per second on one core.
 Training with 12 simulators managed 650 to 900 steps per second overall with
-the laptop to itself; the laptop slows to roughly 60% speed when hot. Lessons
-1 and 2 (3 million steps each) took 81 and 72 minutes on a laptop that was
-also busy with other work.
+the laptop to itself; the laptop slows to roughly 60% speed when hot. The four
+lessons (3, 3, 4 and 4 million steps) took 81, 72, 94 and 101 minutes on a
+laptop that was also busy with other work: just under six hours in all.
 
 The game runs the physics 60 times a second. Flying and drawing one frame takes
 about 10 ms without a window. In a real window it measured 14.6 ms in third
@@ -831,7 +1039,7 @@ frame).
 
 ## Tests
 
-`pytest` runs 389 checks (about five minutes on a laptop). Some of what they
+`pytest` runs 402 checks (about seven minutes on a laptop). Some of what they
 pin down:
 
 - Free fall matches the textbook; a tumbling drone conserves angular momentum.
@@ -871,6 +1079,24 @@ pin down:
   controller that cannot feel it is blown 60 cm off and takes three times as
   long. In still air, feeling for wind changes the flight by less than 2 cm.
 - A path mission through a doorway in a 4 m/s wind is flown without a crash.
+- Looking round is counted by how far the drone has really turned. A drone
+  that is asked to look round and does not turn is not credited with a look.
+- Turning when asked earns more reward than ignoring the request, by a clear
+  margin, both for "face this way" and for "keep turning".
+- A saved network that is given new inputs flies exactly as it did before.
+- The network kept from each lesson still loads and hovers. The supplied
+  network turns to face where it is told, crosses known courses (two of them
+  the ones an earlier network crashed on) and explores courses it was told
+  nothing about.
+- Looking round is counted by how far the drone has really turned. A drone
+  that is asked to look round and does not turn is not credited with a look.
+- Turning when asked earns more reward than ignoring the request, by a clear
+  margin, both for "face this way" and for "keep turning".
+- A saved network that is given new inputs flies exactly as it did before.
+- The network kept from each lesson still loads and hovers. The supplied
+  network turns to face where it is told, crosses known courses (two of them
+  the ones an earlier network crashed on) and explores courses it was told
+  nothing about.
 
 ## Changes from the original brief
 
@@ -895,17 +1121,19 @@ pin down:
 
 What could come next (there is no fixed schedule):
 
-1. **Teach the network to turn.** It holds whatever heading it starts with.
-   Exploring needs the nose (and the camera) pointed along the path, so for now
-   only the PID controller can explore. The simulator now has what that takes:
-   a "which way to face" input, a reward for facing it, turning practice
-   (`train.py --turning`), and a turning test (`evaluate.py --turn`). The
-   supplied network has not had that lesson yet.
-2. **Wind on missions.** `evaluate.py --mission --wind 4` flies the missions
-   in wind. The PID controller copes now that it can feel the wind (see
-   [The flight controller](#the-flight-controller-the-baseline)). The network
-   has practised hovering in wind, but not following a path in it.
-3. **Use the camera in the network.** The network is given the picture, but
+1. **Turning without losing the exact hover.** Lesson 4 taught the network to
+   turn, and it hovers 3.0 cm from its target where lesson 3 managed 0.9 cm
+   (see [Results](#results) for what goes wrong). Two things to try: a cost
+   for turning when nobody has asked for a heading, and still air in part of
+   every lesson's last stretch, which at present is all strong wind.
+2. **Keeping to a path in wind.** Every network hovers in a 4 m/s wind, and
+   none is safe on a path in it (2 crashes in 20 missions after lesson 4). The
+   lessons practise hovering in wind, never chasing a moving waypoint in it.
+3. **Exploring in wind.** The PID controller crashed once in 205 unknown
+   courses in a 4 m/s wind, and came within 2 cm twice. The explorer's rules
+   keep it out of space it has not looked at; they do not yet leave room for
+   being blown sideways.
+4. **Use the camera in the network.** The network is given the picture, but
    nothing in its lessons so far needs it: the planner keeps it away from
    obstacles.
-4. **Moving obstacles**, and a mapper that can forget.
+5. **Moving obstacles**, and a mapper that can forget.

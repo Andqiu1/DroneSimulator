@@ -15,6 +15,7 @@ Harder tests, for the later lessons (add them to the scoring line):
     --spawn-radius 1.5 --spawn-speed 2     thrown in from farther away and faster: does it stop dead on the target?
     --wind 4                               a different steady wind of up to 4 m/s, with gusts, in every episode
     --turn                                 told to face a new heading, then to look right round: does it turn on the spot?
+    --knock                                knocked hard in mid-hover: how soon is it back on its target?
 
 Keys while watching:
     SPACE  knock the drone (a shove and a spin)     G  gust of wind
@@ -165,6 +166,59 @@ def score(pilots, episodes: int, seed: int, spawn_radius=None, spawn_speed=None,
     print("\nreward: total per episode (higher is better).  settles in: time until it stays within 15 cm.")
     print("flies past by: how far beyond the target it goes before coming back, along the line it flew in on.")
     print("final error / tilt: average over the last 5 s.  worst: the worst episode's final error.")
+
+
+KNOCK_AT = 8.0  # s into the episode: long enough for either pilot to be hovering steadily
+
+
+def fly_knock(env: DroneEnv, pilot, seed: int) -> dict:
+    """One episode of hovering, with a hard knock at 8 s: a sudden shove and a sudden spin.
+
+    The shove is up to 1.5 m/s sideways (less up or down) and the spin up to
+    4 rad/s about each axis, both drawn from the seed, so every pilot takes
+    the same knocks.
+    """
+    observation, info = env.reset(seed=seed)
+    pilot.reset()
+    rng = np.random.default_rng(seed)
+    shove = rng.uniform(-1.5, 1.5, 3) * (1.0, 1.0, 0.4)
+    spin = rng.uniform(-4.0, 4.0, 3)
+    at, distance = int(KNOCK_AT / env.dt), []
+    for step in range(int(env.config.episode_seconds / env.dt)):
+        if step == at:
+            env.dyn.apply_impulse(dv=shove, domega=spin)
+        observation, _, terminated, truncated, info = env.step(pilot.act(observation, env))
+        distance.append(info["distance"])
+        if terminated or truncated:
+            break
+    after = np.array(distance[at:])
+    away = np.flatnonzero(after > 0.15)
+    return {
+        "crashed": info["crash"] is not None,
+        "before": float(np.mean(distance[at - int(1.0 / env.dt) : at])) if len(distance) >= at else math.nan,
+        "pushed": float(after.max(initial=0.0)),
+        "back": (away[-1] + 1) * env.dt if len(away) else 0.0,
+        "error": float(np.mean(distance[-int(5.0 / env.dt) :])),
+    }
+
+
+def score_knocks(pilots, episodes: int, seed: int) -> None:
+    env = DroneEnv()
+    print(f"{episodes} episodes: hover, then at {KNOCK_AT:.0f} s a shove of up to 1.5 m/s and a spin of up to 4 rad/s\n")
+    print(f"{'pilot':<9}{'crashes':>9}{'knocked off by':>16}{'worst':>9}{'back within 15 cm after':>25}{'worst':>8}{'final error':>13}")
+    for pilot in pilots:
+        runs = [fly_knock(env, pilot, seed + i) for i in range(episodes)]
+        flown = [r for r in runs if not r["crashed"]]
+        row = f"{pilot.name:<9}{len(runs) - len(flown):>6}/{episodes:<2}"
+        if flown:
+            row += (
+                f"{100 * np.mean([r['pushed'] for r in flown]):>13.0f} cm{100 * max(r['pushed'] for r in flown):>6.0f} cm"
+                f"{np.median([r['back'] for r in flown]):>23.1f} s{max(r['back'] for r in flown):>6.1f} s"
+                f"{100 * np.mean([r['error'] for r in flown]):>10.1f} cm"
+            )
+        print(row)
+    print("\nknocked off by: the furthest the knock carried it from its target.  back within 15 cm after: how long")
+    print("until it was back and stayed (the middle episode, and the worst).  final error: average over the last 5 s.")
 
 
 def fly_turns(env: DroneEnv, pilot, seed: int) -> dict:
@@ -496,6 +550,7 @@ def main() -> None:
     parser.add_argument("--spawn-speed", type=float, default=None, help="scoring: throw it in at up to this speed (m/s)")
     parser.add_argument("--wind", type=float, default=0.0, help="wind of up to this speed (m/s), new every episode")
     parser.add_argument("--turn", action="store_true", help="scoring: face a new heading, then look right round")
+    parser.add_argument("--knock", action="store_true", help="scoring: knocked hard in mid-hover, how soon is it back?")
     parser.add_argument("--mission", action="store_true", help="cross a seeded obstacle course on a planned path")
     parser.add_argument("--terrain", default="any", choices=terrain.STYLES + ("any",), help="missions: the kind of course")
     parser.add_argument(
@@ -524,6 +579,8 @@ def main() -> None:
             score_missions(pilots, args.episodes, seed, args.terrain, args.explore, args.wind)
         elif args.turn:
             score_turning(pilots, args.episodes, seed)
+        elif args.knock:
+            score_knocks(pilots, args.episodes, seed)
         else:
             score(pilots, args.episodes, seed, args.spawn_radius, args.spawn_speed, args.wind)
     else:

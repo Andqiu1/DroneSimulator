@@ -94,6 +94,46 @@ def test_the_supplied_network_loads_and_flies():
     assert pilot.act(observation, env).shape == (4,)
 
 
+def looking_network(env):
+    """The supplied network, if there is one and it was taught to turn where it is told (lesson 4 on)."""
+    if not os.path.exists(SUPPLIED):
+        pytest.skip("no trained network in checkpoints/")
+    pilot = NetworkPilot(SUPPLIED, env)
+    if not pilot.can_look:
+        pytest.skip("the supplied network was not taught to turn")
+    return pilot
+
+
+def test_the_supplied_network_turns_to_face_where_it_is_told():
+    from evaluate import fly_turns
+
+    env = DroneEnv()
+    pilot = looking_network(env)
+    runs = [fly_turns(env, pilot, seed) for seed in (5000, 5001, 5002)]
+    assert not any(run["crashed"] for run in runs)
+    assert np.mean([run["off"] for run in runs]) < 20.0  # degrees off the heading asked for, at the end
+    assert min(run["round_rate"] for run in runs) > 0.3  # rad/s: asked to keep turning, it kept turning
+    assert max(run["wander_facing"] for run in runs) < 0.3  # m: and it stayed roughly where it was
+
+
+@pytest.mark.parametrize("style,seed", [("pillars", 1), ("walls", 2), ("hills", 3)])
+def test_the_supplied_network_explores_a_course_it_was_told_nothing_about(style, seed):
+    env = DroneEnv(EnvConfig(episode_seconds=40.0))
+    run = fly_mission(env, looking_network(env), seed, style, explore=True)
+    assert run["arrived"] and not run["crashed"]
+    assert run["plans"] >= 1 and run["error"] < 0.2
+
+
+@pytest.mark.parametrize("seed", [0, 6, 9])
+def test_the_supplied_network_crosses_a_known_course(seed):
+    """Missions 6 and 9 are the two the lesson-3 network crashed on, by leaning over and sinking into the hills."""
+    env = DroneEnv(EnvConfig(episode_seconds=MISSION_SECONDS))
+    if not os.path.exists(SUPPLIED):
+        pytest.skip("no trained network in checkpoints/")
+    run = fly_mission(env, NetworkPilot(SUPPLIED, env), seed, "any")
+    assert run["arrived"] and not run["crashed"] and run["error"] < 0.2
+
+
 LESSONS = sorted(glob.glob("checkpoints/lessons/*.zip"))
 
 
@@ -121,6 +161,25 @@ def test_the_turning_test_measures_a_pilot_that_turns_where_it_is_told():
     assert 0.3 < run["facing_after"] < 2.5 and run["off"] < 3.0  # s to get within 10 degrees; degrees off at the end
     assert run["wander_facing"] < 0.1 and run["wander_round"] < 0.1  # it turned on the spot
     assert 1.5 < run["round_rate"] < 2.1  # rad/s: asked to keep turning, it kept turning
+
+
+def test_the_knock_test_knocks_the_drone_off_its_target_and_times_the_recovery(capsys):
+    from evaluate import fly_knock, score_knocks
+
+    env = DroneEnv()
+    pilot = PidPilot(env)
+    run = fly_knock(env, pilot, seed=2000)
+    assert not run["crashed"]
+    assert run["before"] < 0.05  # hovering on its target when the knock came
+    assert run["pushed"] > 0.15  # the knock really did carry it off
+    assert 0.3 < run["back"] < 4.0 and run["error"] < 0.05  # and it came back and stayed
+    again = fly_knock(env, pilot, seed=2000)
+    assert again == run  # the same seed is the same knock, so two pilots can be compared
+    assert fly_knock(env, pilot, seed=2001)["pushed"] != run["pushed"]
+
+    score_knocks([pilot], episodes=2, seed=2000)
+    table = capsys.readouterr().out
+    assert "knocked off by" in table and "PID" in table and " 0/2" in table
 
 
 def test_the_pid_pilot_holds_its_heading_unless_told_to_look_somewhere():
