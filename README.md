@@ -856,7 +856,25 @@ reason to use it. Its drift memory lets it push back a little, and that is
 full by about 80% charge. The PID does not mind, because its height control
 adds up the error for as long as it takes. `train.py --low-battery 0.2`
 starts every episode somewhere between 20% charge and full, so that a lesson
-can teach this (see the [roadmap](#roadmap)).
+can teach this.
+
+**A first try at that lesson, not finished.** 1.5 million steps from lesson
+5's network, with that practice (final error, same 20 episodes):
+
+| Battery at the start | Lesson 5 | After the try | PID controller |
+| --- | --- | --- | --- |
+| 100% | 1.5 cm | 3.8 cm | 1.1 cm |
+| 80% | 8.7 cm | 3.6 cm | 1.1 cm |
+| 60% | 32.1 cm | 13.0 cm | 1.1 cm |
+| 40% | 76.1 cm | 48.7 cm | 1.1 cm |
+| 20% | 135.0 cm | 111.4 cm | 1.1 cm |
+
+It is better from 80% down and worse on a full battery, and it turns a little
+less well (it faced the heading asked for in 15 of 20 trials, where lesson 5
+managed 19). So far it has mostly learned to push harder whatever the battery
+says, more than to read the battery level. On a part-used battery it was
+getting better at every check, slowly. It does not replace lesson 5, and is not in
+the repository; the command is in the [roadmap](#roadmap).
 
 ### Closing the gap to the PID
 
@@ -1295,7 +1313,15 @@ What could come next (there is no fixed schedule):
    full battery, and sags below its target as the battery empties (32 cm at
    60% charge). The practice for it exists (`train.py --low-battery 0.2`), and
    the PID shows it can be done: it hovers 1.1 cm from its target at any
-   charge from 20% up. The lesson has not been taught yet.
+   charge from 20% up. A first try of 1.5 million steps got part of the way
+   (13 cm at 60%) and lost precision on a full battery (3.8 cm). It was
+   `train.py --run-name battery --resume checkpoints/lessons/5_steady.zip
+   --start-noise 0.06 --lr 0.00015 --turning 0.5 --low-battery 0.2
+   --spawn-radius 1.5 --spawn-speed 2.0 --terrain any --max-wind 4
+   --timesteps 1500000`. Things to try: many more steps; a gentler range
+   first (`--low-battery 0.6`); or doing what real flight controllers do and
+   correcting the throttle for the battery voltage before it reaches the
+   motors, so that the same throttle always means the same lift.
 2. **Keeping its distance.** The network gets where it is going, but it passes
    far closer to obstacles than the PID does: within a few centimetres on some
    courses. At speed it strays 30 cm and more from the planned line, and
