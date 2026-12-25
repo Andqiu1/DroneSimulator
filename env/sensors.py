@@ -92,6 +92,7 @@ class SensorSuite:
         self._gyro_bias = [0.0, 0.0, 0.0]
         self._accel_bias = (0.0, 0.0, 0.0)
         self._quat_est: Quat = (1.0, 0.0, 0.0, 0.0)
+        self._gyro_last: tuple[float, ...] | None = None
         self._image: np.ndarray | None = None
         self._frames = 0
 
@@ -100,6 +101,7 @@ class SensorSuite:
         self._gyro_bias = (rng.standard_normal(3) * nz.gyro_bias).tolist()
         self._accel_bias = tuple((rng.standard_normal(3) * nz.accel_bias).tolist())
         self._quat_est = dyn.quat  # the AHRS is aligned before take-off
+        self._gyro_last = None
         self._image = None
         self._frames = 0
 
@@ -144,7 +146,17 @@ class SensorSuite:
         # Integrating the gyro is smooth but drifts, because of its bias. An
         # absolute attitude reference is noisy but does not drift. Blend the
         # two: follow the gyro moment to moment, lean on the reference over seconds.
-        est = quat_multiply(self._quat_est, quat_from_rotvec(gyro[0] * dt, gyro[1] * dt, gyro[2] * dt))
+        # A real gyro is read hundreds of times a second. Here it is read once
+        # per step, so the turn made during the step is taken from the average
+        # of the reading at its start and at its end. (Using the end reading
+        # alone would run ahead of the truth by half a step whenever the drone
+        # is spinning up, and the correction below would then "fix" an error
+        # that was never there, leaving the estimate tilted after every
+        # manoeuvre.)
+        last = self._gyro_last or gyro
+        self._gyro_last = gyro
+        turn = [0.5 * (a + b) * dt for a, b in zip(last, gyro)]
+        est = quat_multiply(self._quat_est, quat_from_rotvec(turn[0], turn[1], turn[2]))
         ref_noise = nz.ahrs_reference_noise
         reference = quat_multiply(dyn.quat, quat_from_rotvec(ref_noise * g[9], ref_noise * g[10], ref_noise * g[11]))
         err = quat_multiply(quat_conjugate(est), reference)  # rotation from estimate to reference

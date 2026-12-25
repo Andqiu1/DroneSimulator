@@ -8,7 +8,7 @@ Each step the agent sends four numbers, one throttle per motor (0..1), and
 receives a dictionary observation:
 
     "camera"     (32, 32, 3) uint8   picture from the forward/downward depth camera
-    "telemetry"  (20,) float32       everything else, scaled to -1..1
+    "telemetry"  (23,) float32       everything else, scaled to -1..1
 
 Telemetry layout (see ``TELEMETRY_FIELDS``). Everything is in the drone's own
 axes (x = nose, y = left, z = up), the way the drone itself experiences it:
@@ -20,8 +20,17 @@ axes (x = nose, y = left, z = up), the way the drone itself experiences it:
     13     battery                 0..1
     14-16  vel_x, vel_y, vel_z     optical-flow velocity / 5 m/s
     17-19  waypoint_x, _y, _z      vector to the waypoint / 2 m (direction kept when farther)
+    20-22  drift_x, _y, _z         how long, and how far, it has been off the waypoint / 0.5 m*s
 
 Motor order: 1 front-right, 2 rear-left, 3 front-left, 4 rear-right.
+
+The last three are the drone's only *memory*. The network itself forgets
+everything between one step and the next, so on its own it could never notice
+"I have been sitting 3 cm to the left for the last two seconds" (the sign of a
+slightly wrong idea of level, or of a steady wind). ``drift`` is a running
+total of the waypoint error, kept while the drone is nearly stopped: 3 cm off
+for 2 s reads the same as 6 cm off for 1 s. It is what the "I" in a PID
+controller is, handed to the network as one more sensor.
 
 The agent only ever sees sensor readings, noise included. The true state is
 available in ``info["state"]`` for plotting and debugging, never for control.
@@ -52,11 +61,15 @@ TELEMETRY_FIELDS = (
     "battery",
     "vel_x", "vel_y", "vel_z",
     "waypoint_x", "waypoint_y", "waypoint_z",
+    "drift_x", "drift_y", "drift_z",
 )  # fmt: skip
 GYRO_SCALE = 8.0  # rad/s
 ACCEL_SCALE = 3.0 * GRAVITY  # m/s^2
 VELOCITY_SCALE = 5.0  # m/s
 DISTANCE_SCALE = 2.0  # m
+DRIFT_SCALE = 0.5  # m*s; the drift memory is full at this much
+DRIFT_REACH = 0.25  # m; errors bigger than this count as this much
+DRIFT_SPEED = 0.4  # m/s; the drift memory only fills while the drone is slower than this
 
 
 @dataclass
@@ -64,6 +77,8 @@ class RewardConfig:
     progress: float = 5.0  # per metre moved closer to the waypoint
     hold: float = 1.0  # per step, scaled by how close the drone is to the waypoint
     hold_radius: float = 0.5  # m, distance at which the hold reward has dropped to ~37%
+    exact: float = 1.0  # per step, for being *exactly* on the waypoint...
+    exact_radius: float = 0.04  # m: ...this one has dropped to ~37% only 4 cm away
     tilt: float = 0.3  # per radian of tilt, per step
     spin: float = 0.05  # per rad/s, per step
     speed: float = 0.1  # per m/s, per step
@@ -133,8 +148,15 @@ class DroneEnv(gym.Env):
         #: script raises this gradually ("wind curriculum").
         self.wind_strength = 0.0
 
+        #: How far from the target (m) and how fast (m/s, along each axis) the
+        #: drone is thrown in at each reset. The training script widens these
+        #: gradually, to teach arriving at speed and stopping dead.
+        self.spawn_radius = cfg.spawn_radius
+        self.spawn_speed = cfg.spawn_speed
+
         self.target = (cfg.arena[0] / 2, cfg.arena[1] / 2, cfg.arena[2] / 2)  # where the drone should end up
         self.waypoint = self.target  # the point it is steering toward right now
+        self.drift = (0.0, 0.0, 0.0)  # m*s, world frame: the drift memory (see the top of this file)
         self.readings: SensorReadings | None = None
         self.steps = 0
         self.crash: str | None = None
@@ -166,9 +188,16 @@ class DroneEnv(gym.Env):
         self.waypoint = self.target
 
         offset = rng.standard_normal(3)
-        offset *= cfg.spawn_radius * rng.uniform() ** (1 / 3) / np.linalg.norm(offset)  # uniform inside a ball
-        position = opt.get("position", tuple(np.add(self.target, offset)))
-        velocity = opt.get("velocity", tuple(rng.uniform(-cfg.spawn_speed, cfg.spawn_speed, size=3)))
+        offset *= self.spawn_radius * rng.uniform() ** (1 / 3) / np.linalg.norm(offset)  # uniform inside a ball
+        start = np.add(self.target, offset)
+        velocity = opt.get("velocity", tuple(rng.uniform(-self.spawn_speed, self.spawn_speed, size=3)))
+        # A wide, fast throw must stay in the room, with room left to stop in:
+        # both the start and the spot it will reach in 0.6 s are kept 0.7 m
+        # from every wall, the floor and the ceiling.
+        low, high = np.full(3, 0.7), np.array([ax - 0.7, ay - 0.7, az - 0.7])
+        coast = 0.6 * np.asarray(velocity)
+        start = np.clip(np.clip(start + coast, low, high) - coast, low, high)
+        position = opt.get("position", tuple(float(c) for c in start))
         omega = opt.get("omega", tuple(rng.uniform(-cfg.spawn_spin, cfg.spawn_spin, size=3)))
         if "euler" in opt:
             quat = quat_from_euler(*opt["euler"])
@@ -190,8 +219,10 @@ class DroneEnv(gym.Env):
             for box in opt["obstacles"]:
                 self.world.add_obstacle(*box)
         else:
-            clear = 1.2  # m of free space kept around the drone and the target
-            self.world.randomize(rng, cfg.num_obstacles, keep_out=[(*self.target, clear), (*position, clear)])
+            clear = 1.2  # m of free space kept around the drone, the target, and where its speed is carrying it
+            ahead = tuple(p + 0.6 * v for p, v in zip(position, velocity))
+            keep_out = [(*self.target, clear), (*position, clear), (*ahead, clear)]
+            self.world.randomize(rng, cfg.num_obstacles, keep_out=keep_out)
 
         if on_ground:
             self.dyn.reset(position, (0.0, 0.0, 0.0), quat, (0.0, 0.0, 0.0), rotor_speed=(0.0, 0.0, 0.0, 0.0))
@@ -204,6 +235,7 @@ class DroneEnv(gym.Env):
 
         self.steps = 0
         self.crash = None
+        self.drift = (0.0, 0.0, 0.0)
         self._prev_action = np.array(self.dyn.n)
         self._prev_distance = self.distance_to_waypoint()
         self.readings = self.sensors.read(self.dyn, self.world, self.waypoint, self.dt, rng)
@@ -233,6 +265,7 @@ class DroneEnv(gym.Env):
                     self.crash = "hard landing"
             self._sink_rate = -self.dyn.vz
         self.readings = self.sensors.read(self.dyn, self.world, self.waypoint, self.dt, rng)
+        self._remember(self.readings)
         reward, terms = self._reward(throttle)
         self._prev_action = throttle
 
@@ -271,6 +304,13 @@ class DroneEnv(gym.Env):
             turbulence=0.3 * speed,
             torque_turbulence=0.004 * speed,
         )
+
+    def set_spawn(self, radius: float | None = None, speed: float | None = None) -> None:
+        """From the next reset on, throw the drone in from up to ``radius`` m away at up to ``speed`` m/s."""
+        if radius is not None:
+            self.spawn_radius = float(radius)
+        if speed is not None:
+            self.spawn_speed = float(speed)
 
     def set_waypoint(self, x: float, y: float, z: float) -> None:
         """Point the drone at a new waypoint (the navigation stack will call this)."""
@@ -320,12 +360,32 @@ class DroneEnv(gym.Env):
             points[legs, 2] = np.maximum(points[legs, 2], 0.0)
         return self.world.collision(points)
 
+    def _remember(self, r: SensorReadings) -> None:
+        """Add this step's waypoint error to the drift memory.
+
+        Only sensor readings go in. It fills only while the drone is nearly
+        stopped (flying *to* a waypoint is not drifting off it), a big error
+        counts as a small one, and the total is capped: three kinds of
+        "anti-windup", so that it is still a sensible number on arrival.
+        """
+        v, way = r.velocity, r.to_waypoint
+        if v[0] * v[0] + v[1] * v[1] + v[2] * v[2] > DRIFT_SPEED**2:
+            return
+        off = math.sqrt(way[0] ** 2 + way[1] ** 2 + way[2] ** 2)
+        gain = self.dt * min(1.0, DRIFT_REACH / max(off, 1e-9))
+        total = [m + gain * w for m, w in zip(self.drift, way)]
+        size = math.sqrt(total[0] ** 2 + total[1] ** 2 + total[2] ** 2)
+        if size > DRIFT_SCALE:
+            total = [m * DRIFT_SCALE / size for m in total]
+        self.drift = (total[0], total[1], total[2])
+
     def _reward(self, throttle: np.ndarray) -> tuple[float, dict]:
         rw, dyn = self.config.reward, self.dyn
         distance = self.distance_to_waypoint()
         terms = {
             "progress": rw.progress * (self._prev_distance - distance),
             "hold": rw.hold * math.exp(-distance / rw.hold_radius),
+            "exact": rw.exact * math.exp(-distance / rw.exact_radius),
             "tilt": -rw.tilt * dyn.tilt,
             "spin": -rw.spin * math.sqrt(dyn.wx**2 + dyn.wy**2 + dyn.wz**2),
             "speed": -rw.speed * math.sqrt(dyn.vx**2 + dyn.vy**2 + dyn.vz**2),
@@ -339,6 +399,7 @@ class DroneEnv(gym.Env):
         # Turn world-frame estimates into the drone's own axes using its attitude estimate.
         vel = rotate_inverse(r.quat, r.velocity)
         way = rotate_inverse(r.quat, r.to_waypoint)
+        drift = rotate_inverse(r.quat, self.drift)
         scale = max(DISTANCE_SCALE, math.sqrt(way[0] ** 2 + way[1] ** 2 + way[2] ** 2))  # beyond 2 m: direction only
         telemetry = np.array(
             [
@@ -349,6 +410,7 @@ class DroneEnv(gym.Env):
                 r.battery,
                 vel[0] / VELOCITY_SCALE, vel[1] / VELOCITY_SCALE, vel[2] / VELOCITY_SCALE,
                 way[0] / scale, way[1] / scale, way[2] / scale,
+                drift[0] / DRIFT_SCALE, drift[1] / DRIFT_SCALE, drift[2] / DRIFT_SCALE,
             ],
             dtype=np.float32,
         )  # fmt: skip

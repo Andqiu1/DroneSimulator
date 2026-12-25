@@ -2,6 +2,7 @@
 
 import math
 import os
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -15,6 +16,7 @@ from env.sensors import SensorNoise
 CALM = dict(euler=(0.0, 0.0, 0.0), omega=(0.0, 0.0, 0.0), velocity=(0.0, 0.0, 0.0))
 ON_TARGET = dict(CALM, target=(4.0, 3.0, 2.0), position=(4.0, 3.0, 2.0))
 FIELD = {name: i for i, name in enumerate(TELEMETRY_FIELDS)}
+WAYPOINT = slice(FIELD["waypoint_x"], FIELD["waypoint_z"] + 1)
 
 
 @pytest.fixture()
@@ -36,7 +38,7 @@ def test_spaces_are_as_documented(env):
     assert env.action_space.shape == (4,)  # one throttle per motor
     assert env.action_space.low.min() == 0.0 and env.action_space.high.max() == 1.0
     assert env.observation_space["camera"].shape == (32, 32, 3)
-    assert env.observation_space["telemetry"].shape == (len(TELEMETRY_FIELDS),) == (20,)
+    assert env.observation_space["telemetry"].shape == (len(TELEMETRY_FIELDS),) == (23,)
 
 
 def test_observations_stay_inside_the_space_even_when_tumbling(env):
@@ -124,19 +126,19 @@ def test_waypoint_and_velocity_are_reported_in_the_drones_own_axes():
     start = dict(target=(5.0, 3.0, 2.5), position=(4.0, 3.0, 2.0), euler=(0.0, 0.0, math.pi / 2),
                  omega=(0.0, 0.0, 0.0), velocity=(0.0, 1.0, 0.0))
     t = env.reset(seed=0, options=start)[0]["telemetry"]
-    assert t[FIELD["waypoint_x"] :] == pytest.approx([0.0, -1.0 / 2, 0.5 / 2], abs=1e-6)  # scale: 1.0 = 2 m
+    assert t[WAYPOINT] == pytest.approx([0.0, -1.0 / 2, 0.5 / 2], abs=1e-6)  # scale: 1.0 = 2 m
     assert t[FIELD["vel_x"] : FIELD["vel_z"] + 1] == pytest.approx([1.0 / 5, 0.0, 0.0], abs=1e-6)  # flying nose-first
 
 
 def test_far_waypoints_keep_their_direction():
     env = DroneEnv(EnvConfig(noise=SensorNoise.none()))
     t = env.reset(seed=0, options=dict(CALM, target=(7.0, 3.0, 2.0), position=(1.0, 3.0, 2.0)))[0]["telemetry"]
-    assert t[FIELD["waypoint_x"] :] == pytest.approx([1.0, 0.0, 0.0], abs=1e-6)
+    assert t[WAYPOINT] == pytest.approx([1.0, 0.0, 0.0], abs=1e-6)
 
 
 def test_agent_sees_sensor_readings_not_the_truth(env):
     obs, info = env.reset(seed=3, options=ON_TARGET)
-    assert np.abs(obs["telemetry"][FIELD["waypoint_x"] :]).max() > 0.0  # position noise, though truly on target
+    assert np.abs(obs["telemetry"][WAYPOINT]).max() > 0.0  # position noise, though truly on target
     assert info["distance"] == 0.0  # the truth is only in `info`
 
 
@@ -196,7 +198,7 @@ def test_time_limit_truncates_without_terminating():
 def test_reward_terms_add_up(env):
     env.reset(seed=0)
     _, reward, _, _, info = env.step(env.action_space.sample())
-    assert set(info["reward_terms"]) == {"progress", "hold", "tilt", "spin", "speed", "jerk", "crash"}
+    assert set(info["reward_terms"]) == {"progress", "hold", "exact", "tilt", "spin", "speed", "jerk", "crash"}
     assert reward == pytest.approx(sum(info["reward_terms"].values()))
 
 
@@ -207,7 +209,7 @@ def test_reward_prefers_a_steady_hover_on_target(env):
     for _ in range(600):
         action = np.array(controller.hold_position(env.readings, env.dt), dtype=np.float32)
         rewards.append(env.step(action)[1])
-    assert np.mean(rewards[300:]) > 0.9  # close to the maximum of 1 per step
+    assert np.mean(rewards[300:]) > 1.6  # close to the maximum of 2 per step (1 for near, 1 more for exact)
     assert np.mean(rewards[300:]) > np.mean(rewards[:60])  # and better than the tumbling start
 
 
@@ -249,15 +251,166 @@ def test_feature_extractor_fuses_camera_and_telemetry():
                 n_steps=32, batch_size=32, n_epochs=1, device="cpu")
     extractor = model.policy.features_extractor
     assert isinstance(extractor, DroneFeatureExtractor)
-    obs = {"camera": torch.rand(5, 3, 32, 32), "telemetry": torch.rand(5, 20)}
+    obs = {"camera": torch.rand(5, 3, 32, 32), "telemetry": torch.rand(5, 23)}
     assert extractor(obs).shape == (5, 128)
     # Both branches matter: changing either input changes the features.
     base = extractor(obs)
     assert not torch.allclose(base, extractor({**obs, "camera": torch.rand(5, 3, 32, 32)}))
-    assert not torch.allclose(base, extractor({**obs, "telemetry": torch.rand(5, 20)}))
+    assert not torch.allclose(base, extractor({**obs, "telemetry": torch.rand(5, 23)}))
     model.learn(total_timesteps=64)  # two tiny rounds of training run end to end
     action, _ = model.predict(model.get_env().reset(), deterministic=True)
     assert action.shape == (1, 4)
+
+
+# ---------------------------------------------------------------- the drift memory
+QUIET = dict(num_obstacles=0, noise=SensorNoise.none())
+DRIFT = slice(FIELD["drift_x"], FIELD["drift_z"] + 1)
+
+
+def hold_still(env, steps):
+    """Hover where the drone starts (not on the waypoint), using the PID controller.
+
+    The controller is told the waypoint is wherever the drone started, so it
+    holds that spot while the environment keeps measuring from the real one.
+    """
+    if not hasattr(env, "spot"):
+        env.spot, env.pilot = env.dyn.position, FlightController.for_drone(env.dyn)
+    controller = env.pilot
+    for _ in range(steps):
+        measured = [w - t for w, t in zip(env.waypoint, env.readings.to_waypoint)]  # where the sensors say it is
+        there = replace(env.readings, to_waypoint=tuple(s - m for s, m in zip(env.spot, measured)))
+        obs, reward, terminated, _, info = env.step(np.array(controller.hold_position(there, env.dt), dtype=np.float32))
+        assert not terminated
+    return obs, info
+
+
+def settle_then_forget(env):
+    """Give the controller eight seconds to steady the drone on its spot, then empty the memory."""
+    hold_still(env, 480)
+    assert np.linalg.norm(np.subtract(env.dyn.position, env.spot)) < 0.01
+    env.drift = (0.0, 0.0, 0.0)
+
+
+def test_the_drift_memory_starts_empty():
+    env = DroneEnv(EnvConfig(**QUIET))
+    obs, _ = env.reset(seed=0, options=dict(CALM, target=(4.0, 3.0, 2.0), position=(4.0, 2.9, 2.0)))
+    assert np.all(obs["telemetry"][DRIFT] == 0.0)
+
+
+def test_sitting_off_the_waypoint_fills_the_drift_memory():
+    """10 cm to the right of the waypoint for 2 s is 0.2 m*s, or 0.4 of the scale, pointing left (+y)."""
+    env = DroneEnv(EnvConfig(**QUIET))
+    env.reset(seed=0, options=dict(CALM, target=(4.0, 3.0, 2.0), position=(4.0, 2.9, 2.0)))
+    settle_then_forget(env)
+    obs, _ = hold_still(env, 120)
+    assert obs["telemetry"][DRIFT] == pytest.approx([0.0, 0.4, 0.0], abs=0.03)
+    assert env.drift == pytest.approx((0.0, 0.2, 0.0), abs=0.015)
+    obs, _ = hold_still(env, 120)  # and it keeps growing for as long as the drone sits there
+    assert obs["telemetry"][FIELD["drift_y"]] == pytest.approx(0.8, abs=0.05)
+
+
+def test_the_drift_memory_is_reported_in_the_drones_own_axes():
+    env = DroneEnv(EnvConfig(**QUIET))
+    facing_north = dict(CALM, euler=(0.0, 0.0, math.pi / 2), target=(4.0, 3.0, 2.0), position=(4.0, 2.9, 2.0))
+    env.reset(seed=0, options=facing_north)
+    settle_then_forget(env)
+    obs, _ = hold_still(env, 120)
+    assert obs["telemetry"][DRIFT] == pytest.approx([0.4, 0.0, 0.0], abs=0.03)  # the waypoint is dead ahead
+
+
+def test_the_drift_memory_is_capped_and_a_big_error_counts_as_a_small_one():
+    env = DroneEnv(EnvConfig(**QUIET))
+    env.reset(seed=0, options=dict(CALM, target=(4.0, 3.0, 2.0), position=(4.0, 2.0, 2.0)))  # a whole metre off
+    obs, _ = hold_still(env, 60)
+    assert obs["telemetry"][FIELD["drift_y"]] == pytest.approx(0.5, abs=0.03)  # counted as 25 cm, not 1 m
+    obs, _ = hold_still(env, 240)
+    assert obs["telemetry"][FIELD["drift_y"]] == pytest.approx(1.0, abs=0.01)  # full
+    assert np.linalg.norm(env.drift) == pytest.approx(0.5, abs=1e-9)
+    assert np.abs(obs["telemetry"]).max() <= 1.0
+
+
+def test_flying_to_a_waypoint_does_not_fill_the_drift_memory():
+    """Only sitting still off the waypoint counts. Otherwise it would arrive with a head full of nonsense."""
+    env = DroneEnv(EnvConfig(**QUIET))
+    env.reset(seed=0, options=dict(CALM, target=(6.0, 3.0, 2.0), position=(2.0, 3.0, 2.0), velocity=(1.5, 0.0, 0.0)))
+    controller = FlightController.for_drone(env.dyn)
+    for _ in range(60):
+        env.step(np.array(controller.fly_velocity(env.readings, (1.5, 0.0, 0.0), env.dt), dtype=np.float32))
+    assert env.dyn.x > 3.0 and env.drift == (0.0, 0.0, 0.0)
+
+
+def test_the_drift_memory_is_emptied_by_a_reset_but_not_by_a_new_waypoint():
+    env = DroneEnv(EnvConfig(**QUIET))
+    env.reset(seed=0, options=dict(CALM, target=(4.0, 3.0, 2.0), position=(4.0, 2.9, 2.0)))
+    hold_still(env, 60)
+    before = env.drift
+    assert before[1] > 0.05
+    env.set_waypoint(5.0, 3.0, 2.0)  # a steady wind is still there at the next waypoint
+    assert env.drift == before
+    env.reset(seed=0)
+    assert env.drift == (0.0, 0.0, 0.0)
+
+
+def test_the_pid_controller_empties_its_own_drift_without_the_memory():
+    """On the waypoint the memory stops growing: over ten seconds of holding it barely moves."""
+    env = DroneEnv(EnvConfig(num_obstacles=0))
+    env.reset(seed=3, options=dict(CALM, target=(4.0, 3.0, 2.0), position=(4.0, 3.0, 2.0)))
+    controller = FlightController.for_drone(env.dyn)
+    for _ in range(600):
+        env.step(np.array(controller.hold_position(env.readings, env.dt), dtype=np.float32))
+    assert np.linalg.norm(env.drift) < 0.1
+
+
+# ---------------------------------------------------------------- reward for being exact
+def test_the_exact_reward_is_only_paid_right_on_the_waypoint():
+    env = DroneEnv(EnvConfig(**QUIET))
+    paid = {}
+    for off in (0.0, 0.04, 0.2):
+        env.reset(seed=0, options=dict(CALM, target=(4.0, 3.0, 2.0), position=(4.0 + off, 3.0, 2.0)))
+        _, _, _, _, info = env.step(trim(env))
+        paid[off] = info["reward_terms"]["exact"], info["reward_terms"]["hold"]
+    assert paid[0.0][0] == pytest.approx(1.0, abs=0.01)
+    assert paid[0.04][0] == pytest.approx(math.exp(-1), abs=0.02)  # 4 cm away: down to 37%
+    assert paid[0.2][0] < 0.01  # 20 cm away: nothing...
+    assert paid[0.2][1] > 0.6  # ...although the wider "hold" reward is still mostly there
+
+
+# ---------------------------------------------------------------- how hard it is thrown in
+def test_the_throw_can_be_made_wider_and_faster():
+    env = DroneEnv()
+    assert (env.spawn_radius, env.spawn_speed) == (0.6, 0.6)
+    gentle_far, gentle_fast = 0.0, 0.0
+    for seed in range(30):
+        _, info = env.reset(seed=seed)
+        gentle_far = max(gentle_far, info["distance"])
+        gentle_fast = max(gentle_fast, np.abs(info["state"]["velocity"]).max())
+    env.set_spawn(radius=1.5, speed=2.0)
+    far, fast = 0.0, 0.0
+    for seed in range(30):
+        _, info = env.reset(seed=seed)
+        far, fast = max(far, info["distance"]), max(fast, np.abs(info["state"]["velocity"]).max())
+        x, y, z = info["state"]["position"]
+        assert 0.7 <= x <= 7.3 and 0.7 <= y <= 5.3 and 0.7 <= z <= 3.3  # still well inside the room
+        assert env.world.collision(env.hull_points()) is None
+    assert gentle_far <= 0.6 and gentle_fast <= 0.6
+    assert 1.2 < far <= 1.5 and 1.5 < fast <= 2.0
+    env.set_spawn(speed=0.1)  # one at a time works too
+    assert (env.spawn_radius, env.spawn_speed) == (1.5, 0.1)
+
+
+def test_every_wide_fast_throw_can_be_caught():
+    """A lesson with starts that nobody could survive teaches nothing. The PID controller catches all of these."""
+    env = DroneEnv(EnvConfig(num_obstacles=6))
+    env.set_spawn(radius=1.5, speed=2.0)
+    controller = FlightController.for_drone(env.dyn)
+    for seed in range(40):
+        env.reset(seed=seed)
+        controller.reset()
+        for _ in range(240):
+            action = np.array(controller.hold_position(env.readings, env.dt), dtype=np.float32)
+            _, _, terminated, _, info = env.step(action)
+            assert not terminated, f"seed {seed}: {info['crash']}"
+        assert info["distance"] < 0.1
 
 
 # ---------------------------------------------------------------- landing mode

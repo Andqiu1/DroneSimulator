@@ -499,3 +499,94 @@ def test_the_turn_keys_start_and_stop_smoothly():
     turn = math.degrees(math.atan2(math.sin(dyn.euler[2] - yaw), math.cos(dyn.euler[2] - yaw)))
     assert turn == pytest.approx(-math.degrees(TURN_RATE), abs=4.0)  # 110 degrees to the right, and it stays there
     assert abs(dyn.omega[2]) < 0.05
+
+
+# ---------------------------------------------------------------- stopping dead
+def let_go(game, controls, seconds, watch=5.0):
+    """Fly with ``controls``, let go of everything, and watch what the drone does next.
+
+    Returns how far it ran on after the keys were let go (m), how far it then
+    came *back* (m), its fastest speed backwards (m/s) and how far it finally
+    was from the spot where it stopped (m): all measured along the way it had
+    been flying.
+    """
+    play(game, controls, seconds)
+    dyn = game.env.dyn
+    yaw = dyn.euler[2]
+    way = np.array([
+        math.cos(yaw) * controls.forward + math.sin(yaw) * controls.right,
+        math.sin(yaw) * controls.forward - math.cos(yaw) * controls.right,
+        controls.up,
+    ])
+    way /= np.linalg.norm(way)
+    start = np.array(dyn.position)
+    along, speed = [], []
+    for _ in range(int(watch * 60)):
+        game.update(HANDS_OFF)
+        along.append(float((np.array(dyn.position) - start) @ way))
+        speed.append(float(np.array(dyn.velocity) @ way))
+    assert game.state == FLYING
+    along = np.array(along)
+    furthest = int(along.argmax())
+    return along[furthest], along[furthest] - along[furthest:].min(), min(speed), abs(along[-1] - along[furthest])
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3, 4])
+@pytest.mark.parametrize("seconds", [0.15, 0.4, 1.2])
+def test_letting_go_of_w_stops_the_drone_and_it_does_not_come_back(seed, seconds):
+    """Before this was fixed it sailed past, then came back 5 to 17 cm, at up to 0.25 m/s."""
+    game = airborne(EASY, seed=seed)
+    ran_on, came_back, backwards, moved = let_go(game, toward_the_middle(game), seconds)
+    assert 0.03 < ran_on < 1.3  # it does need room to stop
+    assert came_back < 0.04 and backwards > -0.08
+    assert moved < 0.04  # and five seconds later it is still where it stopped
+
+
+@pytest.mark.parametrize("controls", [Controls(up=1), Controls(up=-1), Controls(forward=1, up=1), Controls(right=1)])
+def test_it_stops_dead_in_every_direction(controls):
+    game = airborne(EASY, seed=2)
+    play(game, Controls(up=1), 0.5)  # some room underneath
+    play(game, HANDS_OFF, 1.5)
+    ran_on, came_back, backwards, moved = let_go(game, controls, 0.4)
+    assert ran_on > 0.03
+    assert came_back < 0.04 and backwards > -0.08 and moved < 0.04
+
+
+def test_the_spot_to_hold_is_only_chosen_once_the_drone_has_stopped():
+    """Choosing it at the moment the keys are let go would mean flying back to it after running on."""
+    game = airborne(EASY)
+    dyn = game.env.dyn
+    play(game, toward_the_middle(game), 1.0)
+    assert game._stay_xy is None and math.hypot(dyn.vx, dyn.vy) > 1.5
+    released = np.array(dyn.position)
+    for frame in range(300):
+        game.update(HANDS_OFF)
+        if game._stay_xy is not None:
+            break
+    assert 20 < frame < 200  # not straight away, but it does happen
+    assert math.hypot(dyn.vx, dyn.vy) < 0.12  # it had stopped...
+    assert np.linalg.norm(np.array(dyn.position) - released) > 0.5  # ...a good way on from where the keys were let go
+    assert math.hypot(game._stay_xy[0] - dyn.x, game._stay_xy[1] - dyn.y) < 0.05  # and the spot is where it stopped
+
+
+def test_height_is_held_while_flying_forward_and_braking():
+    game = airborne(EASY)
+    dyn = game.env.dyn
+    height, lowest, highest = dyn.z, dyn.z, dyn.z
+    for controls, seconds in ((toward_the_middle(game), 1.2), (HANDS_OFF, 3.0)):
+        for _ in range(int(seconds * 60)):
+            game.update(controls)
+            lowest, highest = min(lowest, dyn.z), max(highest, dyn.z)
+    assert height - lowest < 0.06 and highest - height < 0.06
+
+
+def test_tapping_a_key_while_stopping_starts_a_new_stop():
+    game = airborne(EASY)
+    play(game, toward_the_middle(game), 0.5)
+    play(game, HANDS_OFF, 3.0)
+    first = game._stay_xy
+    assert first is not None
+    play(game, Controls(right=1), 0.3)
+    assert game._stay_xy is None  # flying again: the old spot is forgotten
+    play(game, HANDS_OFF, 3.0)
+    assert game._stay_xy is not None and math.hypot(game._stay_xy[0] - first[0], game._stay_xy[1] - first[1]) > 0.1

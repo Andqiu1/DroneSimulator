@@ -4,6 +4,10 @@
     python evaluate.py checkpoints/hover_latest.zip --episodes 30  # no window: score it against the PID controller
     python evaluate.py --pid                                       # watch the classical PID controller instead
 
+Harder tests, for the later lessons (add them to the scoring line):
+    --spawn-radius 1.5 --spawn-speed 2     thrown in from farther away and faster: does it stop dead on the target?
+    --wind 4                               a different steady wind of up to 4 m/s, with gusts, in every episode
+
 Keys while watching:
     SPACE  knock the drone (a shove and a spin)     G  gust of wind
     O      drop a surprise obstacle into the room   R  new episode
@@ -37,11 +41,16 @@ class NetworkPilot:
         torch.set_num_threads(1)  # one small picture at a time: extra threads only get in the way
         self.model = PPO.load(path, device="cpu")
         self.hover = hover_throttle(env.dyn)
+        # Networks trained before the drift memory existed take 20 telemetry
+        # numbers, not 23. They are simply not shown the new ones.
+        self.inputs = self.model.observation_space["telemetry"].shape[0]
 
     def reset(self) -> None:
         pass
 
     def act(self, observation: dict, env: DroneEnv) -> np.ndarray:
+        if len(observation["telemetry"]) != self.inputs:
+            observation = {**observation, "telemetry": observation["telemetry"][: self.inputs]}
         action, _ = self.model.predict(observation, deterministic=True)  # no exploration noise
         return to_throttle(action, self.hover)
 
@@ -66,12 +75,16 @@ def fly_episode(env: DroneEnv, pilot, seed: int) -> dict:
     """Fly one whole episode and report how it went."""
     observation, info = env.reset(seed=seed)
     pilot.reset()
-    distance, tilt, total_reward = [], [], 0.0
+    target = np.array(env.target)
+    approach = target - np.array(env.dyn.position)  # the line it flies in along
+    approach /= max(1e-9, float(np.linalg.norm(approach)))
+    distance, tilt, total_reward, past = [], [], 0.0, 0.0
     while True:
         observation, reward, terminated, truncated, info = env.step(pilot.act(observation, env))
         total_reward += reward
         distance.append(info["distance"])
         tilt.append(info["state"]["tilt"])
+        past = max(past, float((np.array(env.dyn.position) - target) @ approach))
         if terminated or truncated:
             break
     distance, tilt = np.array(distance), np.array(tilt)
@@ -83,14 +96,21 @@ def fly_episode(env: DroneEnv, pilot, seed: int) -> dict:
         "reward": total_reward,
         "settle": (away[-1] + 1) * env.dt if len(away) else 0.0,
         "error": float(distance[-last:].mean()),
+        "past": past,
         "tilt": float(np.degrees(tilt[-last:].mean())),
     }
 
 
-def score(pilots, episodes: int, seed: int) -> None:
+def score(pilots, episodes: int, seed: int, spawn_radius=None, spawn_speed=None, wind: float = 0.0) -> None:
     env = DroneEnv()
-    print(f"{episodes} episodes of {env.config.episode_seconds:.0f} s each, same starting conditions for every pilot\n")
-    print(f"{'pilot':<9}{'crashes':>9}{'reward':>9}{'settles in':>12}{'final error':>13}{'worst':>9}{'final tilt':>12}")
+    env.set_spawn(spawn_radius, spawn_speed)
+    env.set_wind_strength(wind)
+    print(f"{episodes} episodes of {env.config.episode_seconds:.0f} s each, same starting conditions for every pilot")
+    print(f"thrown in from up to {env.spawn_radius:.1f} m away at up to {env.spawn_speed:.1f} m/s, wind up to {wind:.0f} m/s\n")
+    print(
+        f"{'pilot':<9}{'crashes':>9}{'reward':>9}{'settles in':>12}{'flies past by':>15}"
+        f"{'final error':>13}{'worst':>9}{'final tilt':>12}"
+    )
     for pilot in pilots:
         runs = [fly_episode(env, pilot, seed + i) for i in range(episodes)]
         flown = [r for r in runs if not r["crashed"]]
@@ -99,11 +119,13 @@ def score(pilots, episodes: int, seed: int) -> None:
             settled = [r["settle"] for r in flown if r["settle"] < r["seconds"] - 1.0]
             settle = f"{np.median(settled):.1f} s" if len(settled) > len(flown) / 2 else "never"
             row += (
-                f"{settle:>12}{100 * np.mean([r['error'] for r in flown]):>10.1f} cm"
+                f"{settle:>12}{100 * np.mean([r['past'] for r in flown]):>12.1f} cm"
+                f"{100 * np.mean([r['error'] for r in flown]):>10.1f} cm"
                 f"{100 * max(r['error'] for r in flown):>6.1f} cm{np.mean([r['tilt'] for r in flown]):>8.1f} deg"
             )
         print(row)
     print("\nreward: total per episode (higher is better).  settles in: time until it stays within 15 cm.")
+    print("flies past by: how far beyond the target it goes before coming back, along the line it flew in on.")
     print("final error / tilt: average over the last 5 s.  worst: the worst episode's final error.")
 
 
@@ -207,6 +229,9 @@ def main() -> None:
     parser.add_argument("--pid", action="store_true", help="fly the PID controller instead of a network")
     parser.add_argument("--episodes", type=int, default=0, help="score this many episodes without a window")
     parser.add_argument("--seed", type=int, default=None)
+    parser.add_argument("--spawn-radius", type=float, default=None, help="scoring: throw it in from up to this far (m)")
+    parser.add_argument("--spawn-speed", type=float, default=None, help="scoring: throw it in at up to this speed (m/s)")
+    parser.add_argument("--wind", type=float, default=0.0, help="scoring: wind of up to this speed (m/s)")
     parser.add_argument("--max-frames", type=int, default=0, help="quit after this many frames (for testing)")
     parser.add_argument("--screenshot", default="", help="save the last frame to this file")
     args = parser.parse_args()
@@ -217,7 +242,8 @@ def main() -> None:
     pilots = [NetworkPilot(args.model, probe)] if args.model and not args.pid else []
     pilots.append(PidPilot(probe))
     if args.episodes:
-        score(pilots, args.episodes, seed=1000 if args.seed is None else args.seed)
+        seed = 1000 if args.seed is None else args.seed
+        score(pilots, args.episodes, seed, args.spawn_radius, args.spawn_speed, args.wind)
     else:
         watch(pilots, args.seed, args.max_frames, args.screenshot)
 

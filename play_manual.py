@@ -52,6 +52,7 @@ import pygame
 from controllers import FlightController
 from env import DroneEnv, EnvConfig
 from env.rendering import CHASE, FPV, ROOM, TARGET, TEXT, VIEW_NAMES, Renderer
+from env.rotations import rotate
 from env.sensors import SensorNoise
 
 EASY, SPORT, MANUAL = "EASY", "SPORT", "MANUAL"
@@ -68,6 +69,12 @@ EASY_ACCEL = 8.0  # m/s^2: how quickly the speed you ask for builds up, so the d
 CLIMB_RATE = 1.5  # m/s
 DESCENT_RATE = 1.5  # m/s
 GENTLE_DESCENT = 0.35  # m/s: in easy mode the descent slows to this as the legs reach the floor
+STILL = 0.06  # m/s: slower than this (once the jitter is averaged out) counts as stopped...
+SETTLED = 0.4  # m/s^2: ...as long as it is also speeding up or slowing down by less than this...
+CALM = 0.2  # s: ...and has been like that for this long
+STEADY = 0.1  # s: the measured speed and position are averaged over about this long
+COAST = 0.35  # s: a drone still moving at v when it is told to stay rolls on about v * COAST
+GIVE_UP = 1.5  # s: if it has not stopped this long after the keys were let go, stay where it is anyway
 SPORT_LEAN = math.radians(25.0)  # sport mode: lean angle at a held key
 TURN_RATE = math.radians(110.0)  # rad/s, with Q or E held
 TURN_ACCEL = math.radians(500.0)  # rad/s^2: how quickly a turn from the keys starts and stops
@@ -115,7 +122,7 @@ class Game:
         )
         self.env = DroneEnv(config)
         self.controller = FlightController.for_drone(self.env.dyn)
-        self._key_turn = 0.0  # rad/s: the turn the keys are asking for, after smoothing
+        self._forget()
         self.rng = np.random.default_rng(seed)
         self.mode = mode
         self.drones_per_game = drones
@@ -150,9 +157,19 @@ class Game:
         self.mode = mode
         self.controller.reset()
         self.throttle = sum(self.env.dyn.n) / 4  # manual mode carries on from the power the motors have now
-        self._speed = list(self.env.readings.velocity)
-        self._hold = None
-        self._key_turn = 0.0
+        self._forget(self.env.readings.velocity)
+
+    def _forget(self, speed=(0.0, 0.0, 0.0)) -> None:
+        """Clear everything the pilot remembers from one moment to the next."""
+        self._speed = list(speed)  # m/s: the speed being asked for, after smoothing
+        self._key_turn = 0.0  # rad/s: the turn the keys are asking for, after smoothing
+        self._stay_xy: tuple[float, float] | None = None  # the spot on the map to stay over, once stopped
+        self._stay_z: float | None = None  # the height to stay at, once stopped
+        self._free_xy = self._free_z = 0.0  # s: how long ago the keys were let go
+        self._calm_xy = self._calm_z = 0.0  # s: how long the drone has been still since then
+        self._seen_v: list[float] | None = None  # measured speed, with the jitter averaged out
+        self._seen_p: list[float] | None = None  # measured position, likewise
+        self._seen_a: list[float] | None = None  # measured acceleration, likewise
 
     def say(self, banner: str, note: str, colour, seconds: float) -> None:
         self.message = (banner, note, colour)
@@ -244,7 +261,22 @@ class Game:
         ahead, leftward = EASY_SPEED * c.forward / push, -EASY_SPEED * c.right / push
         yaw = s.euler[2]
         cos_yaw, sin_yaw = math.cos(yaw), math.sin(yaw)
+
+        # Where the drone is and how fast it is going, by its own sensors. Both
+        # readings jitter, so they are averaged over a tenth of a second. An
+        # average runs that much behind, which the last line puts back.
         position = self.measured_position()
+        felt = rotate(s.quat, s.accel)  # what the accelerometer feels, in world axes...
+        gaining = (felt[0], felt[1], felt[2] - env.dyn.gravity)  # ...is the acceleration, once gravity is taken off
+        if self._seen_v is None:
+            self._seen_v, self._seen_p, self._seen_a = list(s.velocity), list(position), list(gaining)
+        blend = dt / STEADY
+        self._seen_v = [old + blend * (new - old) for old, new in zip(self._seen_v, s.velocity)]
+        self._seen_p = [old + blend * (new - old) for old, new in zip(self._seen_p, position)]
+        self._seen_a = [old + blend * (new - old) for old, new in zip(self._seen_a, gaining)]
+        speed, gaining = self._seen_v, self._seen_a
+        here = [p + STEADY * v for p, v in zip(self._seen_p, speed)]
+
         if c.up >= 0.0:
             vertical = CLIMB_RATE * c.up
         else:  # slow down near the floor, for a soft touchdown
@@ -256,16 +288,42 @@ class Game:
         step = EASY_ACCEL * dt
         self._speed = [w if abs(w) < abs(v) or w * v < 0.0 else v + max(-step, min(step, w - v))
                        for v, w in zip(self._speed, wanted)]  # fmt: skip
+        command = list(self._speed)
 
-        if c.forward or c.right or c.up:
-            self._hold = None
-        elif self._hold is None and math.sqrt(sum(v * v for v in s.velocity)) < 0.25:
-            self._hold = position  # the keys are released and the drone has stopped: stay exactly here
-        if self._hold is None:
-            return self.controller.fly_velocity(s, self._speed, dt, turn)
+        # Letting go of the keys means "stop, and stay exactly there". That takes
+        # two steps. First the drone brakes, steering only by its speed. Only
+        # when it has all but stopped is the place to stay chosen: the place it
+        # is about to come to rest. (Choosing the place any earlier, while the
+        # drone is still rolling on, would mean flying back to it afterwards.)
+        # From then on any drift away from that place is flown back.
+        # Going along and going up are handled separately, so the drone keeps
+        # its height while it flies and brakes, and climbs straight up.
         gain = self.controller.gains.pos_p
-        back = [gain * (h - p) for h, p in zip(self._hold, position)]  # drifted off? fly back
-        return self.controller.fly_velocity(s, back, dt, turn)
+        if c.forward or c.right:
+            self._stay_xy, self._free_xy, self._calm_xy = None, 0.0, 0.0
+        else:
+            still = math.hypot(speed[0], speed[1]) < STILL and math.hypot(gaining[0], gaining[1]) < SETTLED
+            self._free_xy += dt
+            self._calm_xy = self._calm_xy + dt if still else 0.0
+            if self._stay_xy is None and (self._calm_xy >= CALM or self._free_xy > GIVE_UP):
+                self._stay_xy = (here[0] + COAST * speed[0], here[1] + COAST * speed[1])
+        if self._stay_xy is not None:
+            command[0] = gain * (self._stay_xy[0] - here[0])
+            command[1] = gain * (self._stay_xy[1] - here[1])
+        if c.up:
+            self._stay_z, self._free_z, self._calm_z = None, 0.0, 0.0
+        else:
+            still = abs(speed[2]) < STILL and abs(gaining[2]) < SETTLED
+            self._free_z += dt
+            self._calm_z = self._calm_z + dt if still else 0.0
+            if self._stay_z is None and (self._calm_z >= CALM or self._free_z > GIVE_UP):
+                self._stay_z = here[2] + COAST * speed[2]
+        if self._stay_z is not None:
+            command[2] = gain * (self._stay_z - here[2])
+        # The controller's slow corrections only learn while the drone is staying
+        # put: the speed left over while it brakes is not something to "correct".
+        settled = (self._stay_xy is not None, self._stay_z is not None)
+        return self.controller.fly_velocity(s, command, dt, turn, learn=settled)
 
     def _turn_rate(self, c: Controls, yaw: float, dt: float) -> float:
         """How fast the wanted heading should swing round (rad/s), from the turn keys and the mouse."""
@@ -288,9 +346,7 @@ class Game:
         self.state = FLYING
         self.controller.reset()
         self.throttle = MANUAL_IDLE
-        self._speed = [0.0, 0.0, 0.0]
-        self._hold = None
-        self._key_turn = 0.0
+        self._forget()
         self._flown = False
         self._touchdown = 0.0
         self._on_floor = 0.0
@@ -302,9 +358,7 @@ class Game:
         self.state = LANDED
         self.controller.reset()
         self.throttle = 0.0
-        self._speed = [0.0, 0.0, 0.0]
-        self._hold = None
-        self._key_turn = 0.0
+        self._forget()
         self._flown = False
         self._touchdown = 0.0
         self._on_floor = 0.0

@@ -9,6 +9,7 @@ import numpy as np
 import pytest
 
 from controllers import FlightController
+from controllers.flight_controller import Gains
 from env import DroneEnv, EnvConfig
 from env.dynamics import MotorParams
 from env.rotations import euler_from_quat
@@ -115,6 +116,72 @@ def test_holds_within_a_millimetre_with_perfect_sensors():
     perfect = DroneEnv(EnvConfig(num_obstacles=0, noise=SensorNoise.none()))
     distance, _, _ = fly(perfect, 12, seed=2)
     assert distance[-60:].max() < 0.001
+
+
+# ---------------------------------------------------------------- stopping dead
+def cruise_then_stop(env, controller, speed=2.0, cruise=2.5, watch=3.0, learn=(True, True)):
+    """Fly east at ``speed``, then ask for a stop. Returns the eastward speed (m/s) at every step after that."""
+    env.reset(seed=0, options=dict(CALM, target=(2.0, 3.0, 2.0), position=(2.0, 3.0, 2.0), obstacles=[]))
+    for _ in range(int(cruise * 60)):
+        env.step(np.array(controller.fly_velocity(env.readings, (speed, 0.0, 0.0), env.dt), dtype=np.float32))
+    after = []
+    for _ in range(int(watch * 60)):
+        action = controller.fly_velocity(env.readings, (0.0, 0.0, 0.0), env.dt, learn=learn)
+        _, _, terminated, _, _ = env.step(np.array(action, dtype=np.float32))
+        assert not terminated
+        after.append(env.dyn.vx)
+    return np.array(after)
+
+
+def test_braking_to_a_stop_does_not_swing_back(env):
+    """Leaning takes time, so a plain velocity loop is still leaning back when the speed reaches zero."""
+    after = cruise_then_stop(env, FlightController.for_drone(env.dyn), learn=(False, False))
+    assert after[0] > 1.8 and abs(after[-1]) < 0.06
+    assert after.min() > -0.06  # sensor noise alone is about 0.04 m/s
+    plain = cruise_then_stop(env, FlightController.for_drone(env.dyn, Gains(vel_lead=0.0)), learn=(False, False))
+    assert plain.min() < -0.12  # without looking ahead it does swing back
+
+
+def test_the_twist_from_rotor_drag_is_cancelled_straight_away():
+    """Left to the rate integral, the correction lingers for seconds after the drone has stopped."""
+    learned = {}
+    for name, gains in (("fed forward", Gains()), ("integral only", Gains(drag_twist=0.0))):
+        quiet = DroneEnv(EnvConfig(num_obstacles=0, noise=SensorNoise.none()))
+        quiet.reset(seed=0, options=dict(CALM, target=(2.0, 3.0, 2.0), position=(2.0, 3.0, 2.0), obstacles=[]))
+        controller = FlightController.for_drone(quiet.dyn, gains)
+        for _ in range(180):  # hover: the integral learns where the centre of mass is
+            quiet.step(np.array(controller.fly_velocity(quiet.readings, (0.0, 0.0, 0.0), quiet.dt), dtype=np.float32))
+        hovering = controller._rate_i[1]
+        for _ in range(180):  # cruise
+            quiet.step(np.array(controller.fly_velocity(quiet.readings, (2.0, 0.0, 0.0), quiet.dt), dtype=np.float32))
+        learned[name] = abs(controller._rate_i[1] - hovering)
+    assert learned["integral only"] > 4.0  # rad/s^2 that then has to be un-learned after stopping
+    assert learned["fed forward"] < 0.3 * learned["integral only"]
+
+
+def test_the_integrals_stand_still_when_told_not_to_learn(env):
+    env.reset(seed=0, options=dict(CALM, target=(4.0, 3.0, 2.0), position=(4.0, 3.0, 2.0)))
+    controller = FlightController.for_drone(env.dyn)
+    controller._vel_i[:] = [0.2, -0.1, 0.3]
+    for _ in range(30):
+        action = controller.fly_velocity(env.readings, (0.0, 0.0, 0.0), env.dt, learn=(False, False))
+        env.step(np.array(action, dtype=np.float32))
+    assert controller._vel_i == pytest.approx([0.2, -0.1, 0.3], abs=0.02)  # only the turn with the heading moves them
+    for _ in range(30):
+        action = controller.fly_velocity(env.readings, (0.0, 0.0, 0.0), env.dt, learn=(False, True))
+        env.step(np.array(action, dtype=np.float32))
+    assert controller._vel_i[:2] == pytest.approx([0.2, -0.1], abs=0.02) and controller._vel_i[2] != pytest.approx(0.3)
+
+
+def test_what_the_sideways_integral_learned_turns_with_the_drone(env):
+    """It mostly cancels the drone's own slightly tilted idea of level, so it belongs to the drone, not the room."""
+    controller = FlightController.for_drone(env.dyn)
+    env.reset(seed=0, options=dict(CALM, euler=(0.0, 0.0, 0.0), target=(4.0, 3.0, 2.0), position=(4.0, 3.0, 2.0)))
+    controller.fly_velocity(env.readings, (0.0, 0.0, 0.0), env.dt, learn=(False, False))
+    controller._vel_i[:2] = [0.5, 0.0]
+    env.reset(seed=0, options=dict(CALM, euler=(0.0, 0.0, math.pi / 2), target=(4.0, 3.0, 2.0), position=(4.0, 3.0, 2.0)))
+    controller.fly_velocity(env.readings, (0.0, 0.0, 0.0), env.dt, learn=(False, False))
+    assert controller._vel_i[:2] == pytest.approx([0.0, 0.5], abs=0.03)
 
 
 # ---------------------------------------------------------------- stabilise mode

@@ -29,7 +29,7 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from env.rotations import Quat, Vec3, cross, quat_conjugate, quat_from_euler, quat_from_matrix, quat_multiply
+from env.rotations import Quat, Vec3, cross, quat_conjugate, quat_from_euler, quat_from_matrix, quat_multiply, rotate
 from env.sensors import SensorReadings
 
 
@@ -42,7 +42,9 @@ class Gains:
     vel_p: float = 3.0  # m/s^2 of wanted acceleration per m/s of error
     vel_i: float = 2.5  # m/s^2 per (m/s * s)
     vel_i_limit: float = 3.0  # m/s^2
-    vel_i_band: float = 0.5  # m/s; the integral only learns while hovering (see _velocity_axis)
+    vel_i_band: float = 0.15  # m/s; the integral only learns while hovering (see _velocity_axis)
+    vel_i_turns: bool = True  # the sideways integrals turn with the drone (see fly_velocity)
+    vel_lead: float = 0.1  # s; how far ahead the sideways speed is predicted (see fly_velocity)
     max_tilt: float = math.radians(30.0)
     # angle loop
     angle_p: float = 4.5  # rad/s of wanted roll/pitch rate per rad of lean error
@@ -56,6 +58,7 @@ class Gains:
     yaw_rate_p: float = 10.0
     yaw_rate_i: float = 5.0
     rate_i_limit: float = 20.0  # rad/s^2
+    drag_twist: float = 0.012  # N*m of nose-up twist per m/s of forward speed (see fly_rates)
 
 
 class FlightController:
@@ -97,6 +100,7 @@ class FlightController:
 
     def reset(self) -> None:
         self._vel_i = [0.0, 0.0, 0.0]
+        self._vel_i_yaw: float | None = None  # the heading the sideways integrals were last lined up with
         self._rate_i = [0.0, 0.0, 0.0]
         self.yaw_target: float | None = None  # heading to hold; set from the first reading
 
@@ -110,13 +114,38 @@ class FlightController:
             v = [c * g.max_speed / speed for c in v]
         return self.fly_velocity(s, v, dt, yaw_rate)
 
-    def fly_velocity(self, s: SensorReadings, velocity, dt: float, yaw_rate: float = 0.0) -> tuple[float, ...]:
-        """Hold a velocity (m/s, world frame). ``(0, 0, 0)`` means "stop and stay put"."""
+    def fly_velocity(
+        self, s: SensorReadings, velocity, dt: float, yaw_rate: float = 0.0, learn=(True, True)
+    ) -> tuple[float, ...]:
+        """Hold a velocity (m/s, world frame). ``(0, 0, 0)`` means "stop and stay put".
+
+        ``learn`` says whether the integral terms may learn right now, sideways
+        and vertically. A pilot who is braking to a stop turns it off: the speed
+        that is still left while braking is not a steady error, and "learning"
+        it would push the drone backwards once it has stopped.
+        """
         g = self.gains
         limit = self.gravity * math.tan(g.max_tilt)
-        ax = self._velocity_axis(0, velocity[0], s.velocity[0], -limit, limit, dt)
-        ay = self._velocity_axis(1, velocity[1], s.velocity[1], -limit, limit, dt)
-        az = self._climb_acceleration(s, velocity[2], dt)
+        # What the sideways integrals have learned belongs to the drone, not to
+        # the room: mostly it cancels the drone's slightly tilted idea of
+        # "level". So when the drone turns, what was learned turns with it.
+        if g.vel_i_turns:
+            yaw_now = s.euler[2]
+            if self._vel_i_yaw is not None:
+                c, sn = math.cos(yaw_now - self._vel_i_yaw), math.sin(yaw_now - self._vel_i_yaw)
+                ix, iy = self._vel_i[0], self._vel_i[1]
+                self._vel_i[0], self._vel_i[1] = c * ix - sn * iy, sn * ix + c * iy
+            self._vel_i_yaw = yaw_now
+        # Leaning takes time, so a drone that is braking is still leaning back,
+        # and still slowing, at the moment its speed reaches zero: it would end
+        # up going backwards. So steer by the speed it is about to have: the
+        # speed now plus what the acceleration it already has will add in the
+        # next `vel_lead` seconds. That acceleration comes from the
+        # accelerometer, turned into world axes (gravity has no sideways part).
+        now = rotate(s.quat, s.accel)
+        ax = self._velocity_axis(0, velocity[0], s.velocity[0], -limit, limit, dt, g.vel_lead * now[0], learn[0])
+        ay = self._velocity_axis(1, velocity[1], s.velocity[1], -limit, limit, dt, g.vel_lead * now[1], learn[0])
+        az = self._climb_acceleration(s, velocity[2], dt, learn[1])
 
         # The rotors only push along the drone's own "up". To accelerate
         # sideways it must lean so that "up" points along the push we want.
@@ -182,6 +211,16 @@ class FlightController:
             error = rates[axis] - s.gyro[axis]
             self._rate_i[axis] = _clamp(self._rate_i[axis] + ki * error * dt, g.rate_i_limit)
             torque[axis] = self.inertia[axis] * (kp * error + self._rate_i[axis])
+        # The air drags on the spinning rotors, and they sit above the centre of
+        # mass, so flying forward twists the nose up (and flying left rolls the
+        # drone right). The integrals above would learn to cancel that, but
+        # slowly, and then keep cancelling it for a second or two after the
+        # drone has stopped, tipping it the other way. The twist is known from
+        # the speed, so cancel it straight away and leave the integrals out of it.
+        if g.drag_twist:
+            forward, left, _ = rotate(quat_conjugate(s.quat), s.velocity)
+            torque[0] -= g.drag_twist * left
+            torque[1] += g.drag_twist * forward
         return self.mix(thrust, torque, s.voltage)
 
     # ------------------------------------------------------------------ mixer
@@ -213,20 +252,36 @@ class FlightController:
         self.yaw_target = _wrap(self.yaw_target + yaw_rate * dt)
         return self.yaw_target
 
-    def _climb_acceleration(self, s: SensorReadings, climb_rate: float, dt: float) -> float:
-        return self._velocity_axis(2, climb_rate, s.velocity[2], -0.6 * self.gravity, 0.9 * self.gravity, dt)
+    def _climb_acceleration(self, s: SensorReadings, climb_rate: float, dt: float, learn: bool = True) -> float:
+        low, high = -0.6 * self.gravity, 0.9 * self.gravity
+        return self._velocity_axis(2, climb_rate, s.velocity[2], low, high, dt, learn=learn)
 
-    def _velocity_axis(self, axis: int, target: float, measured: float, low: float, high: float, dt: float) -> float:
-        """PI controller for one velocity axis. Returns the wanted acceleration (m/s^2)."""
+    def _velocity_axis(
+        self,
+        axis: int,
+        target: float,
+        measured: float,
+        low: float,
+        high: float,
+        dt: float,
+        gaining: float = 0.0,
+        learn: bool = True,
+    ) -> float:
+        """PI controller for one velocity axis. Returns the wanted acceleration (m/s^2).
+
+        ``gaining`` is the speed the drone is about to gain anyway (m/s); it is
+        taken off the push, but the integral only ever learns from the speed
+        that was really measured.
+        """
         g = self.gains
         error = target - measured
-        accel = g.vel_p * error + self._vel_i[axis]
+        accel = g.vel_p * (error - gaining) + self._vel_i[axis]
         # Anti-windup: the integral exists to cancel small persistent offsets
         # while hovering (a slightly wrong attitude estimate, wind). It must not
         # charge up while cruising or braking, or the drone arrives with a
         # wrong correction and gets pushed back off the target.
         hovering = abs(target) < g.vel_i_band and abs(error) < g.vel_i_band
-        if hovering and low < accel < high:
+        if learn and hovering and low < accel < high:
             self._vel_i[axis] = _clamp(self._vel_i[axis] + g.vel_i * error * dt, g.vel_i_limit)
         return min(high, max(low, accel))
 

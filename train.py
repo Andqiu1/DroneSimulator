@@ -4,6 +4,12 @@
     python train.py --timesteps 500000       # a shorter run
     python train.py --resume checkpoints/hover_latest.zip --timesteps 1000000
 
+    # the lessons after hovering, each carrying on from the one before:
+    python train.py --run-name brake --resume checkpoints/hover_latest.zip --start-noise 0.08 \
+                    --spawn-radius 1.5 --spawn-speed 2.0 --timesteps 3000000
+    python train.py --run-name windy --resume checkpoints/brake_latest.zip --start-noise 0.08 \
+                    --spawn-radius 1.5 --spawn-speed 2.0 --max-wind 4 --timesteps 4000000
+
 The network starts out knowing nothing: it sends random throttles and crashes
 within a second. Every crash and every good moment nudges it, and over a few
 million tries it works out how to stay level, then how to stay put.
@@ -31,6 +37,7 @@ from stable_baselines3.common.callbacks import BaseCallback, CallbackList, Check
 from stable_baselines3.common.logger import configure
 from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv, VecMonitor, VecNormalize
 
+from env import EnvConfig
 from env.factory import make_env
 from models import DroneFeatureExtractor
 
@@ -93,7 +100,39 @@ class CalmDown(BaseCallback):
             ceiling = (1.0 - fraction) * self._initial + fraction * self.final_log_std
             with torch.no_grad():
                 log_std.copy_(torch.minimum(log_std, ceiling))  # never noisier than the schedule allows
-        self.logger.record("curriculum/noise", float(log_std.exp().mean()))
+        self.logger.record("curriculum/noise", float(log_std.detach().exp().mean()))
+
+
+class SpawnCurriculum(BaseCallback):
+    """Throws the drone in from farther away, and faster, as it gets better.
+
+    Hovering is learned with the drone dropped in close to the target. To
+    learn to *arrive*, flying in at speed and stopping dead on the spot without
+    sailing past and creeping back, it has to start farther away and faster.
+    The throw widens steadily between ``start`` and ``end`` of training.
+    """
+
+    def __init__(self, radius: float | None, speed: float | None, total_timesteps: int, start: float, end: float):
+        super().__init__()
+        easy = EnvConfig()
+        self.radius = (easy.spawn_radius, easy.spawn_radius if radius is None else radius)
+        self.speed = (easy.spawn_speed, easy.spawn_speed if speed is None else speed)
+        self.total, self.start, self.end = total_timesteps, start, end
+        self._first = None
+
+    def _on_step(self) -> bool:
+        return True
+
+    def _on_rollout_start(self) -> None:
+        if self._first is None:
+            self._first = self.num_timesteps
+        progress = (self.num_timesteps - self._first) / max(1, self.total)
+        fraction = float(np.clip((progress - self.start) / max(1e-9, self.end - self.start), 0.0, 1.0))
+        radius = self.radius[0] + fraction * (self.radius[1] - self.radius[0])
+        speed = self.speed[0] + fraction * (self.speed[1] - self.speed[0])
+        self.training_env.env_method("set_spawn", radius, speed)
+        self.logger.record("curriculum/spawn_radius", radius)
+        self.logger.record("curriculum/spawn_speed", speed)
 
 
 class WindCurriculum(BaseCallback):
@@ -138,6 +177,9 @@ def main() -> None:
     parser.add_argument("--seed", type=int, default=0)
     parser.add_argument("--lr", type=float, default=3e-4, help="learning rate")
     parser.add_argument("--max-wind", type=float, default=0.0, help="m/s reached by the end of the wind curriculum")
+    parser.add_argument("--spawn-radius", type=float, default=None, help="m; throw the drone in from this far by the end")
+    parser.add_argument("--spawn-speed", type=float, default=None, help="m/s; throw it in this fast by the end")
+    parser.add_argument("--start-noise", type=float, default=0.0, help="exploration noise to start with (see below)")
     parser.add_argument("--final-noise", type=float, default=0.03, help="exploration noise left at the end of training")
     parser.add_argument("--checkpoint-every", type=int, default=250_000, help="timesteps between checkpoints")
     parser.add_argument("--resume", default="", help="continue training from this .zip")
@@ -157,8 +199,13 @@ def main() -> None:
     else:
         venv = VecNormalize(venv, norm_obs=False, norm_reward=True, clip_reward=10.0, gamma=0.99)
 
+    # Big steps at first, careful ones at the end: the learning rate slides
+    # from --lr down to a tenth of it over the run.
+    def learning_rate(remaining: float) -> float:
+        return args.lr * (0.1 + 0.9 * remaining)
+
     if args.resume:
-        model = PPO.load(args.resume, env=venv, device="cpu")
+        model = PPO.load(args.resume, env=venv, device="cpu", custom_objects=dict(learning_rate=learning_rate))
     else:
         model = PPO(
             "MultiInputPolicy",
@@ -168,9 +215,7 @@ def main() -> None:
                 net_arch=dict(pi=[64, 64], vf=[64, 64]),  # actor and critic heads on top of it
                 log_std_init=-1.6,  # start with gentle random exploration, not wild flailing
             ),
-            # Big steps at first, careful ones at the end: the learning rate
-            # slides from --lr down to a tenth of it over the run.
-            learning_rate=lambda remaining: args.lr * (0.1 + 0.9 * remaining),
+            learning_rate=learning_rate,
             n_steps=1024,  # steps collected per simulator before each round of learning
             batch_size=512,
             n_epochs=4,  # times each batch of experience is reused
@@ -184,12 +229,24 @@ def main() -> None:
         )
     model.set_logger(configure(str(LOGS / args.run_name), ["stdout", "csv", "tensorboard"]))
 
+    # A network that has finished a lesson flies with a very steady hand. To
+    # learn something *new* (braking from speed, wind) it has to start
+    # experimenting again: --start-noise turns its exploration noise back up.
+    if args.start_noise > 0.0:
+        with torch.no_grad():
+            model.policy.log_std.fill_(math.log(args.start_noise))
+    # A resumed network that is only being polished has done its exploring
+    # already, so it calms down from the start.
+    polishing = bool(args.resume) and args.start_noise <= 0.0
+    calm = (0.0, 0.6) if polishing else (0.4, 0.9)
+    widen = (0.0, 0.25) if args.resume else (0.2, 0.6)
+
     callbacks = CallbackList(
         [
             EpisodeStats(),
+            SpawnCurriculum(args.spawn_radius, args.spawn_speed, args.timesteps, *widen),
             WindCurriculum(args.max_wind, args.timesteps),
-            # A resumed network has done its exploring already, so it calms down from the start.
-            CalmDown(args.final_noise, args.timesteps, start=0.0 if args.resume else 0.4, end=0.6 if args.resume else 0.9),
+            CalmDown(args.final_noise, args.timesteps, *calm),
             CheckpointCallback(
                 save_freq=max(1, args.checkpoint_every // args.n_envs),
                 save_path=str(CHECKPOINTS),

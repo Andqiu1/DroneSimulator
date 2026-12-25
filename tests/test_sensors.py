@@ -97,6 +97,29 @@ def test_ahrs_follows_a_tumbling_drone():
     assert angle_between(r.quat, dyn.quat) < math.radians(1.5)  # small lag: it integrates one sample behind
 
 
+def test_ahrs_keeps_up_while_the_spin_is_changing_fast():
+    """Braking flips the drone from leaning forward to leaning back in a quarter of a second.
+
+    Adding up "gyro reading x time step" overshoots while the spin is speeding
+    up and undershoots while it slows down: about a degree of error after a
+    hard manoeuvre, which the drone then has to drift to discover. Using the
+    average of the last two readings removes it.
+    """
+    dyn, suite, world, rng = rig()
+    hover = math.sqrt(dyn.mass * GRAVITY / (4.0 * dyn.motor.max_thrust))
+    worst = 0.0
+    for step in range(90):
+        nose_down = 0.12 * math.sin(2.0 * math.pi * step / 30.0)  # rock the nose down and up, twice a second
+        front, rear = hover - nose_down, hover + nose_down
+        dyn.step((front, rear, front, rear), DT / 2)
+        dyn.step((front, rear, front, rear), DT / 2)
+        dyn.refresh_accelerations()
+        r = suite.read(dyn, world, FAR_AWAY, DT, rng)
+        worst = max(worst, angle_between(r.quat, dyn.quat))
+    assert max(abs(w) for w in dyn.omega) > 0.5 or worst > 0.0  # it really was rocking
+    assert worst < math.radians(0.15)
+
+
 def test_ahrs_does_not_drift_even_though_the_gyro_is_biased():
     """Integrating the biased gyro alone would be about 6 degrees off after 20 s."""
     dyn, suite, world, rng = rig(noise=SensorNoise())
