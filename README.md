@@ -705,8 +705,10 @@ a path and explore. It is not the best at each thing. Lesson 3's is still the
 most exact hoverer, a little better than the PID in still air. Lesson 2's
 keeps furthest from obstacles on a known path. Lesson 4's holds best in a
 strong wind. And no network keeps its distance from obstacles the way the PID
-does: on the full set of 205 courses lesson 5's network never crashed, but it
-came within 3 cm of something (see [Exploring](#exploring)).
+does: on the full set of 205 courses lesson 5's network never crashed in still
+air, but it came within 3 cm of something, and following a known path in a
+4 m/s wind it crashed on three of them (see
+[Flying a planned path](#flying-a-planned-path) and [Exploring](#exploring)).
 
 ### The network against the PID controller
 
@@ -888,7 +890,10 @@ through because it feels the wind and leans against it before it has been
 blown far.
 
 On the full set of 205 courses in the same wind, the PID arrived on all 205
-without a crash. Its closest call was 7 cm, on a course of walls.
+without a crash. Its closest call was 7 cm, on a course of walls. The lesson-5
+network arrived on 201. It crashed on three (two courses of walls and one of
+pillars), ran out of time on one, and on two more passed within 1 cm of
+something without touching it.
 
 ### Exploring
 
@@ -956,10 +961,17 @@ on seven of the courses.
 
 **Exploring in wind is not safe yet.** On the full 205 courses in a 4 m/s
 wind, the PID arrived on 204 and crashed once (among hills), and its closest
-calls were 2 cm and 8 cm, both on courses of walls. Twenty courses were not
-enough to show that. The explorer's rules keep it out of space it has not
-looked at. They leave no extra room for being blown about. (The networks have
-only flown the 20-course set in wind. Both arrived on all 20.)
+calls were 2 cm and 8 cm, both on courses of walls. The lesson-5 network also
+arrived on 204. It did not crash: it ran out of time on one course of hills,
+and on three others it passed within 1, 2 and 3 cm of something. Twenty
+courses were not enough to show any of that. The explorer's rules keep it out
+of space it has not looked at. They leave no extra room for being blown
+about.
+
+The network did better exploring in wind (no crash) than on a known path in
+the same wind (three). Exploring, it flies at 0.6 to 0.8 m/s. On a known path
+it flies at 0.9 to 1.1 m/s. (The lesson-4 network has only flown the 20-course
+set in wind.)
 
 How the explorer got to where it is, on the same 180 to 205 courses in still
 air:
@@ -997,9 +1009,9 @@ Some hand-built rooms, to see what it does when it gets hard (PID controller):
   way on runs right under unseen space, the drone takes it.
 - The map never forgets, so an obstacle that moved away would stay on it.
 - In strong wind it can be blown into something (see above).
-- The networks pass much closer to obstacles than the PID does. Lesson 4's
-  crashed once in 205 unknown courses. Lesson 5's did not, and its closest
-  call while exploring was 10 cm.
+- The networks pass much closer to obstacles than the PID does. In still
+  air, lesson 4's crashed once in 205 unknown courses. Lesson 5's did not,
+  and its closest call while exploring was 10 cm (1 cm in a 4 m/s wind).
 
 ### How it learned
 
@@ -1112,18 +1124,22 @@ lessons (3, 3, 4, 4 and 2.5 million steps) took 81, 72, 94, 101 and 57 minutes
 on a laptop that was also busy with other work: six and three-quarter hours
 in all.
 
-The game runs the physics 60 times a second. Flying and drawing one frame takes
-about 10 ms without a window. In a real window it measured 14.6 ms in third
-person and 17.5 ms in first person, against the 16.7 ms that 60 fps allows:
-about 50 frames a second on this laptop, and fewer when it is busy with
-something else. When a frame is late, the game runs the physics steps it missed
-before drawing the next one, so the drone always flies at real speed. Watching
-the network with `evaluate.py` has only been timed on a busy laptop (26 ms per
-frame).
+The game runs the physics 60 times a second. Without a window, on an idle
+laptop, flying and drawing one frame takes about 5 ms in the game. Watching
+the network with `evaluate.py` takes 5 ms a frame when it hovers, 6 ms on a
+planned path and 9 ms when it explores (the mapper and the planner run too).
+60 fps allows 16.7 ms. When the laptop is busy with something else these
+times double or treble.
+
+In a real window the game has been timed once, early on, and most likely while
+a training run was also using the laptop: 14.6 ms in third person and 17.5 ms
+in first person, which is about 50 frames a second. That has not been repeated
+on an idle laptop. When a frame is late, the game runs the physics steps it
+missed before drawing the next one, so the drone always flies at real speed.
 
 ## Tests
 
-`pytest` runs 404 checks (five to eight minutes on a laptop). Some of what they
+`pytest` runs 404 checks (three to eight minutes on a laptop). Some of what they
 pin down:
 
 - Free fall matches the textbook; a tumbling drone conserves angular momentum.
@@ -1239,12 +1255,13 @@ What could come next (there is no fixed schedule):
    the waypoint. Practice at chasing a moving waypoint along a path, with a
    cost for leaving the path, is the obvious next lesson.
 2. **Keeping to a path in wind.** Every network hovers in a 4 m/s wind, and
-   none is safe on a path in it. The lessons practise hovering in wind, never
-   following a path in it.
+   none is safe on a path in it: lesson 5's crashed on 3 of 205 known courses.
+   The lessons practise hovering in wind, never following a path in it.
 3. **Exploring in wind.** The PID controller crashed once in 205 unknown
-   courses in a 4 m/s wind, and came within 2 cm twice. The explorer's rules
-   keep it out of space it has not looked at; they do not yet leave room for
-   being blown about.
+   courses in a 4 m/s wind. The lesson-5 network did not crash, but it passed
+   within 1 to 3 cm of something three times. The explorer's rules keep it
+   out of space it has not looked at; they do not yet leave room for being
+   blown about.
 4. **The last half-centimetre.** Lesson 3, which never had to turn, hovered
    0.9 cm from its target. Lesson 5 hovers 1.4 cm from it, and in a few
    episodes still turns slowly when nobody has asked it to. A cost for
