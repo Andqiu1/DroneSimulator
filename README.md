@@ -1132,14 +1132,17 @@ wind, the PID arrived on 204 and crashed once (among hills), and its closest
 calls were 2 cm and 8 cm, both on courses of walls. The lesson-5 network also
 arrived on 204. It did not crash. The one it missed is the same course as on
 the known path: it reached the goal and the wind kept it roughly 25 to 50 cm away.
-On three others it passed within 1, 2 and 3 cm of something. Twenty courses
-were not enough to show any of that. The explorer's rules keep it out of
-space it has not looked at. They leave no extra room for being blown about.
+On three others it passed within 1, 2 and 3 cm of something. The lesson-6
+network arrived on 203. It crashed once, on the course of walls where lesson
+5's had passed 1 cm clear, and one course of hills it did not finish in time.
+Its next closest call was 6 cm. Twenty courses were not enough to show any of
+that. The explorer's rules keep it out of space it has not looked at. They
+leave no extra room for being blown about.
 
-The network did better exploring in wind (no crash) than on a known path in
-the same wind (three). Exploring, it flies at 0.6 to 0.8 m/s. On a known path
-it flies at 0.9 to 1.1 m/s. (The lesson-4 network has only flown the 20-course
-set in wind.)
+Both networks did better exploring in wind (no crash and one) than on a known
+path in the same wind (three and four). Exploring, they fly at 0.6 to
+0.9 m/s. On a known path they fly at 0.9 to 1.1 m/s. (The lesson-4 network has
+only flown the 20-course set in wind.)
 
 How the explorer got to where it is, on the same 180 to 205 courses in still
 air:
@@ -1178,8 +1181,9 @@ Some hand-built rooms, to see what it does when it gets hard (PID controller):
 - The map never forgets, so an obstacle that moved away would stay on it.
 - In strong wind it can be blown into something (see above).
 - The networks pass much closer to obstacles than the PID does. In still
-  air, lesson 4's crashed once in 205 unknown courses. Lesson 5's did not,
-  and its closest call while exploring was 10 cm (1 cm in a 4 m/s wind).
+  air, lesson 4's crashed once in 205 unknown courses. Lesson 5's and lesson
+  6's did not, and their closest calls while exploring were 10 cm and 8 cm.
+  In a 4 m/s wind lesson 5's passed 1 cm from a wall, and lesson 6's hit it.
 
 ### How it learned
 
@@ -1411,8 +1415,8 @@ missed before drawing the next one, so the drone always flies at real speed.
 
 ## Tests
 
-`pytest` runs 464 checks (ten to twenty minutes on a laptop). Some of what they
-pin down:
+`pytest` runs 464 checks (eight to twenty minutes on a laptop, depending on
+what else it is doing). Some of what they pin down:
 
 - Free fall matches the textbook; a tumbling drone conserves angular momentum.
 - A part-used battery lifts less for the same throttle, and the PID controller
@@ -1528,9 +1532,9 @@ What could come next (there is no fixed schedule):
    a path in it.
 4. **Exploring in wind.** The PID controller crashed once in 205 unknown
    courses in a 4 m/s wind. The lesson-5 network did not crash, but it passed
-   within 1 to 3 cm of something three times. The explorer's rules keep it
-   out of space it has not looked at; they do not yet leave room for being
-   blown about.
+   within 1 to 3 cm of something three times, and the lesson-6 network hit
+   one of those three. The explorer's rules keep it out of space it has not
+   looked at; they do not yet leave room for being blown about.
 5. **The last half-centimetre.** Lesson 3, which never had to turn, hovered
    0.9 cm from its target. Lessons 5 and 6 hover 1.4 cm from it, and in a few
    episodes still turn slowly when nobody has asked them to. A cost for
