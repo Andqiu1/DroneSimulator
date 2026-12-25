@@ -1,0 +1,6 @@
+gymnasium
+numpy
+pygame-ce  # drop-in replacement for pygame (same `import pygame`); stable-baselines3[extra] installs it, and it cannot coexist with classic pygame
+stable-baselines3[extra]
+torch
+matplotlib

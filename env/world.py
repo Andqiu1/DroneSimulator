@@ -1,0 +1,132 @@
+"""The arena: a room with box-shaped obstacles, collision tests and ray casting.
+
+Coordinates are metres. The room spans x 0..8 (east), y 0..6 (north) and
+z 0..4 (up); the floor is z = 0.
+"""
+
+from __future__ import annotations
+
+import numpy as np
+
+# What a ray hit. The camera turns these into colours.
+NOTHING, OBSTACLE, WALL, FLOOR, TARGET = -1, 0, 1, 2, 3
+
+
+class World:
+    def __init__(self, size: tuple[float, float, float] = (8.0, 6.0, 4.0)):
+        self.size = size
+        self.width, self.depth, self.height = size
+        self._hi = np.array(size, dtype=np.float64)
+        self.obstacles = np.zeros((0, 6), dtype=np.float64)  # rows: xmin, ymin, zmin, xmax, ymax, zmax
+
+    # ------------------------------------------------------------------ building
+    def clear(self) -> None:
+        self.obstacles = np.zeros((0, 6), dtype=np.float64)
+
+    def add_obstacle(self, xmin, ymin, zmin, xmax, ymax, zmax) -> None:
+        self.obstacles = np.vstack([self.obstacles, [xmin, ymin, zmin, xmax, ymax, zmax]])
+
+    def randomize(
+        self,
+        rng: np.random.Generator,
+        count: int,
+        keep_out: list[tuple[float, float, float, float]] = (),
+    ) -> None:
+        """Scatter ``count`` boxes, leaving the ``(x, y, z, radius)`` spheres clear."""
+        self.clear()
+        attempts = 0
+        while len(self.obstacles) < count and attempts < 200:
+            attempts += 1
+            w, d = rng.uniform(0.4, 1.2, size=2)
+            x0 = rng.uniform(0.0, self.width - w)
+            y0 = rng.uniform(0.0, self.depth - d)
+            style = rng.integers(3)
+            if style == 0:  # pillar standing on the floor
+                z0, z1 = 0.0, rng.uniform(1.0, self.height)
+            elif style == 1:  # block hanging from the ceiling
+                z0, z1 = self.height - rng.uniform(0.8, 2.0), self.height
+            else:  # floating block
+                h = rng.uniform(0.4, 1.2)
+                z0 = rng.uniform(0.5, self.height - h - 0.5)
+                z1 = z0 + h
+            box = (x0, y0, z0, x0 + w, y0 + d, z1)
+            if any(self._sphere_touches(box, *sphere) for sphere in keep_out):
+                continue
+            self.add_obstacle(*box)
+
+    @staticmethod
+    def _sphere_touches(box, cx: float, cy: float, cz: float, r: float) -> bool:
+        nx = min(max(cx, box[0]), box[3])
+        ny = min(max(cy, box[1]), box[4])
+        nz = min(max(cz, box[2]), box[5])
+        return (nx - cx) ** 2 + (ny - cy) ** 2 + (nz - cz) ** 2 < r * r
+
+    # ------------------------------------------------------------------ queries
+    def anything_within(self, x: float, y: float, z: float, radius: float) -> bool:
+        """Cheap test: is any wall or obstacle within ``radius`` of the point?"""
+        if (
+            x < radius or y < radius or z < radius
+            or x > self.width - radius or y > self.depth - radius or z > self.height - radius
+        ):  # fmt: skip
+            return True
+        return any(self._sphere_touches(box, x, y, z, radius) for box in self.obstacles.tolist())
+
+    def collision(self, points: np.ndarray) -> str | None:
+        """Return ``"boundary"``, ``"obstacle"`` or ``None`` for a set of (x, y, z) points."""
+        if points.min() < 0.0 or (points > self._hi).any():
+            return "boundary"
+        if len(self.obstacles):
+            o = self.obstacles
+            p = points[:, None, :]
+            if ((p > o[:, :3]) & (p < o[:, 3:])).all(axis=2).any():
+                return "obstacle"
+        return None
+
+    def raycast(
+        self,
+        origin: np.ndarray,
+        directions: np.ndarray,
+        target: tuple[float, float, float] | None = None,
+        target_radius: float = 0.12,
+    ) -> tuple[np.ndarray, np.ndarray]:
+        """Fire rays from ``origin`` (inside the room) along unit ``directions`` (N, 3).
+
+        Returns ``(distance, kind)``: how far each ray travels before hitting
+        something, and what it hit (``OBSTACLE``, ``WALL``, ``FLOOR`` or
+        ``TARGET``). Every ray hits at least the room itself.
+        """
+        d = np.where(np.abs(directions) < 1e-12, 1e-12, directions)
+        inv = 1.0 / d
+
+        # The room: we are inside it, so each ray leaves through exactly one face.
+        t_axis = np.where(d > 0.0, (self._hi - origin) * inv, -origin * inv)
+        axis = np.argmin(t_axis, axis=1)
+        dist = t_axis[np.arange(len(d)), axis]
+        kind = np.where((axis == 2) & (d[:, 2] < 0.0), FLOOR, WALL).astype(np.int8)
+
+        # Obstacles: slab test of every ray against every box.
+        if len(self.obstacles):
+            o = self.obstacles
+            t_enter = t_exit = None
+            for k in range(3):  # x, y, z: where does the ray cross this pair of faces?
+                t1 = (o[:, k] - origin[k]) * inv[:, k : k + 1]
+                t2 = (o[:, k + 3] - origin[k]) * inv[:, k : k + 1]
+                near, far = np.minimum(t1, t2), np.maximum(t1, t2)
+                t_enter = near if t_enter is None else np.maximum(t_enter, near)
+                t_exit = far if t_exit is None else np.minimum(t_exit, far)
+            hit = t_exit >= np.maximum(t_enter, 0.0)
+            t_box = np.where(hit, np.maximum(t_enter, 0.0), np.inf).min(axis=1)
+            nearer = t_box < dist
+            dist = np.where(nearer, t_box, dist)
+            kind[nearer] = OBSTACLE
+
+        # The waypoint beacon: a small glowing ball.
+        if target is not None:
+            oc = origin - np.asarray(target, dtype=np.float64)
+            b = directions @ oc
+            disc = b * b - (oc @ oc - target_radius * target_radius)
+            t_ball = -b - np.sqrt(np.maximum(disc, 0.0))
+            nearer = (disc > 0.0) & (t_ball > 0.0) & (t_ball < dist)
+            dist = np.where(nearer, t_ball, dist)
+            kind[nearer] = TARGET
+        return dist, kind

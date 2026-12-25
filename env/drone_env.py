@@ -1,0 +1,373 @@
+"""Gymnasium environment for the 3D quadcopter.
+
+Day-1 task: **hover**. The drone is dropped into still air near a target point,
+already tilted, spinning and drifting, and has to steady itself and hold
+position over the target.
+
+Each step the agent sends four numbers, one throttle per motor (0..1), and
+receives a dictionary observation:
+
+    "camera"     (32, 32, 3) uint8   picture from the forward/downward depth camera
+    "telemetry"  (20,) float32       everything else, scaled to -1..1
+
+Telemetry layout (see ``TELEMETRY_FIELDS``). Everything is in the drone's own
+axes (x = nose, y = left, z = up), the way the drone itself experiences it:
+
+    0-2    up_x, up_y, up_z        which way is "true up", from the AHRS. (0, 0, 1) when level
+    3-5    gyro_x, gyro_y, gyro_z  roll, pitch and yaw rate / 8 rad/s
+    6-8    accel_x, accel_y, accel_z   accelerometer / 3 g
+    9-12   motor_1 .. motor_4      actual rotor speeds, 0..1
+    13     battery                 0..1
+    14-16  vel_x, vel_y, vel_z     optical-flow velocity / 5 m/s
+    17-19  waypoint_x, _y, _z      vector to the waypoint / 2 m (direction kept when farther)
+
+Motor order: 1 front-right, 2 rear-left, 3 front-left, 4 rear-right.
+
+The agent only ever sees sensor readings, noise included. The true state is
+available in ``info["state"]`` for plotting and debugging, never for control.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass, field, replace
+
+import gymnasium as gym
+import numpy as np
+from gymnasium import spaces
+
+from .airframe import Airframe
+from .camera import CameraParams
+from .dynamics import GRAVITY, AeroParams, BatteryParams, DroneDynamics, LegParams, MotorParams
+from .rotations import quat_from_euler, quat_from_rotvec, quat_multiply, quat_to_matrix, rotate_inverse
+from .sensors import SensorNoise, SensorReadings, SensorSuite
+from .wind import WindConfig, WindModel
+from .world import World
+
+TELEMETRY_FIELDS = (
+    "up_x", "up_y", "up_z",
+    "gyro_x", "gyro_y", "gyro_z",
+    "accel_x", "accel_y", "accel_z",
+    "motor_1", "motor_2", "motor_3", "motor_4",
+    "battery",
+    "vel_x", "vel_y", "vel_z",
+    "waypoint_x", "waypoint_y", "waypoint_z",
+)  # fmt: skip
+GYRO_SCALE = 8.0  # rad/s
+ACCEL_SCALE = 3.0 * GRAVITY  # m/s^2
+VELOCITY_SCALE = 5.0  # m/s
+DISTANCE_SCALE = 2.0  # m
+
+
+@dataclass
+class RewardConfig:
+    progress: float = 5.0  # per metre moved closer to the waypoint
+    hold: float = 1.0  # per step, scaled by how close the drone is to the waypoint
+    hold_radius: float = 0.5  # m, distance at which the hold reward has dropped to ~37%
+    tilt: float = 0.3  # per radian of tilt, per step
+    spin: float = 0.05  # per rad/s, per step
+    speed: float = 0.1  # per m/s, per step
+    jerk: float = 0.1  # per unit of throttle change (summed over motors), per step
+    crash: float = -100.0
+
+
+@dataclass
+class EnvConfig:
+    # arena (metres): x east, y north, z up
+    arena: tuple[float, float, float] = (8.0, 6.0, 4.0)
+    num_obstacles: int = 4
+    # timing
+    control_hz: int = 60  # how often the agent acts
+    physics_substeps: int = 2  # physics runs at control_hz * physics_substeps = 120 Hz
+    episode_seconds: float = 20.0
+    # how hard the drone is thrown in at the start of an episode
+    spawn_radius: float = 0.6  # m from the target
+    spawn_tilt: float = 0.35  # rad, in a random direction
+    spawn_spin: float = 1.5  # rad/s about each axis
+    spawn_speed: float = 0.6  # m/s along each axis
+    # Landing. Off: the floor is a wall like any other and touching it is a crash
+    # (this is what the hover network is trained with). On: the landing legs can
+    # stand on the floor, so the drone can take off and land.
+    landing: bool = False
+    hard_landing_speed: float = 2.0  # m/s; touching down faster than this breaks the legs (a crash)
+    # models
+    wind: WindConfig = field(default_factory=WindConfig)  # still air by default
+    noise: SensorNoise = field(default_factory=SensorNoise)
+    camera: CameraParams = field(default_factory=CameraParams)
+    motor: MotorParams = field(default_factory=MotorParams)
+    battery: BatteryParams = field(default_factory=BatteryParams)
+    aero: AeroParams = field(default_factory=AeroParams)
+    legs: LegParams = field(default_factory=LegParams)
+    reward: RewardConfig = field(default_factory=RewardConfig)
+
+
+class DroneEnv(gym.Env):
+    metadata = {"render_modes": ["human", "rgb_array"], "render_fps": 60}
+
+    def __init__(self, config: EnvConfig | None = None, render_mode: str | None = None):
+        super().__init__()
+        self.config = cfg = config or EnvConfig()
+        if render_mode is not None and render_mode not in self.metadata["render_modes"]:
+            raise ValueError(f"Unknown render_mode {render_mode!r}")
+        self.render_mode = render_mode
+
+        self.dt = 1.0 / cfg.control_hz
+        self.max_steps = int(round(cfg.episode_seconds * cfg.control_hz))
+
+        self.world = World(cfg.arena)
+        self.dyn = DroneDynamics(Airframe(), cfg.motor, cfg.battery, cfg.aero, legs=cfg.legs)
+        self.dyn.ground_contact = cfg.landing
+        self.wind = WindModel(cfg.wind)
+        self.sensors = SensorSuite(cfg.noise, cfg.camera)
+
+        res = cfg.camera.resolution
+        self.observation_space = spaces.Dict(
+            {
+                "camera": spaces.Box(0, 255, shape=(res, res, 3), dtype=np.uint8),
+                "telemetry": spaces.Box(-1.0, 1.0, shape=(len(TELEMETRY_FIELDS),), dtype=np.float32),
+            }
+        )
+        self.action_space = spaces.Box(0.0, 1.0, shape=(4,), dtype=np.float32)
+
+        #: Top wind speed (m/s) drawn at each reset. 0 = still air. The training
+        #: script raises this gradually ("wind curriculum").
+        self.wind_strength = 0.0
+
+        self.target = (cfg.arena[0] / 2, cfg.arena[1] / 2, cfg.arena[2] / 2)  # where the drone should end up
+        self.waypoint = self.target  # the point it is steering toward right now
+        self.readings: SensorReadings | None = None
+        self.steps = 0
+        self.crash: str | None = None
+        #: How fast the drone was sinking (m/s) the last time its legs met the floor; None if it has not landed yet.
+        self.touchdown_speed: float | None = None
+        self._sink_rate = 0.0
+        self._prev_action = np.zeros(4)
+        self._prev_distance = 0.0
+        self._renderer = None
+
+    # ------------------------------------------------------------------ gym API
+    def reset(self, *, seed: int | None = None, options: dict | None = None):
+        """Start a new episode.
+
+        ``options`` may pin parts of the start state instead of randomising them:
+        ``target``, ``position``, ``velocity``, ``omega`` (each ``(x, y, z)``),
+        ``euler`` (``(roll, pitch, yaw)`` in radians) and ``obstacles`` (a list
+        of ``(xmin, ymin, zmin, xmax, ymax, zmax)``). With landing switched on,
+        ``on_ground`` (``(x, y)``, or ``True`` for a random spot) starts the
+        drone standing on the floor with its motors stopped.
+        """
+        super().reset(seed=seed)
+        cfg, rng, opt = self.config, self.np_random, options or {}
+        ax, ay, az = cfg.arena
+
+        self.target = tuple(
+            opt.get("target", (rng.uniform(0.3, 0.7) * ax, rng.uniform(0.3, 0.7) * ay, rng.uniform(0.35, 0.65) * az))
+        )
+        self.waypoint = self.target
+
+        offset = rng.standard_normal(3)
+        offset *= cfg.spawn_radius * rng.uniform() ** (1 / 3) / np.linalg.norm(offset)  # uniform inside a ball
+        position = opt.get("position", tuple(np.add(self.target, offset)))
+        velocity = opt.get("velocity", tuple(rng.uniform(-cfg.spawn_speed, cfg.spawn_speed, size=3)))
+        omega = opt.get("omega", tuple(rng.uniform(-cfg.spawn_spin, cfg.spawn_spin, size=3)))
+        if "euler" in opt:
+            quat = quat_from_euler(*opt["euler"])
+        else:  # random heading, then lean over by up to spawn_tilt in a random direction
+            lean, lean_dir = rng.uniform(0.0, cfg.spawn_tilt), rng.uniform(0.0, 2.0 * math.pi)
+            quat = quat_multiply(
+                quat_from_euler(0.0, 0.0, rng.uniform(-math.pi, math.pi)),
+                quat_from_rotvec(lean * math.cos(lean_dir), lean * math.sin(lean_dir), 0.0),
+            )
+
+        on_ground = cfg.landing and opt.get("on_ground")
+        if on_ground:  # standing on the floor, level, motors stopped
+            x, y = (position[0], position[1]) if on_ground is True else on_ground
+            position = (float(x), float(y), self.dyn.rest_height)
+            quat = quat_from_euler(0.0, 0.0, opt["euler"][2] if "euler" in opt else rng.uniform(-math.pi, math.pi))
+
+        if "obstacles" in opt:
+            self.world.clear()
+            for box in opt["obstacles"]:
+                self.world.add_obstacle(*box)
+        else:
+            clear = 1.2  # m of free space kept around the drone and the target
+            self.world.randomize(rng, cfg.num_obstacles, keep_out=[(*self.target, clear), (*position, clear)])
+
+        if on_ground:
+            self.dyn.reset(position, (0.0, 0.0, 0.0), quat, (0.0, 0.0, 0.0), rotor_speed=(0.0, 0.0, 0.0, 0.0))
+        else:
+            self.dyn.reset(position, velocity, quat, omega)
+        self.touchdown_speed = None
+        self._sink_rate = 0.0
+        self.wind.reset(self._draw_wind())
+        self.sensors.reset(self.dyn, rng)
+
+        self.steps = 0
+        self.crash = None
+        self._prev_action = np.array(self.dyn.n)
+        self._prev_distance = self.distance_to_waypoint()
+        self.readings = self.sensors.read(self.dyn, self.world, self.waypoint, self.dt, rng)
+        if self.render_mode == "human":
+            self.render()
+        return self._observation(self.readings), self._info({})
+
+    def step(self, action):
+        cfg, rng = self.config, self.np_random
+        throttle = np.clip(np.asarray(action, dtype=np.float64).reshape(4), 0.0, 1.0)
+
+        commands = throttle.tolist()  # plain floats: much faster physics
+        sub_dt = self.dt / cfg.physics_substeps
+        was_flying = self.dyn.feet_on_ground == 0
+        for _ in range(cfg.physics_substeps):
+            self.wind.step(sub_dt, rng)
+            self.dyn.step(commands, sub_dt, self.wind.velocity, self.wind.torque)
+        self.dyn.refresh_accelerations()
+        self.steps += 1
+
+        self.crash = self._check_crash()
+        if cfg.landing:
+            if was_flying and self.dyn.feet_on_ground > 0:  # the legs have just met the floor
+                self.touchdown_speed = max(self._sink_rate, -self.dyn.vz, 0.0)
+                # Too fast: the legs give way (and usually the belly hits the floor in the same instant).
+                if self.touchdown_speed > cfg.hard_landing_speed and self.crash in (None, "ground"):
+                    self.crash = "hard landing"
+            self._sink_rate = -self.dyn.vz
+        self.readings = self.sensors.read(self.dyn, self.world, self.waypoint, self.dt, rng)
+        reward, terms = self._reward(throttle)
+        self._prev_action = throttle
+
+        terminated = self.crash is not None
+        truncated = not terminated and self.steps >= self.max_steps
+        if self.render_mode == "human":
+            self.render()
+        return self._observation(self.readings), reward, terminated, truncated, self._info(terms)
+
+    def render(self):
+        if self.render_mode is None:
+            return None
+        if self._renderer is None:
+            from .rendering import Renderer
+
+            self._renderer = Renderer(self, window=self.render_mode == "human")
+        return self._renderer.render()
+
+    def close(self):
+        if self._renderer is not None:
+            self._renderer.close()
+            self._renderer = None
+
+    # ------------------------------------------------------------------ helpers for viewers / planners
+    def set_wind_strength(self, speed: float) -> None:
+        """From the next reset on, each episode gets a random wind of up to ``speed`` m/s."""
+        self.wind_strength = float(speed)
+
+    def _draw_wind(self) -> WindConfig:
+        if self.wind_strength <= 0.0:
+            return self.config.wind
+        rng = self.np_random
+        speed, bearing = rng.uniform(0.0, self.wind_strength), rng.uniform(0.0, 2.0 * math.pi)
+        return WindConfig(
+            steady=(speed * math.cos(bearing), speed * math.sin(bearing), 0.0),
+            turbulence=0.3 * speed,
+            torque_turbulence=0.004 * speed,
+        )
+
+    def set_waypoint(self, x: float, y: float, z: float) -> None:
+        """Point the drone at a new waypoint (the navigation stack will call this)."""
+        new = (float(x), float(y), float(z))
+        if self.readings is not None:
+            # The latest sensor reading says how far away the waypoint is. Move
+            # that along with the waypoint, so the two never disagree.
+            old, way = self.waypoint, self.readings.to_waypoint
+            self.readings = replace(self.readings, to_waypoint=tuple(way[i] + new[i] - old[i] for i in range(3)))
+        self.waypoint = new
+        self._prev_distance = self.distance_to_waypoint()
+
+    def distance_to_waypoint(self) -> float:
+        w, d = self.waypoint, self.dyn
+        return math.sqrt((w[0] - d.x) ** 2 + (w[1] - d.y) ** 2 + (w[2] - d.z) ** 2)
+
+    @property
+    def landed(self) -> bool:
+        """True while the drone is standing on its landing legs (needs ``landing`` switched on)."""
+        dyn = self.dyn
+        return (
+            self.crash is None
+            and dyn.feet_on_ground >= 3
+            and dyn.vx * dyn.vx + dyn.vy * dyn.vy + dyn.vz * dyn.vz < 0.3**2
+        )
+
+    def hull_points(self) -> np.ndarray:
+        """Outline of the drone in world coordinates (used for collisions)."""
+        m = np.array(quat_to_matrix(self.dyn.quat)).reshape(3, 3)
+        return self.dyn.airframe.hull_samples @ m.T + np.array(self.dyn.position)
+
+    # ------------------------------------------------------------------ internals
+    def _check_crash(self) -> str | None:
+        dyn = self.dyn
+        if dyn.tilt > math.pi / 2:
+            return "flip"
+        # Only run the detailed outline test when something is actually close.
+        if not self.world.anything_within(dyn.x, dyn.y, dyn.z, dyn.airframe.radius + 0.05):
+            return None
+        points = self.hull_points()
+        if self.config.landing:
+            # The legs are meant to touch the floor. Anything else (a propeller,
+            # the camera, the belly once the legs are squashed flat) is not.
+            legs = dyn.airframe.is_leg
+            if points[~legs, 2].min() < 0.0:
+                return "ground"
+            points[legs, 2] = np.maximum(points[legs, 2], 0.0)
+        return self.world.collision(points)
+
+    def _reward(self, throttle: np.ndarray) -> tuple[float, dict]:
+        rw, dyn = self.config.reward, self.dyn
+        distance = self.distance_to_waypoint()
+        terms = {
+            "progress": rw.progress * (self._prev_distance - distance),
+            "hold": rw.hold * math.exp(-distance / rw.hold_radius),
+            "tilt": -rw.tilt * dyn.tilt,
+            "spin": -rw.spin * math.sqrt(dyn.wx**2 + dyn.wy**2 + dyn.wz**2),
+            "speed": -rw.speed * math.sqrt(dyn.vx**2 + dyn.vy**2 + dyn.vz**2),
+            "jerk": -rw.jerk * float(np.abs(throttle - self._prev_action).sum()),
+            "crash": rw.crash if self.crash is not None else 0.0,
+        }
+        self._prev_distance = distance
+        return float(sum(terms.values())), terms
+
+    def _observation(self, r: SensorReadings) -> dict:
+        # Turn world-frame estimates into the drone's own axes using its attitude estimate.
+        vel = rotate_inverse(r.quat, r.velocity)
+        way = rotate_inverse(r.quat, r.to_waypoint)
+        scale = max(DISTANCE_SCALE, math.sqrt(way[0] ** 2 + way[1] ** 2 + way[2] ** 2))  # beyond 2 m: direction only
+        telemetry = np.array(
+            [
+                *r.up,
+                r.gyro[0] / GYRO_SCALE, r.gyro[1] / GYRO_SCALE, r.gyro[2] / GYRO_SCALE,
+                r.accel[0] / ACCEL_SCALE, r.accel[1] / ACCEL_SCALE, r.accel[2] / ACCEL_SCALE,
+                *r.motors,
+                r.battery,
+                vel[0] / VELOCITY_SCALE, vel[1] / VELOCITY_SCALE, vel[2] / VELOCITY_SCALE,
+                way[0] / scale, way[1] / scale, way[2] / scale,
+            ],
+            dtype=np.float32,
+        )  # fmt: skip
+        np.clip(telemetry, -1.0, 1.0, out=telemetry)
+        return {"camera": r.camera, "telemetry": telemetry}
+
+    def _info(self, reward_terms: dict) -> dict:
+        dyn = self.dyn
+        return {
+            "state": {  # ground truth: for plots and debugging only
+                "position": dyn.position,
+                "velocity": dyn.velocity,
+                "quat": dyn.quat,
+                "omega": dyn.omega,
+                "tilt": dyn.tilt,
+            },
+            "sensors": self.readings,
+            "distance": self.distance_to_waypoint(),
+            "crash": self.crash,
+            "landed": self.landed,
+            "reward_terms": reward_terms,
+        }

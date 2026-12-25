@@ -1,0 +1,213 @@
+"""Train the drone's neural network with PPO (reinforcement learning).
+
+    python train.py                          # 2 million steps of hover practice
+    python train.py --timesteps 500000       # a shorter run
+    python train.py --resume checkpoints/hover_latest.zip --timesteps 1000000
+
+The network starts out knowing nothing: it sends random throttles and crashes
+within a second. Every crash and every good moment nudges it, and over a few
+million tries it works out how to stay level, then how to stay put.
+
+While it runs:
+    * progress is printed, and written to logs/<run-name>/progress.csv
+    * checkpoints are saved to checkpoints/ every so often
+    * `tensorboard --logdir logs` shows live graphs
+
+What to watch: `ep_len_mean` climbing to 1200 means it survives the whole
+20-second episode; `ep_rew_mean` climbing means it is holding closer and
+steadier; `crash_rate` should fall to zero.
+"""
+
+from __future__ import annotations
+
+import argparse
+import math
+from pathlib import Path
+
+import numpy as np
+import torch
+from stable_baselines3 import PPO
+from stable_baselines3.common.callbacks import BaseCallback, CallbackList, CheckpointCallback
+from stable_baselines3.common.logger import configure
+from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv, VecMonitor, VecNormalize
+
+from env.factory import make_env
+from models import DroneFeatureExtractor
+
+CHECKPOINTS = Path("checkpoints")
+LOGS = Path("logs")
+
+
+def env_factory():
+    """Each worker process calls this to build its own copy of the simulator."""
+    return make_env()
+
+
+class EpisodeStats(BaseCallback):
+    """Adds crash rate and final distance-from-target to the training log."""
+
+    def _on_step(self) -> bool:
+        return True
+
+    def _on_rollout_end(self) -> None:
+        episodes = list(self.model.ep_info_buffer)
+        if episodes:
+            self.logger.record("rollout/crash_rate", float(np.mean([ep["crash"] is not None for ep in episodes])))
+            self.logger.record("rollout/final_distance", float(np.mean([ep["distance"] for ep in episodes])))
+
+
+class CalmDown(BaseCallback):
+    """Turns the exploration noise down toward the end of training.
+
+    PPO explores by adding random noise to every throttle command. Early on,
+    that is how it discovers what works. But the noise has a side effect on
+    this drone: the motors speed up faster than they slow down, so a jittery
+    throttle gives slightly *more* lift than a steady one. A network that
+    learned to hover with the jitter sinks about 5 cm when the jitter is
+    switched off for real flying.
+
+    So from 40% of the way through training the noise is shrunk steadily,
+    reaching ``final_std`` at 90%, and the network gets to re-learn the exact
+    hover throttle with (almost) the steady hand it will fly with.
+    """
+
+    def __init__(self, final_std: float, total_timesteps: int, start: float = 0.4, end: float = 0.9):
+        super().__init__()
+        self.final_log_std = math.log(final_std)
+        self.total, self.start, self.end = total_timesteps, start, end
+        self._first = None
+        self._initial = None
+
+    def _on_step(self) -> bool:
+        return True
+
+    def _on_rollout_start(self) -> None:
+        if self._first is None:
+            self._first = self.num_timesteps
+        progress = (self.num_timesteps - self._first) / max(1, self.total)
+        fraction = float(np.clip((progress - self.start) / (self.end - self.start), 0.0, 1.0))
+        log_std = self.model.policy.log_std  # PPO's noise level (it also adjusts this itself)
+        if fraction > 0.0:
+            if self._initial is None:
+                self._initial = log_std.detach().clone()
+            ceiling = (1.0 - fraction) * self._initial + fraction * self.final_log_std
+            with torch.no_grad():
+                log_std.copy_(torch.minimum(log_std, ceiling))  # never noisier than the schedule allows
+        self.logger.record("curriculum/noise", float(log_std.exp().mean()))
+
+
+class WindCurriculum(BaseCallback):
+    """Starts in still air and turns the wind up gradually as the drone gets better.
+
+    Wind stays at zero for the first 30% of training, rises steadily, and
+    reaches ``max_wind`` at 80%. With ``max_wind = 0`` (the default) the air
+    stays still throughout.
+    """
+
+    def __init__(self, max_wind: float, total_timesteps: int, start: float = 0.3, end: float = 0.8):
+        super().__init__()
+        self.max_wind, self.total, self.start, self.end = max_wind, total_timesteps, start, end
+        self._first = None
+
+    def _on_step(self) -> bool:
+        return True
+
+    def _on_rollout_start(self) -> None:
+        if self._first is None:
+            self._first = self.num_timesteps
+        progress = (self.num_timesteps - self._first) / max(1, self.total)
+        wind = self.max_wind * float(np.clip((progress - self.start) / (self.end - self.start), 0.0, 1.0))
+        self.training_env.env_method("set_wind_strength", wind)
+        self.logger.record("curriculum/wind", wind)
+
+
+def reward_stats_file(model_path: str) -> Path:
+    """Where the reward-rescaling statistics that belong to a saved model live."""
+    model = Path(model_path)
+    if model.stem.endswith("_steps"):  # a mid-run checkpoint: hover_250000_steps.zip
+        prefix, steps = model.stem[: -len("_steps")].rsplit("_", 1)
+        return model.with_name(f"{prefix}_vecnormalize_{steps}_steps.pkl")
+    return model.with_name(model.stem + "_vecnormalize.pkl")  # hover_latest.zip
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--timesteps", type=int, default=2_000_000)
+    parser.add_argument("--n-envs", type=int, default=12, help="simulators running in parallel")
+    parser.add_argument("--run-name", default="hover")
+    parser.add_argument("--seed", type=int, default=0)
+    parser.add_argument("--lr", type=float, default=3e-4, help="learning rate")
+    parser.add_argument("--max-wind", type=float, default=0.0, help="m/s reached by the end of the wind curriculum")
+    parser.add_argument("--final-noise", type=float, default=0.03, help="exploration noise left at the end of training")
+    parser.add_argument("--checkpoint-every", type=int, default=250_000, help="timesteps between checkpoints")
+    parser.add_argument("--resume", default="", help="continue training from this .zip")
+    args = parser.parse_args()
+
+    CHECKPOINTS.mkdir(exist_ok=True)
+    torch.set_num_threads(4)  # the simulators need the other CPU cores
+
+    make_vec = SubprocVecEnv if args.n_envs > 1 else DummyVecEnv
+    venv = VecMonitor(make_vec([env_factory] * args.n_envs), info_keywords=("crash", "distance"))
+    # Rewards range from about +1 a step to -100 for a crash. Rescaling them
+    # to a steady size makes learning much more stable. (Observations are
+    # already scaled by the environment, so they are left alone.)
+    stats_path = reward_stats_file(args.resume) if args.resume else None
+    if stats_path and stats_path.exists():
+        venv = VecNormalize.load(str(stats_path), venv)
+    else:
+        venv = VecNormalize(venv, norm_obs=False, norm_reward=True, clip_reward=10.0, gamma=0.99)
+
+    if args.resume:
+        model = PPO.load(args.resume, env=venv, device="cpu")
+    else:
+        model = PPO(
+            "MultiInputPolicy",
+            venv,
+            policy_kwargs=dict(
+                features_extractor_class=DroneFeatureExtractor,  # our CNN + MLP fusion network
+                net_arch=dict(pi=[64, 64], vf=[64, 64]),  # actor and critic heads on top of it
+                log_std_init=-1.6,  # start with gentle random exploration, not wild flailing
+            ),
+            # Big steps at first, careful ones at the end: the learning rate
+            # slides from --lr down to a tenth of it over the run.
+            learning_rate=lambda remaining: args.lr * (0.1 + 0.9 * remaining),
+            n_steps=1024,  # steps collected per simulator before each round of learning
+            batch_size=512,
+            n_epochs=4,  # times each batch of experience is reused
+            gamma=0.99,  # how far ahead it cares: about 100 steps (1.7 s)
+            gae_lambda=0.95,
+            clip_range=0.2,
+            ent_coef=0.0,
+            seed=args.seed,
+            device="cpu",
+            verbose=1,
+        )
+    model.set_logger(configure(str(LOGS / args.run_name), ["stdout", "csv", "tensorboard"]))
+
+    callbacks = CallbackList(
+        [
+            EpisodeStats(),
+            WindCurriculum(args.max_wind, args.timesteps),
+            # A resumed network has done its exploring already, so it calms down from the start.
+            CalmDown(args.final_noise, args.timesteps, start=0.0 if args.resume else 0.4, end=0.6 if args.resume else 0.9),
+            CheckpointCallback(
+                save_freq=max(1, args.checkpoint_every // args.n_envs),
+                save_path=str(CHECKPOINTS),
+                name_prefix=args.run_name,
+                save_vecnormalize=True,
+            ),
+        ]
+    )
+    try:
+        model.learn(total_timesteps=args.timesteps, callback=callbacks, reset_num_timesteps=not args.resume)
+    except KeyboardInterrupt:
+        print("\nStopped early; saving what has been learned so far.")
+    latest = CHECKPOINTS / f"{args.run_name}_latest"
+    model.save(str(latest))
+    venv.save(str(latest) + "_vecnormalize.pkl")
+    print(f"Saved {latest}.zip")
+    venv.close()
+
+
+if __name__ == "__main__":  # required on Windows, where each simulator is a separate process
+    main()

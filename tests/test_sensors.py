@@ -1,0 +1,245 @@
+"""Do the sensors report what real ones would?"""
+
+import math
+
+import numpy as np
+import pytest
+
+from env.camera import Camera
+from env.dynamics import GRAVITY, AeroParams, DroneDynamics
+from env.rotations import cross, quat_conjugate, quat_from_euler, quat_multiply
+from env.sensors import SensorNoise, SensorSuite
+from env.world import FLOOR, OBSTACLE, TARGET, WALL, World
+
+NO_AIR = AeroParams(cd_area=(0.0, 0.0, 0.0), rotor_drag=0.0, angular_damping=(0.0, 0.0, 0.0),
+                    angular_damping_quadratic=(0.0, 0.0, 0.0), ground_effect=False)
+START = (4.0, 3.0, 2.0)
+FAR_AWAY = (4.0, 3.0, 3.9)  # a waypoint the camera cannot see (overhead)
+OFF = (0.0, 0.0, 0.0, 0.0)
+DT = 1 / 60
+
+
+def rig(noise=None, aero=None, **start):
+    dyn = DroneDynamics(aero=aero) if aero else DroneDynamics()
+    dyn.reset(start.pop("position", START), **start)
+    suite = SensorSuite(noise or SensorNoise.none())
+    rng = np.random.default_rng(0)
+    suite.reset(dyn, rng)
+    return dyn, suite, World(), rng
+
+
+def angle_between(q1, q2) -> float:
+    """Size of the rotation (rad) that separates two attitudes."""
+    w = abs(quat_multiply(quat_conjugate(q1), q2)[0])
+    return 2.0 * math.acos(min(1.0, w))
+
+
+# ---------------------------------------------------------------- accelerometer
+def test_accelerometer_reads_one_g_upward_in_a_level_hover():
+    dyn, suite, world, rng = rig()
+    r = suite.read(dyn, world, FAR_AWAY, DT, rng)
+    assert r.accel == pytest.approx((0.0, 0.0, GRAVITY), abs=0.01)
+
+
+def test_accelerometer_reads_zero_in_free_fall():
+    dyn, suite, world, rng = rig(aero=NO_AIR, rotor_speed=OFF)
+    r = suite.read(dyn, world, FAR_AWAY, DT, rng)
+    assert r.accel == pytest.approx((0.0, 0.0, 0.0), abs=1e-9)
+
+
+def test_accelerometer_cannot_feel_tilt_in_flight():
+    """It feels thrust, not gravity, and thrust always points along the drone's own "up".
+
+    This is why a drone cannot find level from its accelerometer alone: it
+    needs the gyro and a filter (the AHRS).
+    """
+    dyn, suite, world, rng = rig(quat=quat_from_euler(0.5, 0.0, 0.0))
+    r = suite.read(dyn, world, FAR_AWAY, DT, rng)
+    assert abs(r.accel[0]) < 0.05 and abs(r.accel[1]) < 0.05
+    assert r.accel[2] == pytest.approx(GRAVITY, rel=0.02)
+
+
+def test_accelerometer_feels_spin_because_it_is_off_centre():
+    dyn, suite, world, rng = rig(aero=NO_AIR, rotor_speed=OFF, omega=(10.0, 0.0, 0.0))
+    r = suite.read(dyn, world, FAR_AWAY, DT, rng)
+    arm = dyn.airframe.from_com(*dyn.airframe.imu_pos)
+    expected = np.add(cross(dyn.alpha, arm), cross(dyn.omega, cross(dyn.omega, arm)))
+    assert r.accel == pytest.approx(tuple(expected), abs=1e-9)
+    assert r.accel[2] == pytest.approx(-(10.0**2) * arm[2], abs=0.05)  # centripetal: omega^2 * r, toward the axis
+    assert abs(r.accel[2]) > 1.0
+
+
+# ---------------------------------------------------------------- gyroscope
+def test_perfect_gyro_reports_the_body_rates():
+    dyn, suite, world, rng = rig(omega=(0.5, -1.0, 2.0))
+    r = suite.read(dyn, world, FAR_AWAY, DT, rng)
+    assert r.gyro == pytest.approx((0.5, -1.0, 2.0))
+
+
+def test_real_gyro_has_bias_and_noise():
+    noise = SensorNoise()
+    dyn, suite, world, rng = rig(noise=noise)
+    samples = np.array([suite.read(dyn, world, FAR_AWAY, DT, rng).gyro for _ in range(3000)])
+    assert samples.std(axis=0) == pytest.approx([noise.gyro_noise] * 3, rel=0.15)
+    bias = samples.mean(axis=0)
+    assert np.all(np.abs(bias) < 4 * noise.gyro_bias)
+    assert np.any(np.abs(bias) > 0.0005)  # the drone is perfectly still, yet the gyro says it is turning
+
+
+# ---------------------------------------------------------------- AHRS
+def test_ahrs_follows_a_tumbling_drone():
+    dyn, suite, world, rng = rig(aero=NO_AIR, rotor_speed=OFF, position=(4.0, 3.0, 3.5), omega=(2.0, -1.5, 1.0))
+    for _ in range(40):
+        dyn.step(OFF, DT)
+        dyn.refresh_accelerations()
+        r = suite.read(dyn, world, FAR_AWAY, DT, rng)
+    assert dyn.tilt > 0.5
+    assert angle_between(r.quat, dyn.quat) < math.radians(1.5)  # small lag: it integrates one sample behind
+
+
+def test_ahrs_does_not_drift_even_though_the_gyro_is_biased():
+    """Integrating the biased gyro alone would be about 6 degrees off after 20 s."""
+    dyn, suite, world, rng = rig(noise=SensorNoise())
+    worst = 0.0
+    for _ in range(20 * 60):
+        r = suite.read(dyn, world, FAR_AWAY, DT, rng)
+        worst = max(worst, angle_between(r.quat, dyn.quat))
+    assert worst < math.radians(2.5)
+    assert worst > 0.0
+
+
+def test_readings_report_which_way_is_up():
+    dyn, suite, world, rng = rig(quat=quat_from_euler(0.3, 0.0, 1.2))
+    r = suite.read(dyn, world, FAR_AWAY, DT, rng)
+    assert r.euler == pytest.approx((0.3, 0.0, 1.2), abs=1e-6)
+    # Leaning right (+roll): true "up" now leans toward the drone's left (+y).
+    assert r.up == pytest.approx((0.0, math.sin(0.3), math.cos(0.3)), abs=1e-6)
+
+
+# ---------------------------------------------------------------- the rest
+def test_velocity_position_motors_and_battery():
+    dyn, suite, world, rng = rig(velocity=(1.0, -0.5, 0.25))
+    r = suite.read(dyn, world, (5.0, 3.5, 2.0), DT, rng)
+    assert r.velocity == pytest.approx((1.0, -0.5, 0.25))
+    assert r.to_waypoint == pytest.approx((1.0, 0.5, 0.0))
+    assert r.motors == pytest.approx(dyn.hover_trim())
+    assert r.battery == pytest.approx(1.0)
+    assert 15.5 < r.voltage < 16.8  # a 4-cell pack, sagging a little under hover load
+
+
+def test_noisy_sensors_are_noisy_but_unbiased_for_velocity():
+    noise = SensorNoise()
+    dyn, suite, world, rng = rig(noise=noise, velocity=(1.0, 0.0, 0.0))
+    samples = np.array([suite.read(dyn, world, FAR_AWAY, DT, rng).velocity for _ in range(2000)])
+    assert samples.mean(axis=0) == pytest.approx((1.0, 0.0, 0.0), abs=0.01)
+    assert samples.std(axis=0) == pytest.approx([noise.flow_noise] * 3, rel=0.15)
+
+
+# ---------------------------------------------------------------- camera
+def picture(dyn, suite, world, target=FAR_AWAY, rng=None):
+    lens, basis = suite.camera_pose(dyn)
+    image = suite.camera.render(world, lens, basis, target, rng, 0.0)
+    return image, suite.camera.decode(image)
+
+
+def test_camera_image_has_the_promised_shape():
+    dyn, suite, world, rng = rig()
+    image, _ = picture(dyn, suite, world)
+    assert image.shape == (32, 32, 3) and image.dtype == np.uint8
+
+
+def test_level_camera_sees_wall_above_and_floor_below():
+    dyn, suite, world, rng = rig()
+    _, (distance, kind) = picture(dyn, suite, world)
+    assert (kind[0] == WALL).all()  # top row of the picture
+    assert (kind[-1] == FLOOR).all()  # bottom row
+    assert distance[-1].mean() < distance[0].mean()  # the floor below is closer than the far wall
+
+
+def test_camera_looks_where_the_nose_points():
+    """Facing east the far wall is 4 m away; turned to face north it is 3 m away."""
+    east, suite, world, _ = rig()
+    _, (d_east, _) = picture(east, suite, world)
+    north, suite, world, _ = rig(quat=quat_from_euler(0.0, 0.0, math.pi / 2))
+    _, (d_north, _) = picture(north, suite, world)
+    assert d_north[0].min() < d_east[0].min() - 0.5
+
+
+def test_pitching_the_nose_down_shows_more_floor():
+    level, suite, world, _ = rig()
+    _, (_, kind_level) = picture(level, suite, world)
+    down, suite, world, _ = rig(quat=quat_from_euler(0.0, 0.4, 0.0))
+    _, (_, kind_down) = picture(down, suite, world)
+    assert (kind_down == FLOOR).sum() > (kind_level == FLOOR).sum() + 50
+
+
+def test_obstacles_show_up_and_nearer_means_brighter():
+    dyn, suite, world, _ = rig()
+    world.add_obstacle(6.0, 2.5, 0.0, 6.5, 3.5, 4.0)  # a pillar 2 m ahead
+    far_image, (far_distance, kind) = picture(dyn, suite, world)
+    assert (kind == OBSTACLE).sum() > 30
+    seen = kind == OBSTACLE
+    assert far_distance[seen].min() == pytest.approx(6.0 - 4.108, abs=0.15)
+
+    near_world = World()
+    near_world.add_obstacle(5.0, 2.5, 0.0, 5.5, 3.5, 4.0)  # the same pillar 1 m ahead
+    near_image, (_, near_kind) = picture(dyn, suite, near_world)
+    assert near_image[near_kind == OBSTACLE].max() > far_image[seen].max()
+    assert (near_kind == OBSTACLE).sum() > seen.sum()  # and it fills more of the picture
+
+
+def test_camera_cannot_see_behind_itself_or_through_things():
+    dyn, suite, world, _ = rig()
+    world.add_obstacle(1.0, 2.5, 0.0, 1.5, 3.5, 4.0)  # behind the drone
+    _, (_, kind) = picture(dyn, suite, world)
+    assert (kind == OBSTACLE).sum() == 0
+
+    target = (6.0, 3.0, 1.2)  # ahead and below: in view
+    _, (_, kind) = picture(dyn, suite, world, target)
+    assert (kind == TARGET).sum() >= 1
+    world.add_obstacle(4.8, 2.0, 0.0, 5.2, 4.0, 4.0)  # now put a wall in the way
+    _, (_, kind) = picture(dyn, suite, world, target)
+    assert (kind == TARGET).sum() == 0
+
+
+def test_decoding_the_picture_recovers_distance_and_surface_type():
+    """A map can be rebuilt from the image alone: this is what the mapper will rely on."""
+    dyn, suite, world, _ = rig(quat=quat_from_euler(0.1, 0.2, 0.7))
+    world.add_obstacle(5.0, 3.5, 0.0, 5.8, 4.3, 2.5)
+    lens, basis = suite.camera_pose(dyn)
+    target = (5.0, 3.2, 1.5)
+    image = suite.camera.render(world, lens, basis, target, None, 0.0)
+    distance, kind = suite.camera.decode(image)
+    true_distance, true_kind = world.raycast(np.array(lens), suite.camera.ray_directions(basis), target)
+    true_distance, true_kind = true_distance.reshape(32, 32), true_kind.reshape(32, 32)
+    in_range = true_distance < suite.camera.params.max_range
+    assert in_range.mean() > 0.9
+    assert np.abs(distance - true_distance)[in_range].max() < 0.05  # limited only by 8-bit brightness steps
+    assert (kind == true_kind)[in_range].mean() > 0.99
+    assert {OBSTACLE, FLOOR, WALL, TARGET} <= set(np.unique(kind).tolist())
+
+
+def test_pixels_can_be_placed_back_in_the_world():
+    """distance + ray direction + lens position = the 3D point each pixel is looking at."""
+    dyn, suite, world, _ = rig(quat=quat_from_euler(0.0, 0.3, -0.4))
+    lens, basis = suite.camera_pose(dyn)
+    image = suite.camera.render(world, lens, basis, None, None, 0.0)
+    distance, kind = suite.camera.decode(image)
+    points = np.array(lens) + suite.camera.ray_directions(basis) * distance.reshape(-1, 1)
+    floor = (kind == FLOOR).reshape(-1) & np.isfinite(distance).reshape(-1)
+    assert floor.sum() > 100
+    assert np.abs(points[floor, 2]).max() < 0.05  # every "floor" pixel really lands on the floor (z = 0)
+
+
+def test_camera_is_slower_than_the_control_loop():
+    dyn, suite, world, rng = rig()
+    frames = [suite.read(dyn, world, FAR_AWAY, DT, rng).camera for _ in range(4)]
+    assert frames[0] is frames[1] and frames[2] is frames[3]  # 30 pictures a second, 60 control steps
+    assert frames[1] is not frames[2]
+
+
+def test_camera_basis_is_tilted_down_by_the_mounting_angle():
+    basis = Camera.basis((1.0, 0.0, 0.0, 0.0), math.radians(30.0))
+    assert basis[0] == pytest.approx((math.cos(math.radians(30)), 0.0, -0.5))  # forward: ahead and down
+    assert basis[1] == pytest.approx((0.0, -1.0, 0.0))  # right
+    assert np.allclose(basis @ basis.T, np.eye(3))

@@ -1,0 +1,220 @@
+"""Does the classical flight controller keep the drone steady in still air?
+
+These fly the whole stack: sensors (with noise) -> controller -> motors -> physics.
+"""
+
+import math
+
+import numpy as np
+import pytest
+
+from controllers import FlightController
+from env import DroneEnv, EnvConfig
+from env.dynamics import MotorParams
+from env.rotations import euler_from_quat
+from env.sensors import SensorNoise
+
+CALM = dict(euler=(0.0, 0.0, 0.0), omega=(0.0, 0.0, 0.0), velocity=(0.0, 0.0, 0.0))
+
+
+def fly(env, seconds, seed=0, options=None, before_step=None, yaw_rate=0.0):
+    """Fly position-hold and return per-step arrays of distance (m), tilt (rad) and yaw (rad)."""
+    env.reset(seed=seed, options=options)
+    controller = FlightController.for_drone(env.dyn)
+    log = []
+    for i in range(int(seconds * 60)):
+        if before_step:
+            before_step(i, env)
+        action = controller.hold_position(env.readings, env.dt, yaw_rate)
+        _, _, terminated, _, info = env.step(np.array(action, dtype=np.float32))
+        assert not terminated, f"crashed ({info['crash']}) after {i / 60:.2f} s"
+        log.append((info["distance"], info["state"]["tilt"], euler_from_quat(info["state"]["quat"])[2]))
+    return np.array(log).T
+
+
+def settle_time(distance, within=0.1):
+    away = np.flatnonzero(distance > within)
+    return (away[-1] + 1) / 60 if len(away) else 0.0
+
+
+@pytest.fixture(scope="module")
+def env():
+    return DroneEnv(EnvConfig(num_obstacles=0))
+
+
+# ---------------------------------------------------------------- the day-1 goal
+@pytest.mark.parametrize("seed", range(10))
+def test_steadies_itself_from_a_random_tumbling_start(env, seed):
+    distance, tilt, _ = fly(env, 10, seed=seed)
+    assert settle_time(distance) < 4.0
+    assert distance[-120:].max() < 0.05  # within 5 cm for the last two seconds
+    assert np.degrees(tilt[-120:].max()) < 2.5
+
+
+def test_recovers_from_a_violent_start(env):
+    start = dict(
+        target=(4, 3, 2), position=(4, 3, 2.3), euler=(0.9, -0.7, 2.0), omega=(4, -3, 2), velocity=(1.5, -1, -1)
+    )
+    distance, tilt, _ = fly(env, 8, options=start)
+    assert np.degrees(tilt.max()) > 50  # it really did start badly
+    assert settle_time(distance) < 4.5
+    assert distance[-60:].max() < 0.05
+
+
+def test_recovers_from_lying_almost_on_its_side(env):
+    start = dict(CALM, target=(4, 3, 2.5), position=(4, 3, 2.5), euler=(1.4, 0.0, 0.0))  # 80 degrees of roll
+    distance, tilt, _ = fly(env, 8, options=start)
+    assert distance[-60:].max() < 0.05 and np.degrees(tilt[-60:].max()) < 2.5
+
+
+def test_recovers_from_a_knock(env):
+    def knock(i, env):
+        if i == 180:
+            env.dyn.apply_impulse(dv=(1.5, -1.0, 0.5), domega=(4.0, -3.0, 2.0))
+
+    distance, tilt, _ = fly(env, 10, options=dict(CALM, target=(4, 3, 2), position=(4, 3, 2)), before_step=knock)
+    assert distance[170:180].max() < 0.05  # steady before
+    assert distance[180:300].max() > 0.2  # properly disturbed
+    assert distance[-120:].max() < 0.05  # steady again
+
+
+def test_flies_to_a_new_waypoint(env):
+    def hop(i, env):
+        if i == 120:
+            env.set_waypoint(5.0, 2.0, 2.5)
+
+    distance, tilt, _ = fly(env, 9, options=dict(CALM, target=(3, 3, 2), position=(3, 3, 2)), before_step=hop)
+    assert distance[120] > 2.0
+    assert distance[120 + 300 :].max() < 0.15  # there within five seconds
+    assert distance[-60:].max() < 0.04
+    assert np.degrees(tilt.max()) < 35
+
+
+def test_holds_its_heading(env):
+    _, _, yaw = fly(env, 6, options=dict(CALM, target=(4, 3, 2), position=(4, 3, 2), euler=(0.0, 0.0, 1.0)))
+    assert np.abs(yaw - 1.0).max() < 0.05
+
+
+def test_turns_on_command_without_drifting_off(env):
+    distance, _, yaw = fly(env, 4, options=dict(CALM, target=(4, 3, 2), position=(4, 3, 2)), yaw_rate=1.0)
+    turned = np.unwrap(yaw)[-1]
+    assert 3.2 < turned < 4.1  # 1 rad/s for 4 s, trailing the command slightly
+    assert distance.max() < 0.1
+
+
+def test_copes_with_sluggish_motors():
+    """Motors twice as slow as the controller was tuned for: a check on stability margin."""
+    slow = DroneEnv(EnvConfig(num_obstacles=0, motor=MotorParams(tau_spool_up=0.09, tau_spool_down=0.14)))
+    distance, tilt, _ = fly(slow, 10, seed=1)
+    assert distance[-120:].max() < 0.05
+    assert np.degrees(tilt[-120:].max()) < 3.0
+
+
+def test_holds_within_a_millimetre_with_perfect_sensors():
+    """Whatever error is left with real sensors comes from sensor noise, not from the controller."""
+    perfect = DroneEnv(EnvConfig(num_obstacles=0, noise=SensorNoise.none()))
+    distance, _, _ = fly(perfect, 12, seed=2)
+    assert distance[-60:].max() < 0.001
+
+
+# ---------------------------------------------------------------- stabilise mode
+def lean(env, roll, pitch, yaw=0.0):
+    """Hover level for 2 s, then hold a lean for 1 s. Returns the drone and its change in velocity.
+
+    The level hover first gives the controller time to trim out the drone's
+    nose-heaviness, so what we measure afterwards is the effect of the lean alone.
+    """
+    env.reset(seed=0, options=dict(CALM, target=(4, 3, 2), position=(4, 3, 2), euler=(0.0, 0.0, yaw)))
+    controller = FlightController.for_drone(env.dyn)
+
+    def hold(roll, pitch, steps):
+        for _ in range(steps):
+            env.step(np.array(controller.fly_tilt(env.readings, roll, pitch, 0.0, 0.0, env.dt), dtype=np.float32))
+        return env.dyn.velocity
+
+    before = hold(0.0, 0.0, 120)
+    after = hold(roll, pitch, 60)
+    return env.dyn, tuple(a - b for a, b in zip(after, before))
+
+
+def test_leaning_forward_flies_forward(env):
+    dyn, (dvx, dvy, dvz) = lean(env, 0.0, 0.2)
+    assert dyn.euler[1] == pytest.approx(0.2, abs=0.04)
+    assert dvx > 0.8 and abs(dvy) < 0.15
+    assert abs(dvz) < 0.3  # it adds thrust to make up for the lean, so it does not sink
+
+
+def test_leaning_right_flies_right(env):
+    dyn, (dvx, dvy, _) = lean(env, 0.2, 0.0)
+    assert dyn.euler[0] == pytest.approx(0.2, abs=0.04)
+    assert dvy < -0.8 and abs(dvx) < 0.15  # +y is left
+
+
+def test_forward_means_wherever_the_nose_points(env):
+    _, (dvx, dvy, _) = lean(env, 0.0, 0.2, yaw=math.pi / 2)  # facing north
+    assert dvy > 0.8 and abs(dvx) < 0.15
+
+
+def test_letting_go_of_the_sticks_levels_the_drone(env):
+    start = dict(target=(4, 3, 2), position=(4, 3, 2.5), euler=(0.5, -0.4, 0.3), omega=(2, 2, 1), velocity=(0, 0, 0))
+    env.reset(seed=0, options=start)
+    controller = FlightController.for_drone(env.dyn)
+    for _ in range(120):
+        env.step(np.array(controller.fly_tilt(env.readings, 0.0, 0.0, 0.0, 0.0, env.dt), dtype=np.float32))
+    assert math.degrees(env.dyn.tilt) < 2.0
+    assert abs(env.dyn.vz) < 0.15
+
+
+# ---------------------------------------------------------------- mixer
+@pytest.fixture()
+def controller(env):
+    env.reset(seed=0)
+    return FlightController.for_drone(env.dyn)
+
+
+def test_mixer_pure_thrust_is_shared_equally(controller):
+    throttles = controller.mix(8.0, (0.0, 0.0, 0.0), controller.full_voltage)
+    assert throttles == pytest.approx([math.sqrt(2.0 / controller.max_thrust)] * 4)
+
+
+def test_mixer_torques_go_to_the_right_motors(controller):
+    """Motor order: 1 front-right, 2 rear-left, 3 front-left, 4 rear-right."""
+    volts = controller.full_voltage
+    m1, m2, m3, m4 = controller.mix(8.0, (0.05, 0.0, 0.0), volts)  # roll right: left side up
+    assert m2 > m1 and m3 > m4 and m2 == pytest.approx(m3) and m1 == pytest.approx(m4)
+    m1, m2, m3, m4 = controller.mix(8.0, (0.0, 0.05, 0.0), volts)  # nose down: rear up
+    assert m2 > m1 and m4 > m3 and m2 == pytest.approx(m4) and m1 == pytest.approx(m3)
+    m1, m2, m3, m4 = controller.mix(8.0, (0.0, 0.0, 0.01), volts)  # turn left: clockwise pair (3, 4) up
+    assert m3 > m1 and m4 > m2 and m3 == pytest.approx(m4) and m1 == pytest.approx(m2)
+
+
+def test_mixer_output_produces_the_requested_thrust_and_torque(controller, env):
+    """Feed the mixer's answer through the motor model and check we get back what we asked for."""
+    wanted_thrust, wanted = 8.5, (0.04, -0.03, 0.008)
+    throttles = controller.mix(wanted_thrust, wanted, controller.full_voltage)
+    thrusts = [controller.max_thrust * t * t for t in throttles]
+    assert sum(thrusts) == pytest.approx(wanted_thrust)
+    rotors = env.dyn.airframe.rotors
+    assert sum(r.y * t for r, t in zip(rotors, thrusts)) == pytest.approx(wanted[0])
+    assert sum(-r.x * t for r, t in zip(rotors, thrusts)) == pytest.approx(wanted[1])
+    assert sum(-r.spin * controller.torque_coeff * t for r, t in zip(rotors, thrusts)) == pytest.approx(wanted[2])
+
+
+def test_mixer_never_asks_for_the_impossible(controller):
+    for thrust, torque in [(0.0, (0.5, 0.5, 0.1)), (40.0, (-0.5, 0.3, -0.1)), (9.0, (3.0, -3.0, 1.0))]:
+        throttles = controller.mix(thrust, torque, 14.0)
+        assert all(0.0 <= t <= 1.0 for t in throttles)
+
+
+def test_mixer_keeps_attitude_authority_when_thrust_is_maxed(controller, env):
+    """Asked for far too much thrust *and* a roll, it gives up thrust, not the roll."""
+    throttles = controller.mix(100.0, (0.1, 0.0, 0.0), controller.full_voltage)
+    thrusts = [controller.max_thrust * t * t for t in throttles]
+    assert max(throttles) == pytest.approx(1.0)
+    assert sum(r.y * t for r, t in zip(env.dyn.airframe.rotors, thrusts)) == pytest.approx(0.1)  # the full roll torque
+
+
+def test_mixer_compensates_for_a_sagging_battery(controller):
+    fresh = controller.mix(8.0, (0.0, 0.0, 0.0), controller.full_voltage)
+    tired = controller.mix(8.0, (0.0, 0.0, 0.0), 0.9 * controller.full_voltage)
+    assert tired[0] == pytest.approx(fresh[0] / 0.9)

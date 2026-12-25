@@ -1,0 +1,501 @@
+"""Does the flying game follow its own rules: take off, stay stable, land, score, crash?"""
+
+import math
+import os
+
+import numpy as np
+import pygame
+import pytest
+
+from play_manual import (
+    CRASHED,
+    EASY,
+    FLYING,
+    GAME_OVER,
+    LANDED,
+    MANUAL,
+    MAX_LEAD,
+    MODE_KEYS,
+    MOUSE_TURN,
+    PAD_RADIUS,
+    SPORT,
+    TURN_RATE,
+    App,
+    Controls,
+    Game,
+    demo_pilot,
+    read_controls,
+)
+
+HANDS_OFF = Controls()
+
+
+def play(game, controls, seconds):
+    for _ in range(int(round(seconds * 60))):
+        game.update(controls)
+        if game.state in (CRASHED, GAME_OVER):
+            break
+
+
+def airborne(mode=EASY, seed=1):
+    """A game with the drone already hovering about a metre up, in an empty room."""
+    game = Game(seed=seed, obstacles=0, mode=mode)
+    play(game, Controls(up=1), 0.8)
+    play(game, HANDS_OFF, 1.5)
+    assert game.state == FLYING and game.env.dyn.z > 0.6
+    return game
+
+
+def toward_the_middle(game):
+    """Controls that fly the drone flat out toward the middle of the room, whichever way it is facing."""
+    dyn = game.env.dyn
+    dx, dy, yaw = 4.0 - dyn.x, 3.0 - dyn.y, dyn.euler[2]
+    ahead = math.cos(yaw) * dx + math.sin(yaw) * dy
+    leftward = -math.sin(yaw) * dx + math.cos(yaw) * dy
+    size = math.hypot(ahead, leftward)
+    return Controls(forward=ahead / size, right=-leftward / size)
+
+
+# ---------------------------------------------------------------- the start
+def test_starts_standing_on_a_pad_with_the_motors_off():
+    game = Game(seed=3)
+    dyn = game.env.dyn
+    assert game.state == LANDED and game.env.landed
+    assert max(dyn.n) == 0.0 and dyn.z == pytest.approx(dyn.rest_height)
+    assert (dyn.x, dyn.y) == pytest.approx(game.home)
+    play(game, HANDS_OFF, 2.0)  # nothing happens until the pilot asks
+    assert game.state == LANDED and max(dyn.cmd) == 0.0
+    assert dyn.z == pytest.approx(dyn.rest_height, abs=2e-3)
+
+
+@pytest.mark.parametrize("seed", range(6))
+def test_the_target_pad_is_on_clear_floor_and_a_real_flight_away(seed):
+    game = Game(seed=seed, obstacles=6)
+    width, depth, _ = game.env.world.size
+    x, y = game.pad
+    assert PAD_RADIUS < x < width - PAD_RADIUS and PAD_RADIUS < y < depth - PAD_RADIUS
+    assert math.hypot(x - game.home[0], y - game.home[1]) >= 1.2
+    for x0, y0, z0, x1, y1, _ in game.env.world.obstacles.tolist():
+        over_the_pad = x0 - PAD_RADIUS < x < x1 + PAD_RADIUS and y0 - PAD_RADIUS < y < y1 + PAD_RADIUS
+        assert not (over_the_pad and z0 < 1.6)
+    assert game.env.waypoint == pytest.approx((x, y, 0.0))  # the drone's sensors point at the pad
+
+
+# ---------------------------------------------------------------- the keys
+def test_keys_map_to_controls():
+    assert read_controls(set()) == Controls()
+    assert read_controls({pygame.K_w}).forward == 1
+    assert read_controls({pygame.K_s}).forward == -1
+    assert read_controls({pygame.K_d}).right == 1
+    assert read_controls({pygame.K_a}).right == -1
+    assert read_controls({pygame.K_SPACE}).up == 1
+    assert read_controls({pygame.K_LSHIFT}).up == -1
+    assert read_controls({pygame.K_RSHIFT}).up == -1
+    assert read_controls({pygame.K_LCTRL}).up == -1
+    assert read_controls({pygame.K_SPACE, pygame.K_LSHIFT}).up == 0
+    assert read_controls({pygame.K_q}).turn == 1  # left
+    assert read_controls({pygame.K_e}).turn == -1
+    assert read_controls({pygame.K_LEFT}).turn == 1 and read_controls({pygame.K_RIGHT}).turn == -1
+    assert read_controls(set(), mouse_dx=5).turn_by < 0  # mouse to the right turns right
+    assert read_controls(set(), mouse_dx=-100).turn_by == pytest.approx(math.radians(100 * MOUSE_TURN))
+    assert read_controls(set(), mouse_dx=100, mouse_turn=0.3).turn_by == pytest.approx(-math.radians(30))
+    assert read_controls({pygame.K_w, pygame.K_d, pygame.K_SPACE}) == Controls(forward=1, right=1, up=1)
+
+
+def test_the_unstabilised_mode_is_not_on_any_key():
+    assert set(MODE_KEYS.values()) == {EASY, SPORT}
+
+
+# ---------------------------------------------------------------- flying: the flight controller does the stabilising
+def test_space_takes_off():
+    game = Game(seed=1, obstacles=0)
+    play(game, Controls(up=1), 1.0)
+    dyn = game.env.dyn
+    assert game.state == FLYING and dyn.feet_on_ground == 0
+    assert 0.6 < dyn.z < 1.6 and dyn.vz == pytest.approx(1.5, abs=0.3)
+    assert dyn.tilt < math.radians(5)
+
+
+@pytest.mark.parametrize("mode", [EASY, SPORT])
+def test_hands_off_it_stays_level_and_stops_climbing(mode):
+    game = airborne(mode)
+    dyn = game.env.dyn
+    height = dyn.z
+    worst_tilt = 0.0
+    for _ in range(300):
+        game.update(HANDS_OFF)
+        worst_tilt = max(worst_tilt, dyn.tilt)
+    assert game.state == FLYING
+    assert worst_tilt < math.radians(3)
+    assert abs(dyn.z - height) < 0.1 and abs(dyn.vz) < 0.1
+
+
+def test_easy_mode_holds_its_position_with_hands_off():
+    game = airborne(EASY)
+    start = np.array(game.env.dyn.position)
+    play(game, HANDS_OFF, 10.0)
+    assert np.linalg.norm(np.array(game.env.dyn.position) - start) < 0.08
+    assert np.linalg.norm(game.env.dyn.velocity) < 0.1
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_easy_mode_recovers_by_itself_from_a_knock(seed):
+    game = airborne(EASY, seed)
+    dyn = game.env.dyn
+    start = np.array(dyn.position)
+    dyn.apply_impulse(dv=(1.2, -1.0, 0.4), domega=(4.0, -3.0, 3.0))
+    play(game, HANDS_OFF, 4.0)
+    assert game.state == FLYING
+    assert dyn.tilt < math.radians(3) and np.linalg.norm(dyn.velocity) < 0.15
+    assert np.linalg.norm(np.array(dyn.position) - start) < 0.15  # and it came back to where it was
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_sport_mode_levels_itself_after_a_knock(seed):
+    game = airborne(SPORT, seed)
+    dyn = game.env.dyn
+    dyn.apply_impulse(domega=(4.0, -3.0, 3.0))
+    play(game, HANDS_OFF, 2.0)
+    assert game.state == FLYING and dyn.tilt < math.radians(3)
+    assert math.sqrt(dyn.wx**2 + dyn.wy**2 + dyn.wz**2) < 0.3
+
+
+def test_w_flies_where_the_nose_points_and_letting_go_stops_it():
+    game = airborne(EASY)
+    dyn = game.env.dyn
+    yaw = dyn.euler[2]
+    start = np.array(dyn.position)
+    play(game, Controls(forward=1), 0.8)
+    moved = np.array(dyn.position) - start
+    along_nose = moved[0] * math.cos(yaw) + moved[1] * math.sin(yaw)
+    sideways = -moved[0] * math.sin(yaw) + moved[1] * math.cos(yaw)
+    assert along_nose > 0.5 and abs(sideways) < 0.1 and abs(moved[2]) < 0.15
+    play(game, HANDS_OFF, 2.0)
+    assert math.hypot(dyn.vx, dyn.vy) < 0.15 and dyn.tilt < math.radians(3)
+
+
+def test_d_slides_right_and_q_turns_left():
+    game = airborne(EASY)
+    dyn = game.env.dyn
+    yaw = dyn.euler[2]
+    start = np.array(dyn.position)
+    play(game, Controls(right=1), 0.6)
+    moved = np.array(dyn.position) - start
+    assert -moved[0] * math.sin(yaw) + moved[1] * math.cos(yaw) < -0.25  # to the drone's right
+    play(game, HANDS_OFF, 1.5)
+    yaw = dyn.euler[2]
+    play(game, Controls(turn=1), 0.5)
+    play(game, HANDS_OFF, 1.0)
+    turned = math.atan2(math.sin(dyn.euler[2] - yaw), math.cos(dyn.euler[2] - yaw))
+    assert turned == pytest.approx(math.radians(55), abs=math.radians(10))  # anticlockwise seen from above
+
+
+def test_sport_mode_leans_only_as_far_as_it_is_told():
+    game = airborne(SPORT)
+    worst = 0.0
+    for _ in range(40):
+        game.update(toward_the_middle(game))
+        worst = max(worst, game.env.dyn.tilt)
+    assert math.radians(15) < worst < math.radians(32)
+
+
+# ---------------------------------------------------------------- landing
+@pytest.mark.parametrize("mode", [EASY, SPORT])
+def test_holding_shift_lands_and_stops_the_motors(mode):
+    game = airborne(mode)
+    dyn = game.env.dyn
+    play(game, Controls(up=-1), 4.0)
+    assert game.state == LANDED and game.env.crash is None
+    play(game, Controls(up=-1), 0.5)
+    assert max(dyn.cmd) == 0.0 and max(dyn.n) < 0.05  # motors off and spun down
+    assert dyn.z == pytest.approx(dyn.rest_height, abs=3e-3) and dyn.tilt < math.radians(1)
+    assert game.message[0] == "LANDED"  # a landing, but not on the pad: no points
+    assert game.score == 0 and game.drones == 3
+
+
+def test_easy_mode_touches_down_gently():
+    game = airborne(EASY)
+    play(game, Controls(up=-1), 4.0)
+    assert game.state == LANDED
+    assert 0.0 < game.env.touchdown_speed < 0.9  # full descent rate is 1.5 m/s: it slowed itself down
+
+
+def test_space_takes_off_again_after_landing():
+    game = airborne(EASY)
+    play(game, Controls(up=-1), 4.0)
+    assert game.state == LANDED
+    play(game, Controls(up=1), 1.0)
+    assert game.state == FLYING and game.env.dyn.z > 0.6
+
+
+def test_landing_on_the_pad_scores_and_sets_a_new_pad():
+    game = Game(seed=1, obstacles=0)
+    first_pad = game.pad
+    for _ in range(20 * 60):
+        game.update(demo_pilot(game))
+        if game.deliveries:
+            break
+    assert game.deliveries == 1 and game.state == LANDED
+    assert 100 < game.score <= 250 and game.best == game.score
+    assert game.message[0].startswith("DELIVERED")
+    assert game.home == first_pad and game.pad != first_pad  # the pad you landed on is now home
+    dyn = game.env.dyn
+    assert math.hypot(dyn.x - first_pad[0], dyn.y - first_pad[1]) < PAD_RADIUS
+
+
+def test_a_whole_minute_of_deliveries_without_a_crash():
+    game = Game(seed=2, obstacles=0)
+    for _ in range(60 * 60):
+        game.update(demo_pilot(game))
+    assert game.deliveries >= 5 and game.drones == 3
+    assert np.isfinite(game.env.dyn.position).all()
+
+
+# ---------------------------------------------------------------- crashing
+def fly_into_a_wall(game):
+    play(game, Controls(up=1), 1.0)
+    for _ in range(600):
+        game.update(Controls(up=1))  # straight up into the ceiling
+        if game.state in (CRASHED, GAME_OVER):
+            return
+    raise AssertionError("never reached the ceiling")
+
+
+def test_a_crash_costs_a_drone_and_r_brings_out_the_next_one():
+    game = Game(seed=1, obstacles=3)
+    home, pad, room = game.home, game.pad, game.env.world.obstacles.copy()
+    fly_into_a_wall(game)
+    assert game.state == CRASHED and game.drones == 2 and game.env.crash == "boundary"
+    assert game.banner()[0] == "CRASHED: hit a wall"
+    frozen = game.env.dyn.position
+    play(game, Controls(up=1), 0.5)
+    assert game.env.dyn.position == frozen  # nothing moves until R is pressed
+
+    game.respawn()
+    dyn = game.env.dyn
+    assert game.state == LANDED and game.env.crash is None and game.drones == 2
+    assert (dyn.x, dyn.y) == pytest.approx(home) and game.pad == pad
+    assert np.array_equal(game.env.world.obstacles, room)  # same room
+    assert game.env.waypoint == pytest.approx((*pad, 0.0))
+
+
+def test_game_over_after_the_last_drone_then_a_fresh_game():
+    game = Game(seed=1, obstacles=0, drones=2)
+    fly_into_a_wall(game)
+    game.respawn()
+    fly_into_a_wall(game)
+    assert game.state == GAME_OVER and game.drones == 0
+    assert game.banner()[0].startswith("GAME OVER")
+    game.respawn()
+    assert game.state == LANDED and game.drones == 2 and game.score == 0
+
+
+def test_falling_out_of_the_sky_is_a_hard_landing():
+    game = airborne(EASY)
+    game.set_mode(MANUAL)  # no flight controller...
+    game.throttle = 0.0  # ...and the motors cut
+    play(game, HANDS_OFF, 3.0)
+    assert game.state == CRASHED and game.env.crash == "hard landing"
+    assert game.banner()[0] == "CRASHED: landed too hard"
+
+
+def test_r_while_flying_goes_back_to_the_pad_for_free():
+    game = airborne(EASY)
+    game.respawn()
+    assert game.state == LANDED and game.drones == 3
+    assert (game.env.dyn.x, game.env.dyn.y) == pytest.approx(game.home)
+
+
+# ---------------------------------------------------------------- the whole thing, driven by key presses
+@pytest.fixture()
+def app():
+    os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+    app = App(Game(seed=1, obstacles=0), window=False)
+    yield app
+    app.close()
+
+
+def press(app, key, frames=0):
+    app.handle(pygame.event.Event(pygame.KEYDOWN, key=key))
+    for _ in range(frames):
+        app.frame()
+
+
+def release(app, key, frames=0):
+    app.handle(pygame.event.Event(pygame.KEYUP, key=key))
+    for _ in range(frames):
+        app.frame()
+
+
+def test_playing_with_the_keyboard_from_take_off_to_landing(app):
+    game, dyn = app.game, app.game.env.dyn
+    for _ in range(30):
+        app.frame()
+    assert game.state == LANDED
+
+    press(app, pygame.K_SPACE, frames=50)  # hold SPACE: take off and climb
+    assert game.state == FLYING and dyn.z > 0.5
+    release(app, pygame.K_SPACE, frames=90)  # let go: it stops climbing and hovers
+    height = dyn.z
+    assert abs(dyn.vz) < 0.1 and dyn.tilt < math.radians(3)
+
+    yaw, start = dyn.euler[2], np.array(dyn.position)
+    press(app, pygame.K_w, frames=30)  # W: forward, where the nose points
+    release(app, pygame.K_w, frames=120)
+    moved = np.array(dyn.position) - start
+    assert moved[0] * math.cos(yaw) + moved[1] * math.sin(yaw) > 0.3
+    assert abs(dyn.z - height) < 0.15 and math.hypot(dyn.vx, dyn.vy) < 0.15
+
+    press(app, pygame.K_LSHIFT, frames=240)  # hold SHIFT: down onto the legs
+    assert game.state == LANDED and game.env.crash is None and max(dyn.cmd) == 0.0
+    release(app, pygame.K_LSHIFT, frames=5)
+    assert game.state == LANDED
+
+
+def test_view_keys_switch_between_first_and_third_person(app):
+    renderer = app.renderer
+    assert renderer.view_mode == "chase"  # third person to begin with
+    press(app, pygame.K_v, frames=2)
+    assert renderer.view_mode == "fpv"
+    release(app, pygame.K_v)
+    press(app, pygame.K_v, frames=2)
+    assert renderer.view_mode == "chase"
+    press(app, pygame.K_b, frames=2)
+    assert renderer.view_mode == "room"
+    press(app, pygame.K_v, frames=2)  # from the room view, V goes to first person
+    assert renderer.view_mode == "fpv"
+
+
+def test_other_keys(app):
+    game = app.game
+    press(app, pygame.K_2)
+    assert game.mode == SPORT
+    press(app, pygame.K_3)  # there is no third mode on the keyboard
+    assert game.mode == SPORT
+    press(app, pygame.K_1)
+    assert game.mode == EASY
+    press(app, pygame.K_h, frames=1)
+    assert not app.show_help
+    home = game.home
+    press(app, pygame.K_n, frames=1)  # new game: a different room
+    assert game.home != home and game.state == LANDED
+    press(app, pygame.K_ESCAPE)
+    assert not app.running
+
+
+def test_keys_are_let_go_when_the_window_loses_focus(app):
+    press(app, pygame.K_SPACE, frames=40)
+    assert app.game.state == FLYING
+    app.handle(pygame.event.Event(pygame.WINDOWFOCUSLOST))
+    assert not app.held
+    height = app.game.env.dyn.z
+    for _ in range(120):
+        app.frame()
+    assert not app.mouse_look  # the pointer is handed back as well
+    dyn = app.game.env.dyn
+    # It coasts up about half a metre while it brakes, then hovers: it did not carry on into the ceiling.
+    assert abs(dyn.z - height) < 0.7 and abs(dyn.vz) < 0.1 and app.game.state == FLYING
+
+
+def hover(app):
+    press(app, pygame.K_SPACE, frames=50)
+    release(app, pygame.K_SPACE, frames=90)
+    return app.game.env.dyn.euler[2]
+
+
+def move_mouse(app, dx, frames=1, buttons=(0, 0, 0)):
+    """Slide the mouse ``dx`` pixels to the right on each of ``frames`` frames."""
+    for _ in range(frames):
+        app.handle(pygame.event.Event(pygame.MOUSEMOTION, rel=(dx, 0), pos=(0, 0), buttons=buttons))
+        app.frame()
+
+
+def turned(app, yaw):
+    """How far the drone has turned since it pointed along ``yaw`` (degrees, + = to the left)."""
+    now = app.game.env.dyn.euler[2]
+    return math.degrees(math.atan2(math.sin(now - yaw), math.cos(now - yaw)))
+
+
+def test_moving_the_mouse_turns_the_drone(app):
+    yaw = hover(app)
+    assert app.mouse_look  # the game has the mouse from the start
+    spot = np.array(app.game.env.dyn.position)
+    move_mouse(app, 0)  # (the very first movement is thrown away: see the next test)
+    move_mouse(app, 10, frames=30)  # 300 pixels to the right
+    move_mouse(app, 0, frames=60)
+    assert turned(app, yaw) == pytest.approx(-300 * MOUSE_TURN, abs=3.0)  # 45 degrees to the right
+    move_mouse(app, -10, frames=60)  # and 600 pixels back to the left
+    move_mouse(app, 0, frames=60)
+    assert turned(app, yaw) == pytest.approx(300 * MOUSE_TURN, abs=3.0)
+    dyn = app.game.env.dyn
+    assert app.game.state == FLYING and dyn.tilt < math.radians(3)
+    assert np.linalg.norm(np.array(dyn.position) - spot) < 0.15  # it turned on the spot
+
+
+def test_the_jump_when_the_mouse_is_caught_does_not_turn_the_drone(app):
+    yaw = hover(app)
+    move_mouse(app, 140)  # catching the pointer makes it leap to the middle of the window: not a real movement
+    move_mouse(app, 0, frames=60)
+    assert abs(turned(app, yaw)) < 2.0
+
+
+def test_m_lets_go_of_the_mouse_and_a_click_takes_it_back(app):
+    yaw = hover(app)
+    move_mouse(app, 0)
+    press(app, pygame.K_m)
+    release(app, pygame.K_m)
+    assert not app.mouse_look
+    move_mouse(app, 10, frames=30)
+    move_mouse(app, 0, frames=30)
+    assert abs(turned(app, yaw)) < 2.0  # the pointer is free: moving it does nothing
+    app.handle(pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=3, pos=(0, 0)))  # ...unless the right button is held
+    move_mouse(app, 10, frames=20, buttons=(0, 0, 1))
+    app.handle(pygame.event.Event(pygame.MOUSEBUTTONUP, button=3, pos=(0, 0)))
+    move_mouse(app, 10, frames=20)  # let go again: nothing
+    move_mouse(app, 0, frames=60)
+    assert turned(app, yaw) == pytest.approx(-200 * MOUSE_TURN, abs=3.0)
+    app.handle(pygame.event.Event(pygame.MOUSEBUTTONDOWN, button=1, pos=(400, 300)))  # click: caught again
+    assert app.mouse_look
+    move_mouse(app, 0)
+    move_mouse(app, -10, frames=20)
+    move_mouse(app, 0, frames=60)
+    assert turned(app, yaw) == pytest.approx(0.0, abs=3.0)
+
+
+def test_a_wild_swing_of_the_mouse_is_followed_the_same_way_round(app):
+    """Throw the mouse far to the right. The drone cannot spin that fast, so it must not be left
+    with a heading that is quicker to reach by turning left."""
+    yaw = hover(app)
+    game, dyn = app.game, app.game.env.dyn
+    move_mouse(app, 0)
+    total, last, most_left, lean = 0.0, 0.0, 0.0, 0.0
+    for frame in range(240):
+        move_mouse(app, 150 if frame < 20 else 0)  # 3000 pixels = 450 degrees in a third of a second
+        now = turned(app, yaw)
+        step = (now - last + 180.0) % 360.0 - 180.0
+        total, last = total + step, now
+        most_left, lean = max(most_left, step), max(lean, dyn.tilt)
+    assert most_left < 0.5  # never turned left, not even for one frame (degrees per frame)
+    assert -220.0 < total < -math.degrees(MAX_LEAD) + 5.0  # a big turn to the right, but not all 450 degrees
+    assert abs(dyn.omega[2]) < 0.1  # and it has stopped turning
+    assert game.state == FLYING and lean < math.radians(5)
+
+
+def test_the_mouse_turn_is_exact():
+    game = airborne()
+    yaw = game.env.dyn.euler[2]
+    play(game, Controls(turn_by=math.radians(0.5)), 1.0)  # half a degree per tick for a second: 30 degrees left
+    play(game, Controls(), 1.5)
+    now = game.env.dyn.euler[2]
+    assert math.degrees(math.atan2(math.sin(now - yaw), math.cos(now - yaw))) == pytest.approx(30.0, abs=1.5)
+
+
+def test_the_turn_keys_start_and_stop_smoothly():
+    game = airborne()
+    dyn = game.env.dyn
+    yaw = dyn.euler[2]
+    play(game, Controls(turn=-1), 1.0)  # E for a second
+    play(game, Controls(), 1.5)
+    turn = math.degrees(math.atan2(math.sin(dyn.euler[2] - yaw), math.cos(dyn.euler[2] - yaw)))
+    assert turn == pytest.approx(-math.degrees(TURN_RATE), abs=4.0)  # 110 degrees to the right, and it stays there
+    assert abs(dyn.omega[2]) < 0.05

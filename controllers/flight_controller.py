@@ -1,0 +1,248 @@
+"""A classical flight controller: this is what makes the drone self-stabilising.
+
+It is the same layered ("cascaded") design a real quadcopter runs. Each layer
+turns an error into a request for the layer below it:
+
+    position error  ->  wanted velocity               (position loop, P)
+    velocity error  ->  wanted lean + total thrust    (velocity loop, PI)
+    attitude error  ->  wanted spin rates             (angle loop, P)
+    spin error      ->  wanted torques                (rate loop, PI)
+    thrust, torques ->  four throttles                (mixer)
+
+Inner loops are fast and outer loops are slow, so each layer can treat the one
+below as "it just does what I ask".
+
+The controller only ever looks at sensor readings (`SensorReadings`): the AHRS
+attitude, the gyro, the optical-flow velocity, the vector to the waypoint and
+the battery voltage. It never touches the simulator's true state.
+
+It also only knows the drone's *spec sheet* (mass, arm length, rated thrust).
+It does not know the centre of mass is slightly off-centre, or that the
+attitude estimate is a degree or so out. The integral terms quietly learn
+those offsets in flight.
+
+This is the baseline the neural network has to beat.
+"""
+
+from __future__ import annotations
+
+import math
+from dataclasses import dataclass
+
+from env.rotations import Quat, Vec3, cross, quat_conjugate, quat_from_euler, quat_from_matrix, quat_multiply
+from env.sensors import SensorReadings
+
+
+@dataclass
+class Gains:
+    # position loop
+    pos_p: float = 1.3  # m/s of wanted speed per metre of error
+    max_speed: float = 2.5  # m/s
+    # velocity loop
+    vel_p: float = 3.0  # m/s^2 of wanted acceleration per m/s of error
+    vel_i: float = 2.5  # m/s^2 per (m/s * s)
+    vel_i_limit: float = 3.0  # m/s^2
+    vel_i_band: float = 0.5  # m/s; the integral only learns while hovering (see _velocity_axis)
+    max_tilt: float = math.radians(30.0)
+    # angle loop
+    angle_p: float = 4.5  # rad/s of wanted roll/pitch rate per rad of lean error
+    yaw_p: float = 4.0  # rad/s of wanted yaw rate per rad of heading error
+    max_rate: float = 6.0  # rad/s, roll and pitch
+    yaw_feed: float = 1.0  # how much of a turn rate being asked for goes straight to the rate loop
+    max_yaw_rate: float = 2.5  # rad/s
+    # rate loop: wanted angular acceleration per rad/s of error, for roll/pitch and for yaw
+    rate_p: float = 14.0
+    rate_i: float = 20.0
+    yaw_rate_p: float = 10.0
+    yaw_rate_i: float = 5.0
+    rate_i_limit: float = 20.0  # rad/s^2
+
+
+class FlightController:
+    def __init__(
+        self,
+        mass: float,
+        inertia: Vec3,
+        rotors: tuple[tuple[float, float, int], ...],
+        max_thrust: float,
+        torque_coeff: float,
+        full_voltage: float,
+        gravity: float = 9.81,
+        gains: Gains | None = None,
+    ):
+        self.mass = mass
+        self.inertia = inertia  # roll, pitch, yaw moments of inertia (kg*m^2)
+        self.rotors = rotors  # (x, y, spin) of each motor, from the frame centre
+        self.max_thrust = max_thrust  # rated thrust per motor (N), on a fully charged battery
+        self.torque_coeff = torque_coeff  # N*m of yaw twist per N of thrust
+        self.full_voltage = full_voltage  # V
+        self.gravity = gravity
+        self.gains = gains or Gains()
+        self.reset()
+
+    @classmethod
+    def for_drone(cls, dyn, gains: Gains | None = None) -> "FlightController":
+        """Build a controller from the drone's spec sheet."""
+        i = dyn.inertia
+        return cls(
+            mass=dyn.mass,
+            inertia=(float(i[0, 0]), float(i[1, 1]), float(i[2, 2])),
+            rotors=tuple((r.x, r.y, r.spin) for r in dyn.airframe.rotors),
+            max_thrust=dyn.motor.max_thrust,
+            torque_coeff=dyn.motor.torque_coeff,
+            full_voltage=dyn.battery.cells * dyn.battery.cell_v_full,
+            gravity=dyn.gravity,
+            gains=gains,
+        )
+
+    def reset(self) -> None:
+        self._vel_i = [0.0, 0.0, 0.0]
+        self._rate_i = [0.0, 0.0, 0.0]
+        self.yaw_target: float | None = None  # heading to hold; set from the first reading
+
+    # ------------------------------------------------------------------ flight modes
+    def hold_position(self, s: SensorReadings, dt: float, yaw_rate: float = 0.0) -> tuple[float, ...]:
+        """Fly to the waypoint and stay there."""
+        g = self.gains
+        v = [g.pos_p * e for e in s.to_waypoint]
+        speed = math.sqrt(v[0] ** 2 + v[1] ** 2 + v[2] ** 2)
+        if speed > g.max_speed:
+            v = [c * g.max_speed / speed for c in v]
+        return self.fly_velocity(s, v, dt, yaw_rate)
+
+    def fly_velocity(self, s: SensorReadings, velocity, dt: float, yaw_rate: float = 0.0) -> tuple[float, ...]:
+        """Hold a velocity (m/s, world frame). ``(0, 0, 0)`` means "stop and stay put"."""
+        g = self.gains
+        limit = self.gravity * math.tan(g.max_tilt)
+        ax = self._velocity_axis(0, velocity[0], s.velocity[0], -limit, limit, dt)
+        ay = self._velocity_axis(1, velocity[1], s.velocity[1], -limit, limit, dt)
+        az = self._climb_acceleration(s, velocity[2], dt)
+
+        # The rotors only push along the drone's own "up". To accelerate
+        # sideways it must lean so that "up" points along the push we want.
+        fx, fy, fz = ax, ay, az + self.gravity
+        sideways = math.hypot(fx, fy)
+        most = fz * math.tan(g.max_tilt)
+        if sideways > most:
+            fx, fy = fx * most / sideways, fy * most / sideways
+        norm = math.sqrt(fx * fx + fy * fy + fz * fz)
+        up = (fx / norm, fy / norm, fz / norm)
+
+        # Build the wanted attitude: "up" as above, nose toward the wanted heading.
+        yaw = self._advance_yaw(s, yaw_rate, dt)
+        heading = (math.cos(yaw), math.sin(yaw), 0.0)
+        left = _unit(cross(up, heading))
+        nose = cross(left, up)
+        wanted = quat_from_matrix(
+            (nose[0], left[0], up[0], nose[1], left[1], up[1], nose[2], left[2], up[2])
+        )
+        return self.fly_attitude(s, wanted, self._thrust_for(s, az), dt, yaw_rate)
+
+    def fly_tilt(
+        self, s: SensorReadings, roll: float, pitch: float, climb_rate: float, yaw_rate: float, dt: float
+    ) -> tuple[float, ...]:
+        """Pilot-style "stabilise" mode: hold a lean angle, a climb rate and a turn rate.
+
+        Let go of the sticks (all zeros) and the drone levels itself and stops
+        climbing, but it keeps whatever sideways speed it had.
+        """
+        g = self.gains
+        az = self._climb_acceleration(s, climb_rate, dt)
+        yaw = self._advance_yaw(s, yaw_rate, dt)
+        wanted = quat_from_euler(_clamp(roll, g.max_tilt), _clamp(pitch, g.max_tilt), yaw)
+        return self.fly_attitude(s, wanted, self._thrust_for(s, az), dt, yaw_rate)
+
+    def fly_attitude(
+        self, s: SensorReadings, wanted: Quat, thrust: float, dt: float, yaw_rate: float = 0.0
+    ) -> tuple[float, ...]:
+        """Hold an attitude (quaternion) while producing a total thrust (N).
+
+        ``yaw_rate`` is how fast the wanted heading is itself turning (rad/s).
+        Passing it straight on to the rate loop lets the drone keep up with a
+        heading that is being swept round, instead of trailing behind it.
+        """
+        g = self.gains
+        # The rotation still needed, expressed in the drone's own axes. For
+        # small errors its x, y, z parts are half the roll, pitch, yaw error.
+        err = quat_multiply(quat_conjugate(s.quat), wanted)
+        sign = 2.0 if err[0] >= 0.0 else -2.0  # take the short way round
+        rates = (
+            _clamp(g.angle_p * sign * err[1], g.max_rate),
+            _clamp(g.angle_p * sign * err[2], g.max_rate),
+            _clamp(g.yaw_p * sign * err[3] + g.yaw_feed * yaw_rate, g.max_yaw_rate),
+        )
+        return self.fly_rates(s, rates, thrust, dt)
+
+    def fly_rates(self, s: SensorReadings, rates: Vec3, thrust: float, dt: float) -> tuple[float, ...]:
+        """Innermost layer: hold roll, pitch and yaw rates (rad/s) at a total thrust (N)."""
+        g = self.gains
+        torque = [0.0, 0.0, 0.0]
+        for axis in range(3):
+            kp, ki = (g.rate_p, g.rate_i) if axis < 2 else (g.yaw_rate_p, g.yaw_rate_i)
+            error = rates[axis] - s.gyro[axis]
+            self._rate_i[axis] = _clamp(self._rate_i[axis] + ki * error * dt, g.rate_i_limit)
+            torque[axis] = self.inertia[axis] * (kp * error + self._rate_i[axis])
+        return self.mix(thrust, torque, s.voltage)
+
+    # ------------------------------------------------------------------ mixer
+    def mix(self, thrust: float, torque, voltage: float) -> tuple[float, ...]:
+        """Turn "this much total thrust and these three torques" into four throttles."""
+        # Voltage compensation: a sagging battery spins the motors slower, so the
+        # same throttle gives less thrust. Thrust available goes with voltage squared.
+        full = self.max_thrust * (voltage / self.full_voltage) ** 2
+        # Each motor's share of the torques. A motor on the left (y > 0) pushing
+        # harder rolls the drone right (+roll); one at the front (x > 0) pushing
+        # harder lifts the nose (-pitch); a counter-clockwise rotor pushing
+        # harder twists the body clockwise (-yaw).
+        lean = [torque[0] / (4.0 * y) - torque[1] / (4.0 * x) for x, y, _ in self.rotors]
+        twist = [_clamp(-spin * torque[2] / (4.0 * self.torque_coeff), 0.15 * full) for _, _, spin in self.rotors]
+        share = [a + b for a, b in zip(lean, twist)]
+        spread = max(share) - min(share)
+        if spread > full:  # asking for more difference than the motors have: scale it down
+            share = [v * full / spread for v in share]
+        # If everything cannot be satisfied, staying upright wins over holding
+        # altitude: slide the average so that no motor saturates.
+        base = min(full - max(share), max(-min(share), 0.25 * thrust))
+        # Thrust goes with rotor speed squared, so throttle is the square root.
+        return tuple(math.sqrt(max(0.0, base + v) / full) for v in share)
+
+    # ------------------------------------------------------------------ pieces
+    def _advance_yaw(self, s: SensorReadings, yaw_rate: float, dt: float) -> float:
+        if self.yaw_target is None:
+            self.yaw_target = s.euler[2]  # keep whatever heading we start with
+        self.yaw_target = _wrap(self.yaw_target + yaw_rate * dt)
+        return self.yaw_target
+
+    def _climb_acceleration(self, s: SensorReadings, climb_rate: float, dt: float) -> float:
+        return self._velocity_axis(2, climb_rate, s.velocity[2], -0.6 * self.gravity, 0.9 * self.gravity, dt)
+
+    def _velocity_axis(self, axis: int, target: float, measured: float, low: float, high: float, dt: float) -> float:
+        """PI controller for one velocity axis. Returns the wanted acceleration (m/s^2)."""
+        g = self.gains
+        error = target - measured
+        accel = g.vel_p * error + self._vel_i[axis]
+        # Anti-windup: the integral exists to cancel small persistent offsets
+        # while hovering (a slightly wrong attitude estimate, wind). It must not
+        # charge up while cruising or braking, or the drone arrives with a
+        # wrong correction and gets pushed back off the target.
+        hovering = abs(target) < g.vel_i_band and abs(error) < g.vel_i_band
+        if hovering and low < accel < high:
+            self._vel_i[axis] = _clamp(self._vel_i[axis] + g.vel_i * error * dt, g.vel_i_limit)
+        return min(high, max(low, accel))
+
+    def _thrust_for(self, s: SensorReadings, az: float) -> float:
+        """Total thrust (N) for a vertical acceleration. Leaning costs lift, so divide by cos(tilt)."""
+        return self.mass * (az + self.gravity) / max(0.5, s.up[2])
+
+
+def _clamp(value: float, limit: float) -> float:
+    return max(-limit, min(limit, value))
+
+
+def _unit(v: Vec3) -> Vec3:
+    n = math.sqrt(v[0] ** 2 + v[1] ** 2 + v[2] ** 2)
+    return (v[0] / n, v[1] / n, v[2] / n)
+
+
+def _wrap(angle: float) -> float:
+    return math.atan2(math.sin(angle), math.cos(angle))

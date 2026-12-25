@@ -1,0 +1,424 @@
+"""Does the Gymnasium environment behave the way a learning agent needs it to?"""
+
+import math
+import os
+
+import numpy as np
+import pytest
+from stable_baselines3.common.env_checker import check_env
+
+from controllers import FlightController
+from env import TELEMETRY_FIELDS, DroneEnv, EnvConfig
+from env.factory import hover_throttle, make_env, to_throttle
+from env.sensors import SensorNoise
+
+CALM = dict(euler=(0.0, 0.0, 0.0), omega=(0.0, 0.0, 0.0), velocity=(0.0, 0.0, 0.0))
+ON_TARGET = dict(CALM, target=(4.0, 3.0, 2.0), position=(4.0, 3.0, 2.0))
+FIELD = {name: i for i, name in enumerate(TELEMETRY_FIELDS)}
+
+
+@pytest.fixture()
+def env():
+    return DroneEnv()
+
+
+def trim(env):
+    return np.array(env.dyn.hover_trim(), dtype=np.float32)
+
+
+# ---------------------------------------------------------------- the Gymnasium contract
+def test_passes_the_stable_baselines_env_checker():
+    check_env(DroneEnv(), warn=False)
+    check_env(make_env(), warn=False)
+
+
+def test_spaces_are_as_documented(env):
+    assert env.action_space.shape == (4,)  # one throttle per motor
+    assert env.action_space.low.min() == 0.0 and env.action_space.high.max() == 1.0
+    assert env.observation_space["camera"].shape == (32, 32, 3)
+    assert env.observation_space["telemetry"].shape == (len(TELEMETRY_FIELDS),) == (20,)
+
+
+def test_observations_stay_inside_the_space_even_when_tumbling(env):
+    obs, _ = env.reset(seed=0, options=dict(omega=(30.0, -30.0, 20.0), velocity=(9.0, 9.0, -9.0)))
+    for _ in range(30):
+        assert env.observation_space.contains(obs)
+        obs, _, terminated, _, _ = env.step(env.action_space.sample())
+        if terminated:
+            break
+
+
+def test_same_seed_gives_the_same_episode():
+    a, b = DroneEnv(), DroneEnv()
+    obs_a, _ = a.reset(seed=42)
+    obs_b, _ = b.reset(seed=42)
+    for _ in range(20):
+        action = np.full(4, 0.6, dtype=np.float32)
+        obs_a, reward_a, *_ = a.step(action)
+        obs_b, reward_b, *_ = b.step(action)
+    assert np.array_equal(obs_a["telemetry"], obs_b["telemetry"])
+    assert np.array_equal(obs_a["camera"], obs_b["camera"])
+    assert reward_a == reward_b
+    obs_c, _ = b.reset(seed=43)
+    assert not np.array_equal(obs_c["telemetry"], a.reset(seed=42)[0]["telemetry"])
+
+
+def test_out_of_range_actions_are_clipped_not_fatal(env):
+    env.reset(seed=0)
+    env.step(np.array([2.0, -1.0, 0.5, 9.0], dtype=np.float32))
+    assert env.dyn.cmd == [1.0, 0.0, 0.5, 1.0]
+
+
+# ---------------------------------------------------------------- starting conditions
+def test_starts_near_the_target_in_free_space(env):
+    cfg = env.config
+    for seed in range(25):
+        env.reset(seed=seed)
+        assert env.distance_to_waypoint() <= cfg.spawn_radius + 1e-9
+        assert env.dyn.tilt <= cfg.spawn_tilt + 1e-9
+        assert len(env.world.obstacles) == cfg.num_obstacles
+        assert env.world.collision(env.hull_points()) is None
+        assert not env.world.anything_within(*env.dyn.position, 0.6)
+
+
+def test_start_state_can_be_pinned(env):
+    env.reset(seed=0, options=dict(ON_TARGET, obstacles=[(1, 1, 0, 2, 2, 3)]))
+    assert env.dyn.position == (4.0, 3.0, 2.0)
+    assert env.dyn.tilt == 0.0
+    assert env.world.obstacles.tolist() == [[1, 1, 0, 2, 2, 3]]
+    assert env.distance_to_waypoint() == 0.0
+
+
+def test_day_one_air_is_still(env):
+    env.reset(seed=0)
+    for _ in range(30):
+        env.step(trim(env))
+        assert env.wind.velocity == (0.0, 0.0, 0.0)
+
+
+def test_wind_can_be_switched_on_for_later(env):
+    env.set_wind_strength(6.0)
+    env.reset(seed=1)
+    assert math.hypot(*env.wind.velocity[:2]) > 0.0
+    env.set_wind_strength(0.0)
+    env.reset(seed=1)
+    assert env.wind.velocity == (0.0, 0.0, 0.0)
+
+
+# ---------------------------------------------------------------- telemetry
+def test_telemetry_in_a_level_hover():
+    env = DroneEnv(EnvConfig(noise=SensorNoise.none()))
+    obs, _ = env.reset(seed=0, options=ON_TARGET)
+    t = obs["telemetry"]
+    assert t[FIELD["up_x"] : FIELD["up_z"] + 1] == pytest.approx([0.0, 0.0, 1.0], abs=1e-6)
+    assert t[FIELD["accel_z"]] == pytest.approx(1 / 3, abs=0.01)  # 1 g, on a scale where 1.0 means 3 g
+    assert t[FIELD["motor_1"] : FIELD["motor_4"] + 1] == pytest.approx(env.dyn.hover_trim(), abs=1e-6)
+    assert t[FIELD["battery"]] == pytest.approx(1.0)
+    assert np.abs(t[FIELD["gyro_x"] : FIELD["gyro_z"] + 1]).max() < 1e-6
+    assert np.abs(t[FIELD["vel_x"] :]).max() < 1e-6  # not moving, and on the waypoint
+
+
+def test_waypoint_and_velocity_are_reported_in_the_drones_own_axes():
+    """The drone faces north. A waypoint to the east is therefore on its right (-y)."""
+    env = DroneEnv(EnvConfig(noise=SensorNoise.none()))
+    start = dict(target=(5.0, 3.0, 2.5), position=(4.0, 3.0, 2.0), euler=(0.0, 0.0, math.pi / 2),
+                 omega=(0.0, 0.0, 0.0), velocity=(0.0, 1.0, 0.0))
+    t = env.reset(seed=0, options=start)[0]["telemetry"]
+    assert t[FIELD["waypoint_x"] :] == pytest.approx([0.0, -1.0 / 2, 0.5 / 2], abs=1e-6)  # scale: 1.0 = 2 m
+    assert t[FIELD["vel_x"] : FIELD["vel_z"] + 1] == pytest.approx([1.0 / 5, 0.0, 0.0], abs=1e-6)  # flying nose-first
+
+
+def test_far_waypoints_keep_their_direction():
+    env = DroneEnv(EnvConfig(noise=SensorNoise.none()))
+    t = env.reset(seed=0, options=dict(CALM, target=(7.0, 3.0, 2.0), position=(1.0, 3.0, 2.0)))[0]["telemetry"]
+    assert t[FIELD["waypoint_x"] :] == pytest.approx([1.0, 0.0, 0.0], abs=1e-6)
+
+
+def test_agent_sees_sensor_readings_not_the_truth(env):
+    obs, info = env.reset(seed=3, options=ON_TARGET)
+    assert np.abs(obs["telemetry"][FIELD["waypoint_x"] :]).max() > 0.0  # position noise, though truly on target
+    assert info["distance"] == 0.0  # the truth is only in `info`
+
+
+def test_set_waypoint_redirects_the_drone(env):
+    env.reset(seed=0, options=ON_TARGET)
+    env.set_waypoint(5.0, 3.0, 2.0)
+    obs, *_ = env.step(trim(env))
+    assert env.distance_to_waypoint() == pytest.approx(1.0, abs=0.01)
+    assert obs["telemetry"][FIELD["waypoint_x"]] == pytest.approx(0.5, abs=0.03)
+
+
+# ---------------------------------------------------------------- episode endings
+def run_until_done(env, action, limit=2000):
+    for step in range(limit):
+        obs, reward, terminated, truncated, info = env.step(action)
+        if terminated or truncated:
+            return step + 1, reward, terminated, truncated, info
+    raise AssertionError("episode never ended")
+
+
+def test_cutting_the_motors_ends_in_a_crash(env):
+    env.reset(seed=0, options=ON_TARGET)
+    steps, reward, terminated, truncated, info = run_until_done(env, np.zeros(4, dtype=np.float32))
+    assert terminated and not truncated
+    assert info["crash"] == "boundary"  # the floor
+    assert reward < -90
+    assert 0.5 < steps / 60 < 1.0  # falling 2 m takes about 0.64 s, plus motor spin-down
+
+
+def test_flying_into_an_obstacle_is_a_crash(env):
+    pillar = (5.0, 2.0, 0.0, 5.5, 4.0, 4.0)
+    env.reset(seed=0, options=dict(ON_TARGET, velocity=(3.0, 0.0, 0.0), obstacles=[pillar]))
+    _, _, terminated, _, info = run_until_done(env, trim(env))
+    assert terminated and info["crash"] == "obstacle"
+    assert env.dyn.x < 5.0  # stopped at the pillar's face
+
+
+def test_flipping_over_is_a_crash(env):
+    env.reset(seed=0, options=dict(ON_TARGET, omega=(12.0, 0.0, 0.0)))
+    _, _, terminated, _, info = run_until_done(env, trim(env))
+    assert terminated and info["crash"] == "flip"
+    assert env.dyn.tilt > math.pi / 2
+
+
+def test_time_limit_truncates_without_terminating():
+    env = DroneEnv(EnvConfig(episode_seconds=2.0))
+    env.reset(seed=0)
+    controller = FlightController.for_drone(env.dyn)
+    for step in range(1, 121):
+        action = np.array(controller.hold_position(env.readings, env.dt), dtype=np.float32)
+        _, _, terminated, truncated, _ = env.step(action)
+        assert not terminated
+        assert truncated == (step == 120)
+
+
+# ---------------------------------------------------------------- reward
+def test_reward_terms_add_up(env):
+    env.reset(seed=0)
+    _, reward, _, _, info = env.step(env.action_space.sample())
+    assert set(info["reward_terms"]) == {"progress", "hold", "tilt", "spin", "speed", "jerk", "crash"}
+    assert reward == pytest.approx(sum(info["reward_terms"].values()))
+
+
+def test_reward_prefers_a_steady_hover_on_target(env):
+    env.reset(seed=0)
+    controller = FlightController.for_drone(env.dyn)
+    rewards = []
+    for _ in range(600):
+        action = np.array(controller.hold_position(env.readings, env.dt), dtype=np.float32)
+        rewards.append(env.step(action)[1])
+    assert np.mean(rewards[300:]) > 0.9  # close to the maximum of 1 per step
+    assert np.mean(rewards[300:]) > np.mean(rewards[:60])  # and better than the tumbling start
+
+
+def test_reward_pays_for_getting_closer(env):
+    env.reset(seed=0, options=dict(CALM, target=(6.0, 3.0, 2.0), position=(4.0, 3.0, 2.0), velocity=(2.0, 0.0, 0.0)))
+    toward = env.step(trim(env))[4]["reward_terms"]["progress"]
+    env.reset(seed=0, options=dict(CALM, target=(6.0, 3.0, 2.0), position=(4.0, 3.0, 2.0), velocity=(-2.0, 0.0, 0.0)))
+    away = env.step(trim(env))[4]["reward_terms"]["progress"]
+    assert toward > 0.1 and away < -0.1
+
+
+def test_reward_penalises_twitchy_throttle(env):
+    env.reset(seed=0, options=ON_TARGET)
+    smooth = env.step(trim(env))[4]["reward_terms"]["jerk"]
+    twitchy = env.step(trim(env) + np.array([0.3, -0.3, 0.3, -0.3], dtype=np.float32))[4]["reward_terms"]["jerk"]
+    assert smooth == pytest.approx(0.0, abs=1e-6)
+    assert twitchy < -0.1
+
+
+# ---------------------------------------------------------------- what the network sees
+def test_network_actions_are_centred_on_hover():
+    env = make_env()
+    env.reset(seed=0, options=ON_TARGET)
+    hover = hover_throttle(env.unwrapped.dyn)
+    assert hover == pytest.approx(math.sqrt(0.9 * 9.81 / 24.0))
+    env.step(np.zeros(4, dtype=np.float32))  # "no correction"
+    assert env.unwrapped.dyn.cmd == pytest.approx([hover] * 4)
+    assert to_throttle([1.0, -1.0, 0.0, -2.0], hover) == pytest.approx([1.0, hover - 0.5, hover, 0.0])
+    assert env.action_space.low.min() == -1.0 and env.action_space.high.max() == 1.0
+
+
+def test_feature_extractor_fuses_camera_and_telemetry():
+    import torch
+    from stable_baselines3 import PPO
+
+    from models import DroneFeatureExtractor
+
+    model = PPO("MultiInputPolicy", make_env(), policy_kwargs=dict(features_extractor_class=DroneFeatureExtractor),
+                n_steps=32, batch_size=32, n_epochs=1, device="cpu")
+    extractor = model.policy.features_extractor
+    assert isinstance(extractor, DroneFeatureExtractor)
+    obs = {"camera": torch.rand(5, 3, 32, 32), "telemetry": torch.rand(5, 20)}
+    assert extractor(obs).shape == (5, 128)
+    # Both branches matter: changing either input changes the features.
+    base = extractor(obs)
+    assert not torch.allclose(base, extractor({**obs, "camera": torch.rand(5, 3, 32, 32)}))
+    assert not torch.allclose(base, extractor({**obs, "telemetry": torch.rand(5, 20)}))
+    model.learn(total_timesteps=64)  # two tiny rounds of training run end to end
+    action, _ = model.predict(model.get_env().reset(), deterministic=True)
+    assert action.shape == (1, 4)
+
+
+# ---------------------------------------------------------------- landing mode
+def landing_env(**kwargs):
+    return DroneEnv(EnvConfig(landing=True, num_obstacles=0, noise=SensorNoise.none(), **kwargs))
+
+
+OFF = np.zeros(4, dtype=np.float32)
+
+
+def test_without_landing_mode_the_floor_is_still_a_crash(env):
+    env.reset(seed=0, options=dict(CALM, target=(4.0, 3.0, 2.0), position=(4.0, 3.0, 0.3), obstacles=[]))
+    for _ in range(120):
+        _, reward, terminated, _, info = env.step(OFF)
+        if terminated:
+            break
+    assert info["crash"] == "boundary" and reward < -90
+    assert not info["landed"]
+
+
+def test_landing_mode_passes_the_env_checker():
+    check_env(landing_env(), warn=False)
+
+
+def test_can_start_standing_on_the_floor():
+    env = landing_env()
+    _, info = env.reset(seed=0, options={"on_ground": (2.0, 1.5), "euler": (0.0, 0.0, 1.0)})
+    assert info["landed"] and env.dyn.feet_on_ground == 4
+    assert env.dyn.position == pytest.approx((2.0, 1.5, env.dyn.rest_height))
+    assert env.dyn.euler[2] == pytest.approx(1.0) and max(env.dyn.n) == 0.0  # facing as asked, motors stopped
+    for _ in range(120):
+        obs, _, terminated, _, info = env.step(OFF)
+    assert info["landed"] and not terminated
+    assert env.dyn.position == pytest.approx((2.0, 1.5, env.dyn.rest_height), abs=2e-3)
+    # Standing still, the accelerometer feels the floor holding it up: 1 g, straight up.
+    assert obs["telemetry"][FIELD["accel_z"]] == pytest.approx(1 / 3, abs=0.01)
+    assert obs["telemetry"][FIELD["up_z"]] == pytest.approx(1.0, abs=1e-3)
+
+
+def drop(env, height, euler=(0.0, 0.0, 0.0)):
+    start = (4.0, 3.0, env.dyn.rest_height + height)
+    env.reset(seed=0, options=dict(CALM, position=start, target=(4.0, 3.0, 2.0), euler=euler))
+    env.dyn.n[:] = [0.0] * 4  # motors already stopped
+    info = {}
+    for _ in range(180):
+        _, _, terminated, _, info = env.step(OFF)
+        if terminated:
+            break
+    return info
+
+
+def test_a_gentle_touchdown_is_a_landing_not_a_crash():
+    env = landing_env()
+    info = drop(env, 0.05)  # 5 cm: about 1 m/s
+    assert info["crash"] is None and info["landed"]
+    assert 0.8 < env.touchdown_speed < 1.2
+
+
+def test_a_hard_touchdown_is_a_crash():
+    env = landing_env()
+    info = drop(env, 0.8)  # about 4 m/s
+    assert info["crash"] == "hard landing" and not info["landed"]
+    assert env.touchdown_speed > env.config.hard_landing_speed
+
+
+def test_only_the_legs_may_touch_the_floor():
+    env = landing_env()
+    info = drop(env, 0.10, euler=(1.0, 0.0, 0.0))  # rolled 57 degrees: a propeller arrives first
+    assert info["crash"] == "ground"
+
+
+def test_walls_still_count_in_landing_mode():
+    env = landing_env()
+    env.reset(seed=0, options={"on_ground": (0.5, 3.0)})
+    env.dyn.apply_impulse(dv=(-3.0, 0.0, 0.0))  # shoved along the floor into the wall
+    info = {}
+    for _ in range(60):
+        _, _, terminated, _, info = env.step(OFF)
+        if terminated:
+            break
+    assert info["crash"] == "boundary"
+
+
+def test_moving_the_waypoint_keeps_the_sensor_reading_in_step(env):
+    env.reset(seed=1)
+    before, old = env.readings.to_waypoint, env.waypoint
+    env.set_waypoint(old[0] + 1.0, old[1] - 2.0, old[2] + 0.5)
+    assert env.readings.to_waypoint == pytest.approx((before[0] + 1.0, before[1] - 2.0, before[2] + 0.5))
+
+
+# ---------------------------------------------------------------- rendering
+def test_render_returns_a_picture():
+    os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+    env = DroneEnv(render_mode="rgb_array")
+    env.reset(seed=0)
+    env.step(trim(env))
+    frame = env.render()
+    assert frame.shape == (680, 1240, 3) and frame.dtype == np.uint8
+    assert frame.std() > 5  # not a blank screen
+    env.close()
+
+
+@pytest.mark.parametrize("view", ["room", "chase", "fpv"])
+def test_every_viewpoint_draws(view):
+    os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+    from env.rendering import Renderer
+
+    env = DroneEnv(EnvConfig(landing=True))
+    env.reset(seed=2)
+    renderer = Renderer(env, window=False)
+    renderer.view_mode = view
+    renderer.show_hud = True
+    renderer.pads = [(2.0, 2.0, 0.5, (110, 124, 150)), (5.5, 4.0, 0.5, (70, 255, 100))]
+    renderer.beacon = (5.5, 4.0)
+    for _ in range(3):
+        env.step(trim(env))
+        renderer.draw(hud=("hud",), status=("SCORE 0",), footer=("keys",), banner="BANNER", note="note")
+    picture = np.transpose(__import__("pygame").surfarray.array3d(renderer.screen), (1, 0, 2))
+    assert picture.shape == (680, 1240, 3) and picture.std() > 5
+    assert picture[:, :880].std() > 5 and picture[:, 880:].std() > 5  # something in the 3D view and on the panel
+    renderer.close()
+
+
+def test_the_third_person_view_is_fixed_to_the_drone():
+    """Whichever way the drone points, the viewer is the same distance behind its tail and sees it
+    in the same place on the screen: the view turns with the drone at once, with no swinging round."""
+    os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+    from env.rendering import Renderer
+    from env.rotations import quat_from_euler
+
+    env = DroneEnv(EnvConfig(landing=True))
+    env.reset(seed=2)
+    renderer = Renderer(env, window=False)
+    renderer.view_mode = "chase"
+    spot = np.array([4.0, 3.0, 1.5])
+    seen = []
+    for yaw in (0.0, 1.0, 2.5, -2.0, 3.1, 0.2):  # the heading jumps from one frame to the next
+        for lean in (0.0, 0.35):
+            env.dyn.reset(tuple(spot), quat=quat_from_euler(lean, -lean, yaw))
+            proj = renderer._make_projection()
+            nose, left = np.array([math.cos(yaw), math.sin(yaw), 0.0]), np.array([-math.sin(yaw), math.cos(yaw), 0.0])
+            back = np.asarray(proj.eye) - spot
+            assert (back @ nose, back @ left, back[2]) == pytest.approx((-1.6, 0.0, 0.75), abs=1e-9)
+            seen.append(proj.pixels(proj.camera([spot, spot + nose, spot + left])))
+    for pixels in seen[1:]:  # the drone, a point ahead of it and a point to its left never move on the screen
+        assert np.allclose(pixels, seen[0], atol=1e-6)
+    renderer.close()
+
+
+def test_drawing_survives_being_pressed_against_a_wall():
+    """Huge shapes right in front of the viewer used to be the risky case for the hand-made 3D drawing."""
+    os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+    from env.rendering import Renderer
+
+    env = DroneEnv(EnvConfig(landing=True))
+    env.reset(seed=2, options=dict(CALM, position=(7.75, 3.0, 0.3), target=(4.0, 3.0, 2.0)))
+    renderer = Renderer(env, window=False)
+    for view in ("fpv", "chase"):
+        for yaw in np.linspace(0.0, 2 * math.pi, 9):
+            env.dyn.reset((7.75, 3.0, 0.3), quat=(math.cos(yaw / 2), 0.3 * math.sin(yaw), 0.2, math.sin(yaw / 2)))
+            env.readings = env.sensors.read(env.dyn, env.world, env.waypoint, env.dt, env.np_random)
+            renderer.view_mode = view
+            renderer.draw()
+    renderer.close()

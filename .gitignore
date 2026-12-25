@@ -1,0 +1,11 @@
+.venv/
+__pycache__/
+.pytest_cache/
+logs/
+
+# Trained networks. Training writes many checkpoints here; only the finished
+# hover network (and the reward statistics needed to resume training it) is
+# kept in the repository.
+checkpoints/*
+!checkpoints/hover_latest.zip
+!checkpoints/hover_latest_vecnormalize.pkl

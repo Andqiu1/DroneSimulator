@@ -1,0 +1,6 @@
+# Text files are stored with plain line endings; the trained network and the
+# pictures are binary and must never be converted.
+* text=auto
+*.zip binary
+*.pkl binary
+*.png binary
