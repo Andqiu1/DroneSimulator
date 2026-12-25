@@ -94,14 +94,16 @@ class RewardConfig:
     exact: float = 1.0  # per step, for being *exactly* on the waypoint...
     exact_radius: float = 0.04  # m: ...this one has dropped to ~37% only 4 cm away
     tilt: float = 0.3  # per radian of tilt, per step
-    lean: float = 3.0  # per radian of tilt beyond lean_free, per step: leaning hard trades height for speed
+    lean: float = 6.0  # per radian of tilt beyond lean_free, per step: leaning hard trades height for speed
     lean_free: float = math.radians(30.0)  # the flight controller never leans further than this either
-    height: float = 1.0  # per metre above or below the waypoint's height, per step (on top of being off it at all)
+    height: float = 2.0  # per metre above or below the waypoint's height, per step (on top of being off it at all)
     spin: float = 0.05  # per rad/s, per step
     speed: float = 0.1  # per m/s, per step
     jerk: float = 0.1  # per unit of throttle change (summed over motors), per step
-    face: float = 0.5  # per radian the nose is off the heading it was asked to face, per step
-    turn: float = 9.0  # per radian turned toward that heading...
+    # Turning has to pay better than the few centimetres of wobble it costs (see "exact" above),
+    # or the best thing to do with a request to turn is to ignore it.
+    face: float = 1.0  # per radian the nose is off the heading it was asked to face, per step
+    turn: float = 40.0  # per radian turned toward that heading...
     turn_rate: float = 2.0  # rad/s: ...but turning faster than this earns nothing extra (no need to spin like a top)
     crash: float = -100.0
 

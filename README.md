@@ -501,13 +501,13 @@ obstacles, and add wind: see [Training](#training-the-neural-network).)
 | Holding near it | up to +1, fading with distance (37% left at 50 cm) |
 | Being exactly on it | up to +1 more, fading fast (37% left at 4 cm) |
 | Tilt | −0.3 per radian |
-| Leaning more than 30° | −3 per radian beyond 30° |
-| Above or below the waypoint's height | −1 per metre |
+| Leaning more than 30° | −6 per radian beyond 30° |
+| Above or below the waypoint's height | −2 per metre |
 | Spinning | −0.05 per rad/s |
 | Moving | −0.1 per m/s |
 | Twitchy throttle | −0.1 per unit of change |
-| Nose off the heading it was asked to face | −0.5 per radian |
-| Turning toward that heading | +9 per radian (nothing extra for turning faster than 2 rad/s) |
+| Nose off the heading it was asked to face | −1 per radian |
+| Turning toward that heading | +40 per radian (nothing extra for turning faster than 2 rad/s) |
 | Crash (wall, floor, obstacle, or flipping past 90°) | −100 and the episode ends |
 
 A perfect hover on the target earns about +2 per step: 2400 per episode.
@@ -562,7 +562,7 @@ begins, instead of waiting to be blown off course and then flying back.
 | Hovering in wind up to 2 m/s: error over the last 5 s | 5.2 cm | 3.6 cm |
 | Hovering in wind up to 4 m/s: error over the last 5 s (worst episode) | 12.3 cm (30.1 cm) | 7.2 cm (16.8 cm) |
 | 20 path missions in wind up to 4 m/s | 19 arrived, 1 crashed, 11.0 s each | 20 arrived, 6.1 s each, never closer than 23 cm to anything |
-| Still air (hovering, hard throws, path missions) | | the same, to the millimetre |
+| Still air (hovering, hard throws, path missions) | | the same: every figure in the tables below is unchanged, and two test flights with and without it stayed within 5 mm of each other |
 
 Two cautions. A push smaller than 0.2 m/s² (a breeze of about half a metre a
 second) is ignored, because sensor error looks the same; the slow integral
@@ -825,7 +825,7 @@ frame).
 
 ## Tests
 
-`pytest` runs 388 checks (about five minutes on a laptop). Some of what they
+`pytest` runs 389 checks (about five minutes on a laptop). Some of what they
 pin down:
 
 - Free fall matches the textbook; a tumbling drone conserves angular momentum.

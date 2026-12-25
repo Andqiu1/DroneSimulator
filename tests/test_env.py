@@ -584,7 +584,7 @@ def test_leaning_further_than_the_flight_controller_would_costs_extra(env):
         return env._reward(trim(env))[1]["lean"]
 
     assert lean_cost(0.0) == lean_cost(29.0) == 0.0  # up to 30 degrees: only the ordinary small cost of tilting
-    assert lean_cost(60.0) == pytest.approx(-3.0 * math.radians(30.0), rel=0.01)  # 3 per radian beyond that, per step
+    assert lean_cost(60.0) == pytest.approx(-6.0 * math.radians(30.0), rel=0.01)  # 6 per radian beyond that, per step
     assert lean_cost(45.0) == pytest.approx(lean_cost(60.0) / 2.0, rel=0.02)
 
 
@@ -596,7 +596,7 @@ def test_being_off_the_waypoints_height_costs_more_than_being_off_to_the_side(en
 
     beside, below, above = terms((0.4, 0.0, 0.0)), terms((0.0, 0.0, -0.4)), terms((0.0, 0.0, 0.4))
     assert beside["height"] == 0.0
-    assert below["height"] == above["height"] == pytest.approx(-0.4)  # 1 per metre, per step
+    assert below["height"] == above["height"] == pytest.approx(-0.8)  # 2 per metre, per step
     assert below["hold"] == pytest.approx(beside["hold"])  # the rest of the reward cannot tell the two apart
     assert sum(below.values()) < sum(beside.values())
 
@@ -609,7 +609,7 @@ def test_the_flight_controller_never_pays_for_leaning_when_thrown_in_hard(env):
         controller.reset()
         for _ in range(300):
             _, _, terminated, _, info = env.step(np.array(controller.hold_position(env.readings, env.dt), dtype=np.float32))
-            assert info["reward_terms"]["lean"] > -0.2 and not terminated  # (a degree or two past 30 in passing, at most)
+            assert info["reward_terms"]["lean"] > -0.4 and not terminated  # (a degree or two past 30 in passing, at most)
 
 
 # ---------------------------------------------------------------- being told which way to face
@@ -643,10 +643,35 @@ def test_turning_toward_the_heading_is_rewarded_and_being_off_it_costs(env):
     face_toward, turn_toward, yaw = turning(+1.2)
     _, turn_away, _ = turning(-1.2)
     assert 0.6 < yaw < 1.0  # it did turn most of the way there
-    assert abs(turn_still) < 0.3 and face_still == pytest.approx(-0.5 * 1.0 * 45, rel=0.05)  # 0.5 per radian, per step
-    assert turn_toward == pytest.approx(9.0 * yaw, rel=0.1)  # 9 per radian turned toward it
+    assert abs(turn_still) < 1.2 and face_still == pytest.approx(-1.0 * 1.0 * 45, rel=0.05)  # 1 per radian, per step
+    assert turn_toward == pytest.approx(40.0 * yaw, rel=0.1)  # 40 per radian turned toward it
     assert turn_away == pytest.approx(-turn_toward, rel=0.2)
     assert face_toward > face_still  # and being closer to the heading costs less
+
+
+def test_turning_as_asked_pays_better_than_ignoring_the_request():
+    """The reward must make turning worth the wobble, for both kinds of request. (An earlier set of numbers did not.)"""
+    from evaluate import PidPilot
+
+    def earnings(obey):
+        env = DroneEnv()
+        env.set_turning_practice()
+        pilot, earned = PidPilot(env), {"none": [], "face": [], "round": []}
+        for seed in (900, 901):
+            observation, _ = env.reset(seed=seed)
+            pilot.reset()
+            for _ in range(1200):
+                asked = env._turn_kind
+                pilot.look(env.heading if obey else None)
+                observation, reward, terminated, _, _ = env.step(pilot.act(observation, env))
+                earned[asked].append(reward)
+                assert not terminated
+        return {kind: 60.0 * float(np.mean(rewards)) for kind, rewards in earned.items()}  # reward per second
+
+    turning, ignoring = earnings(True), earnings(False)
+    assert turning["face"] > ignoring["face"] + 40.0  # asked to face somewhere
+    assert turning["round"] > ignoring["round"] + 40.0  # asked to keep turning
+    assert abs(turning["none"] - ignoring["none"]) < 10.0  # not asked: nothing in it
 
 
 def test_with_nobody_asking_there_is_no_heading_and_no_reward_for_one(env):
