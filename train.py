@@ -7,11 +7,11 @@
     # The three lessons the supplied network (checkpoints/hover_latest.zip) was taught,
     # each carrying on from the one before:
     python train.py --run-name exact --timesteps 3000000
-    python train.py --run-name brake --resume checkpoints/exact_latest.zip --start-noise 0.08 \
+    python train.py --run-name brake --resume checkpoints/exact_latest.zip --start-noise 0.08 --lr 0.000165 \
                     --spawn-radius 1.5 --spawn-speed 2.0 --terrain any --timesteps 3000000
-    python train.py --run-name windy --resume checkpoints/brake_latest.zip --start-noise 0.08 \
+    python train.py --run-name windy --resume checkpoints/brake_latest.zip --start-noise 0.08 --lr 0.000138 \
                     --spawn-radius 1.5 --spawn-speed 2.0 --terrain any --max-wind 4 --timesteps 4000000
-    python train.py --run-name look --resume checkpoints/windy_latest.zip --start-noise 0.08 --turning \
+    python train.py --run-name look --resume checkpoints/windy_latest.zip --start-noise 0.08 --lr 0.00015 --turning \
                     --spawn-radius 1.5 --spawn-speed 2.0 --terrain any --max-wind 4 --timesteps 3000000
 
 Without --run-name the run is called "hover", and overwrites checkpoints/hover_latest.zip.
@@ -33,6 +33,7 @@ steadier; `crash_rate` should fall to zero.
 from __future__ import annotations
 
 import argparse
+import pickle
 import math
 from pathlib import Path
 
@@ -167,6 +168,24 @@ class WindCurriculum(BaseCallback):
         self.logger.record("curriculum/wind", wind)
 
 
+def sliding_rate(start: float, end: float, already: list[int], timesteps: int):
+    """The learning rate for a run of ``timesteps`` steps: ``start`` at its beginning, sliding to ``end``.
+
+    Stable-Baselines3 tells this function how much of the training is left,
+    but for a network that is carrying on from an earlier run it counts that
+    run's steps too (``already[0]`` of them; a list, so that it can be filled
+    in once the saved network has been opened). Undo that, so that every run
+    slides from its own start to its own end.
+    """
+
+    def learning_rate(remaining: float) -> float:
+        total = already[0] + timesteps
+        done = ((1.0 - remaining) * total - already[0]) / max(1, timesteps)  # how far through THIS run
+        return end + (start - end) * (1.0 - min(1.0, max(0.0, done)))
+
+    return learning_rate
+
+
 def load_to_resume(path: str, venv, learning_rate) -> PPO:
     """Load a saved network to carry on training it.
 
@@ -198,6 +217,19 @@ def load_to_resume(path: str, venv, learning_rate) -> PPO:
     return model
 
 
+def load_reward_stats(path: Path, venv) -> VecNormalize:
+    """The reward-rescaling statistics saved with a network, put onto today's simulators.
+
+    (``VecNormalize.load`` would refuse them if the telemetry has grown since
+    they were saved, although they are about rewards and nothing else.)
+    """
+    with open(path, "rb") as file:
+        saved = pickle.load(file)
+    fresh = VecNormalize(venv, norm_obs=False, norm_reward=True, clip_reward=saved.clip_reward, gamma=saved.gamma)
+    fresh.ret_rms = saved.ret_rms
+    return fresh
+
+
 def reward_stats_file(model_path: str) -> Path:
     """Where the reward-rescaling statistics that belong to a saved model live."""
     model = Path(model_path)
@@ -213,7 +245,8 @@ def main() -> None:
     parser.add_argument("--n-envs", type=int, default=12, help="simulators running in parallel")
     parser.add_argument("--run-name", default="hover")
     parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--lr", type=float, default=3e-4, help="learning rate")
+    parser.add_argument("--lr", type=float, default=3e-4, help="learning rate at the start of the run")
+    parser.add_argument("--final-lr", type=float, default=3e-5, help="learning rate at the end of the run")
     parser.add_argument("--max-wind", type=float, default=0.0, help="m/s reached by the end of the wind curriculum")
     parser.add_argument("--spawn-radius", type=float, default=None, help="m; throw the drone in from this far by the end")
     parser.add_argument("--spawn-speed", type=float, default=None, help="m/s; throw it in this fast by the end")
@@ -240,17 +273,18 @@ def main() -> None:
     venv.env_method("set_turning_practice", args.turning)
     stats_path = reward_stats_file(args.resume) if args.resume else None
     if stats_path and stats_path.exists():
-        venv = VecNormalize.load(str(stats_path), venv)
+        venv = load_reward_stats(stats_path, venv)
     else:
         venv = VecNormalize(venv, norm_obs=False, norm_reward=True, clip_reward=10.0, gamma=0.99)
 
     # Big steps at first, careful ones at the end: the learning rate slides
-    # from --lr down to a tenth of it over the run.
-    def learning_rate(remaining: float) -> float:
-        return args.lr * (0.1 + 0.9 * remaining)
+    # from --lr down to --final-lr over the run.
+    already = [0]  # steps taken in earlier runs
+    learning_rate = sliding_rate(args.lr, args.final_lr, already, args.timesteps)
 
     if args.resume:
         model = load_to_resume(args.resume, venv, learning_rate)
+        already[0] = model.num_timesteps
     else:
         model = PPO(
             "MultiInputPolicy",

@@ -581,8 +581,8 @@ easy version first, then make it harder.
 | Lesson | What is new | Command |
 | --- | --- | --- |
 | 1. `exact` | Hover exactly on the target, from a gentle throw | `train.py --run-name exact --timesteps 3000000` |
-| 2. `brake` | Thrown in from up to 1.5 m away at up to 2 m/s, among every kind of obstacle course: fly in and stop dead | `train.py --run-name brake --resume checkpoints/exact_latest.zip --start-noise 0.08 --spawn-radius 1.5 --spawn-speed 2.0 --terrain any --timesteps 3000000` |
-| 3. `windy` | The same, in wind that rises to 4 m/s with gusts | `train.py --run-name windy --resume checkpoints/brake_latest.zip --start-noise 0.08 --spawn-radius 1.5 --spawn-speed 2.0 --terrain any --max-wind 4 --timesteps 4000000` |
+| 2. `brake` | Thrown in from up to 1.5 m away at up to 2 m/s, among every kind of obstacle course: fly in and stop dead | `train.py --run-name brake --resume checkpoints/exact_latest.zip --start-noise 0.08 --lr 0.000165 --spawn-radius 1.5 --spawn-speed 2.0 --terrain any --timesteps 3000000` |
+| 3. `windy` | The same, in wind that rises to 4 m/s with gusts | `train.py --run-name windy --resume checkpoints/brake_latest.zip --start-noise 0.08 --lr 0.000138 --spawn-radius 1.5 --spawn-speed 2.0 --terrain any --max-wind 4 --timesteps 4000000` |
 
 Within a lesson the difficulty is also turned up gradually: the throws widen
 over the first quarter of the run, and the wind stays at zero for the first
@@ -591,6 +591,12 @@ over the first quarter of the run, and the wind stays at zero for the first
 A network that has finished a lesson flies with a very steady hand. To learn
 something new it has to start experimenting again, so `--start-noise` turns
 its exploration noise back up at the start of the next lesson.
+
+The *learning rate* is how big a change each round of training may make to the
+network. It slides from `--lr` at the start of a run down to `--final-lr`
+(0.00003) at the end: big steps first, careful ones last. A lesson that carries
+on from an earlier one starts with a smaller `--lr` than the first, because it
+is adjusting a network that already flies.
 
 Useful options:
 
@@ -602,6 +608,7 @@ Useful options:
 | `--terrain any` | what the practice courses are made of (see [Courses from a seed](#courses-from-a-seed)) |
 | `--max-wind 4` | wind curriculum: still air at first, rising to 4 m/s |
 | `--start-noise 0.08` | exploration noise to start with, when resuming for a new lesson |
+| `--lr 0.00015` | learning rate at the start of the run (0.0003 unless told otherwise) |
 | `--turning` | practise pointing the nose where it is told: every few seconds a new heading to face, or "keep turning" |
 | `--run-name windy` | names the log folder and the checkpoints |
 
@@ -788,7 +795,7 @@ frame).
 
 ## Tests
 
-`pytest` runs 376 checks (about five minutes on a laptop). Some of what they
+`pytest` runs 379 checks (about five minutes on a laptop). Some of what they
 pin down:
 
 - Free fall matches the textbook; a tumbling drone conserves angular momentum.

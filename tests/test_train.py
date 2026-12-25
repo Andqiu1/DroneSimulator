@@ -5,12 +5,12 @@ import numpy as np
 import pytest
 from gymnasium import spaces
 from stable_baselines3 import PPO
-from stable_baselines3.common.vec_env import DummyVecEnv
+from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
 
 from env import TELEMETRY_FIELDS
 from env.factory import make_env
 from models import DroneFeatureExtractor
-from train import load_to_resume, reward_stats_file
+from train import load_reward_stats, load_to_resume, reward_stats_file, sliding_rate
 
 OLD = 23  # telemetry numbers before "which way to face" was added
 
@@ -76,6 +76,47 @@ def test_a_network_that_already_fits_is_loaded_as_it_is(tmp_path):
     observation = venv.reset()
     assert np.allclose(model.predict(observation, deterministic=True)[0], again.predict(observation, deterministic=True)[0])
     assert again.num_timesteps == model.num_timesteps
+
+
+def test_reward_statistics_carry_over_even_when_the_telemetry_has_grown(tmp_path):
+    old = VecNormalize(DummyVecEnv([lambda: WithoutTheNewInputs(make_env())]), norm_obs=False, norm_reward=True, clip_reward=10.0, gamma=0.99)
+    old.reset()
+    for _ in range(50):
+        old.step(np.array([old.action_space.sample()]))
+    old.save(str(tmp_path / "old_vecnormalize.pkl"))
+    venv = DummyVecEnv([make_env])
+    with pytest.raises(AssertionError):  # what Stable-Baselines3 itself makes of it
+        VecNormalize.load(str(tmp_path / "old_vecnormalize.pkl"), DummyVecEnv([make_env]))
+    new = load_reward_stats(tmp_path / "old_vecnormalize.pkl", venv)
+    assert new.norm_reward and not new.norm_obs and new.clip_reward == 10.0 and new.gamma == 0.99
+    assert new.ret_rms.var == pytest.approx(old.ret_rms.var) and new.ret_rms.count == pytest.approx(old.ret_rms.count)
+    assert new.reset()["telemetry"].shape == (1, len(TELEMETRY_FIELDS))
+    new.step(np.array([new.action_space.sample()]))  # and it runs
+
+
+def test_the_learning_rate_slides_over_each_run_not_over_all_of_them():
+    # A first run: Stable-Baselines3's "remaining" goes from 1 to 0.
+    first = sliding_rate(3e-4, 3e-5, [0], 3_000_000)
+    assert first(1.0) == pytest.approx(3e-4) and first(0.5) == pytest.approx(1.65e-4) and first(0.0) == pytest.approx(3e-5)
+    # A run of 4 million steps that carries on after 6 million: "remaining" goes from 0.4 to 0.
+    later = sliding_rate(2e-4, 3e-5, [6_000_000], 4_000_000)
+    assert later(0.4) == pytest.approx(2e-4)  # this run's own start
+    assert later(0.2) == pytest.approx((2e-4 + 3e-5) / 2)  # half way through it
+    assert later(0.0) == pytest.approx(3e-5)
+    assert later(0.9) == pytest.approx(2e-4)  # (before its start cannot happen; it would not go above the start)
+
+
+def test_the_documented_lesson_commands_give_the_rates_the_lessons_were_run_with():
+    """Lessons 2 and 3 were run when a resumed run's rate was the tail of one long slide from 3e-4."""
+
+    def as_run(remaining):
+        return 3e-4 * (0.1 + 0.9 * remaining)
+
+    for already, timesteps, lr in [(3_000_000, 3_000_000, 0.000165), (6_000_000, 4_000_000, 0.000138)]:
+        documented = sliding_rate(lr, 3e-5, [already], timesteps)
+        for steps in np.linspace(already, already + timesteps, 9):
+            remaining = 1.0 - steps / (already + timesteps)
+            assert documented(remaining) == pytest.approx(as_run(remaining), rel=1e-3)
 
 
 def test_reward_statistics_are_looked_for_next_to_the_network():
