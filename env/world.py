@@ -69,7 +69,11 @@ class World:
             or x > self.width - radius or y > self.depth - radius or z > self.height - radius
         ):  # fmt: skip
             return True
-        return any(self._sphere_touches(box, x, y, z, radius) for box in self.obstacles.tolist())
+        if not len(self.obstacles):
+            return False
+        centre = np.array((x, y, z))
+        nearest = np.clip(centre, self.obstacles[:, :3], self.obstacles[:, 3:])  # closest point of every box
+        return bool((((nearest - centre) ** 2).sum(axis=1) < radius * radius).any())
 
     def collision(self, points: np.ndarray) -> str | None:
         """Return ``"boundary"``, ``"obstacle"`` or ``None`` for a set of (x, y, z) points."""

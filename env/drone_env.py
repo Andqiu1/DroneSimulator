@@ -45,6 +45,7 @@ import gymnasium as gym
 import numpy as np
 from gymnasium import spaces
 
+from . import terrain
 from .airframe import Airframe
 from .camera import CameraParams
 from .dynamics import GRAVITY, AeroParams, BatteryParams, DroneDynamics, LegParams, MotorParams
@@ -91,6 +92,12 @@ class EnvConfig:
     # arena (metres): x east, y north, z up
     arena: tuple[float, float, float] = (8.0, 6.0, 4.0)
     num_obstacles: int = 4
+    # What the obstacle course is made of (see env/terrain.py): "scatter",
+    # "pillars", "walls", "hills", "mixed", or "any" for a different kind each time.
+    terrain: str = "scatter"
+    # None: every episode gets a new course, decided by reset(seed=...).
+    # A number: every episode flies that same course.
+    terrain_seed: int | None = None
     # timing
     control_hz: int = 60  # how often the agent acts
     physics_substeps: int = 2  # physics runs at control_hz * physics_substeps = 120 Hz
@@ -153,6 +160,9 @@ class DroneEnv(gym.Env):
         #: gradually, to teach arriving at speed and stopping dead.
         self.spawn_radius = cfg.spawn_radius
         self.spawn_speed = cfg.spawn_speed
+        #: The kind of course built at each reset, and the kind the present one is.
+        self.terrain = cfg.terrain
+        self.terrain_built = "scatter"
 
         self.target = (cfg.arena[0] / 2, cfg.arena[1] / 2, cfg.arena[2] / 2)  # where the drone should end up
         self.waypoint = self.target  # the point it is steering toward right now
@@ -174,7 +184,9 @@ class DroneEnv(gym.Env):
         ``options`` may pin parts of the start state instead of randomising them:
         ``target``, ``position``, ``velocity``, ``omega`` (each ``(x, y, z)``),
         ``euler`` (``(roll, pitch, yaw)`` in radians) and ``obstacles`` (a list
-        of ``(xmin, ymin, zmin, xmax, ymax, zmax)``). With landing switched on,
+        of ``(xmin, ymin, zmin, xmax, ymax, zmax)``). ``terrain`` (a style) and
+        ``terrain_seed`` (a number) choose the course for this episode only;
+        the same number always builds the same course. With landing switched on,
         ``on_ground`` (``(x, y)``, or ``True`` for a random spot) starts the
         drone standing on the floor with its motors stopped.
         """
@@ -218,11 +230,19 @@ class DroneEnv(gym.Env):
             self.world.clear()
             for box in opt["obstacles"]:
                 self.world.add_obstacle(*box)
+            self.terrain_built = "custom"
         else:
             clear = 1.2  # m of free space kept around the drone, the target, and where its speed is carrying it
             ahead = tuple(p + 0.6 * v for p, v in zip(position, velocity))
             keep_out = [(*self.target, clear), (*position, clear), (*ahead, clear)]
-            self.world.randomize(rng, cfg.num_obstacles, keep_out=keep_out)
+            course_seed = opt.get("terrain_seed", cfg.terrain_seed)
+            self.terrain_built = terrain.generate(
+                self.world,
+                rng if course_seed is None else course_seed,  # the episode's own randomness, or a named course
+                opt.get("terrain", self.terrain),
+                cfg.num_obstacles,
+                keep_out,
+            )
 
         if on_ground:
             self.dyn.reset(position, (0.0, 0.0, 0.0), quat, (0.0, 0.0, 0.0), rotor_speed=(0.0, 0.0, 0.0, 0.0))
@@ -312,6 +332,12 @@ class DroneEnv(gym.Env):
         if speed is not None:
             self.spawn_speed = float(speed)
 
+    def set_terrain(self, style: str) -> None:
+        """From the next reset on, build courses of this style (see env/terrain.py)."""
+        if style != "any" and style not in terrain.STYLES:
+            raise ValueError(f"Unknown terrain style {style!r}")
+        self.terrain = style
+
     def set_waypoint(self, x: float, y: float, z: float) -> None:
         """Point the drone at a new waypoint (the navigation stack will call this)."""
         new = (float(x), float(y), float(z))
@@ -322,6 +348,10 @@ class DroneEnv(gym.Env):
             self.readings = replace(self.readings, to_waypoint=tuple(way[i] + new[i] - old[i] for i in range(3)))
         self.waypoint = new
         self._prev_distance = self.distance_to_waypoint()
+
+    def observe(self) -> dict:
+        """The observation as it is right now (after ``set_waypoint`` has moved the waypoint, say)."""
+        return self._observation(self.readings)
 
     def distance_to_waypoint(self) -> float:
         w, d = self.waypoint, self.dyn

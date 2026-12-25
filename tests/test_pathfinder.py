@@ -1,0 +1,306 @@
+"""Does the planner find safe, short paths, and does the drone follow them?"""
+
+import math
+
+import numpy as np
+import pytest
+
+from controllers import FlightController, Navigator, PathFollower
+from env import DroneEnv, EnvConfig, terrain
+from env.pathfinder import Map, path_length
+from env.world import World
+
+START, GOAL = (0.9, 0.9, 1.0), (7.1, 5.1, 1.5)
+CALM = dict(euler=(0.0, 0.0, 0.0), omega=(0.0, 0.0, 0.0), velocity=(0.0, 0.0, 0.0))
+
+
+def room(*boxes):
+    world = World()
+    for box in boxes:
+        world.add_obstacle(*box)
+    return world
+
+
+def seeded(seed, style):
+    world = World()
+    terrain.generate(world, seed, style, keep_out=[(*START, 0.9), (*GOAL, 0.9)])
+    return world
+
+
+def gap_to_anything(world, point):
+    """Distance from a point to the nearest obstacle, wall, floor or ceiling."""
+    p = np.asarray(point)
+    gap = min(p.min(), (np.array(world.size) - p).min())
+    for box in world.obstacles:
+        gap = min(gap, float(np.linalg.norm(p - np.clip(p, box[:3], box[3:]))))
+    return gap
+
+
+def along(path, step=0.05):
+    """Points every few centimetres along a path."""
+    for a, b in zip(path, path[1:]):
+        for t in np.arange(0.0, 1.0, step / max(step, math.dist(a, b))):
+            yield tuple(np.asarray(a) * (1 - t) + np.asarray(b) * t)
+    yield path[-1]
+
+
+# ---------------------------------------------------------------- the map
+def test_the_map_blocks_everything_within_the_margin():
+    world = room((3.0, 2.0, 0.0, 4.0, 3.0, 4.0))
+    course = Map.of_world(world, cell=0.25, margin=0.5)
+    assert course.shape == (32, 24, 16)
+    assert not course.is_free((3.5, 2.5, 2.0))  # inside the pillar
+    assert not course.is_free((2.7, 2.5, 2.0))  # 30 cm from it
+    assert course.is_free((2.3, 2.5, 2.0))  # 70 cm from it
+    assert not course.is_free((0.3, 3.0, 2.0)) and not course.is_free((4.0, 3.0, 0.3))  # too near a wall, the floor
+    assert course.is_free((0.7, 0.7, 0.7)) and not course.is_free((9.0, 3.0, 2.0))
+    # Every free cell really is at least the margin from everything (give or take half a cell).
+    for cell in np.argwhere(~course.blocked[1:-1, 1:-1, 1:-1])[::37]:
+        assert gap_to_anything(world, course.centre_of(cell)) >= 0.5 - 1e-9
+
+
+def test_clear_line_sees_what_is_in_the_way():
+    course = Map.of_world(room((3.0, 0.0, 0.0, 4.0, 4.0, 4.0)))  # a wall from the south side, open at the north end
+    assert not course.clear_line((1.0, 2.0, 2.0), (6.0, 2.0, 2.0))
+    assert course.clear_line((1.0, 5.2, 2.0), (6.0, 5.2, 2.0))
+    assert course.clear_line((1.0, 1.0, 1.0), (1.0, 5.0, 3.0))
+    assert not course.clear_line((1.0, 1.0, 1.0), (1.0, 1.0, 9.0))  # out through the ceiling
+
+
+def test_nearest_free_cell():
+    course = Map.of_world(room())
+    assert course.nearest_free((4.0, 3.0, 2.0)) == course.cell_of((4.0, 3.0, 2.0))
+    on_the_floor = course.nearest_free((4.1, 3.1, 0.08))  # a drone standing on its legs
+    assert course.centre_of(on_the_floor) == pytest.approx((4.125, 3.125, 0.625))  # straight up
+    assert Map.of_world(room((0.0, 0.0, 0.0, 8.0, 6.0, 4.0))).nearest_free((4.0, 3.0, 2.0)) is None
+
+
+# ---------------------------------------------------------------- the search
+def test_an_empty_room_gives_a_straight_line():
+    path = Map.of_world(room()).find_path(START, GOAL)
+    assert path == [START, GOAL]
+
+
+def test_it_goes_round_a_wall_and_takes_the_short_way():
+    wall = (3.8, 0.0, 0.0, 4.2, 4.5, 4.0)  # blocks the south three quarters of the room, floor to ceiling
+    world = room(wall)
+    course = Map.of_world(world)
+    path = course.find_path((1.0, 1.0, 2.0), (7.0, 1.0, 2.0))
+    assert path[0] == (1.0, 1.0, 2.0) and path[-1] == (7.0, 1.0, 2.0)
+    assert max(p[1] for p in path) > 5.0  # it had to go up round the north end
+    assert all(gap_to_anything(world, p) > 0.35 for p in along(path))
+    # The shortest way round: to the corner of the wall's safety margin and back down.
+    shortest = math.dist((1.0, 1.0), (3.3, 5.0)) + 1.4 + math.dist((4.7, 5.0), (7.0, 1.0))
+    assert shortest - 0.3 < path_length(path) < shortest + 0.8
+    assert len(path) <= 6  # a few corners, not a staircase of cells
+
+
+def test_it_flies_over_a_low_wall_instead_of_all_the_way_round():
+    low_wall = (3.8, 0.0, 0.0, 4.2, 6.0, 1.5)  # right across the room, but only 1.5 m high
+    path = Map.of_world(room(low_wall)).find_path((1.0, 3.0, 1.0), (7.0, 3.0, 1.0))
+    assert max(p[2] for p in path) >= 2.0 and path_length(path) < 7.5
+
+
+def test_it_finds_the_window_in_a_wall():
+    wall = [(3.8, 0.0, 0.0, 4.2, 2.0, 4.0), (3.8, 3.6, 0.0, 4.2, 6.0, 4.0),  # either side
+            (3.8, 2.0, 0.0, 4.2, 3.6, 1.0), (3.8, 2.0, 2.6, 4.2, 3.6, 4.0)]  # below and above the window
+    world = room(*wall)
+    path = Map.of_world(world).find_path((1.0, 1.0, 3.0), (7.0, 5.0, 3.0))
+    crossing = [p for p in along(path) if 3.8 <= p[0] <= 4.2]
+    assert crossing and all(2.0 < p[1] < 3.6 and 1.0 < p[2] < 2.6 for p in crossing)
+    assert all(gap_to_anything(world, p) > 0.35 for p in along(path))
+
+
+def test_no_path_when_the_way_is_shut():
+    sealed = (3.8, 0.0, 0.0, 4.2, 6.0, 4.0)  # wall to wall, floor to ceiling
+    assert Map.of_world(room(sealed)).find_path((1.0, 3.0, 2.0), (7.0, 3.0, 2.0)) is None
+
+
+def test_it_does_not_squeeze_diagonally_between_two_blocked_cells():
+    course = Map((2.0, 2.0, 1.0), cell=0.25, margin=0.0)
+    course.blocked[1:-1, 1:-1, 1:-1] = True
+    course.blocked[2, 2, 2] = course.blocked[3, 3, 2] = False  # two free cells touching only at an edge
+    assert course._a_star((1, 1, 1), (2, 2, 1)) is None
+    course.blocked[3, 2, 2] = False  # open one of the cells between them
+    assert course._a_star((1, 1, 1), (2, 2, 1)) == [(1, 1, 1), (2, 1, 1), (2, 2, 1)]
+
+
+def test_the_path_keeps_its_distance_where_there_is_room():
+    """Cells right beside something blocked cost extra, so in the open the path does not hug the margin."""
+    world = room((3.0, 2.2, 0.0, 5.0, 3.8, 4.0))  # a big block in the middle of the room
+    course = Map.of_world(world)
+    raw = course.find_path((1.0, 3.0, 2.0), (7.0, 3.0, 2.0), shorten=False)
+    hugging = sum(gap_to_anything(world, p) < 0.75 for p in raw[1:-1])
+    assert hugging <= 0.4 * len(raw)
+
+
+def test_start_and_goal_may_be_inside_the_safety_margin():
+    course = Map.of_world(room())
+    path = course.find_path((2.0, 2.0, 0.08), (6.0, 4.0, 0.3))  # from standing on the floor to hovering low
+    assert path[0] == (2.0, 2.0, 0.08) and path[-1] == (6.0, 4.0, 0.3)
+    assert max(p[2] for p in path) >= 0.5  # it climbs out of the margin to travel
+
+
+@pytest.mark.parametrize("style", terrain.STYLES)
+def test_every_seeded_course_can_be_crossed_safely(style):
+    for seed in range(12):
+        world = seeded(seed, style)
+        course = Map.of_world(world)
+        path = course.find_path(START, GOAL)
+        assert path is not None, f"{style} seed {seed}: no way across"
+        assert all(course.clear_line(a, b) for a, b in zip(path, path[1:]))
+        assert min(gap_to_anything(world, p) for p in along(path)) > 0.35
+        assert path_length(path) < 16.0 and len(path) <= 12
+
+
+def test_what_the_camera_sees_can_be_added_to_the_map():
+    course = Map((8.0, 6.0, 4.0))
+    assert course.find_path((1.0, 3.0, 2.0), (7.0, 3.0, 2.0)) == [(1.0, 3.0, 2.0), (7.0, 3.0, 2.0)]
+    changed = [course.block_point(4.0, y, z) for y in np.arange(1.5, 4.6, 0.25) for z in np.arange(0.5, 3.6, 0.25)]
+    assert all(changed[:1]) and not course.block_point(4.0, 3.0, 2.0)  # the second sighting changes nothing
+    assert not course.is_free((4.0, 3.0, 2.0)) and not course.is_free((4.3, 3.0, 2.0)) and course.is_free((4.8, 3.0, 2.0))
+    path = course.find_path((1.0, 3.0, 2.0), (7.0, 3.0, 2.0))
+    assert len(path) > 2 and not course.clear_line((1.0, 3.0, 2.0), (7.0, 3.0, 2.0))
+
+
+# ---------------------------------------------------------------- the carrot
+L_SHAPE = [(0.0, 0.0, 1.0), (4.0, 0.0, 1.0), (4.0, 3.0, 1.0)]
+
+
+def drone_at(follower, point):
+    """Put the drone at a point. (Progress is only looked for a little way ahead, so tell it a few times.)"""
+    for _ in range(6):
+        carrot = follower.update(point)
+    return carrot
+
+
+def test_the_carrot_runs_ahead_of_the_drone():
+    f = PathFollower(L_SHAPE, lookahead=1.0, corner=0.5)
+    assert f.length == pytest.approx(7.0)
+    assert f.update((0.0, 0.0, 1.0)) == pytest.approx((1.0, 0.0, 1.0))
+    assert f.update((1.5, 0.2, 1.0)) == pytest.approx((2.5, 0.0, 1.0))  # measured along the path, not sideways
+    assert f.along == pytest.approx(1.5) and f.off_path == pytest.approx(0.2) and f.remaining == pytest.approx(5.5)
+
+
+def test_the_carrot_waits_at_a_corner_until_the_drone_is_nearly_there():
+    f = PathFollower(L_SHAPE, lookahead=1.0, corner=0.5)
+    assert drone_at(f, (3.2, 0.0, 1.0)) == pytest.approx((4.0, 0.0, 1.0))  # 80 cm short: the carrot stops at the corner
+    assert drone_at(f, (3.4, 0.0, 1.0)) == pytest.approx((4.0, 0.0, 1.0))
+    assert drone_at(f, (3.6, 0.0, 1.0)) == pytest.approx((4.0, 0.6, 1.0))  # 40 cm short: now it goes round
+    assert drone_at(f, (4.0, 1.0, 1.0)) == pytest.approx((4.0, 2.0, 1.0))
+
+
+def test_the_carrot_stops_at_the_end_and_knows_when_the_drone_has_arrived():
+    f = PathFollower(L_SHAPE, lookahead=1.0)
+    assert drone_at(f, (4.0, 2.5, 1.0)) == pytest.approx((4.0, 3.0, 1.0)) and not f.arrived
+    assert drone_at(f, (4.0, 2.9, 1.0)) == pytest.approx((4.0, 3.0, 1.0)) and f.arrived
+    assert f.goal == (4.0, 3.0, 1.0)
+
+
+def test_progress_never_goes_backwards():
+    f = PathFollower(L_SHAPE, lookahead=1.0)
+    drone_at(f, (2.0, 0.0, 1.0))
+    drone_at(f, (1.0, 0.0, 1.0))  # blown back a metre
+    assert f.along == pytest.approx(2.0) and f.carrot == pytest.approx((3.0, 0.0, 1.0))
+
+
+def test_a_path_that_doubles_back_is_followed_all_the_way_round():
+    hairpin = [(0.0, 0.0, 1.0), (5.0, 0.0, 1.0), (5.0, 0.4, 1.0), (0.0, 0.4, 1.0)]
+    f = PathFollower(hairpin, lookahead=1.0)
+    f.update((1.0, 0.2, 1.0))  # just as near the return leg as the outward one
+    assert f.along == pytest.approx(1.0)  # still on the way out
+
+
+def test_progress_is_only_looked_for_a_little_way_ahead():
+    """So a drone cannot "skip" to a later part of the path just by being near it."""
+    f = PathFollower(L_SHAPE, lookahead=1.0)
+    f.update((4.0, 2.0, 1.0))  # dropped in near the far leg, 6 m along
+    assert f.along == pytest.approx(1.5)  # one look: lookahead + 0.5 m at most
+    assert drone_at(f, (4.0, 2.0, 1.0)) == pytest.approx((4.0, 3.0, 1.0)) and f.along == pytest.approx(6.0)
+
+
+def test_a_single_point_is_a_path_too():
+    f = PathFollower([(1.0, 2.0, 3.0)])
+    assert f.update((1.0, 2.1, 3.0)) == (1.0, 2.0, 3.0) and f.arrived and f.length == 0.0
+    with pytest.raises(ValueError):
+        PathFollower([])
+
+
+# ---------------------------------------------------------------- flying it
+def fly_mission(world, pilot_gains=None, seconds=40.0, **follow):
+    """Plan across the course and fly it with the PID pilot. Returns what happened."""
+    env = DroneEnv(EnvConfig(episode_seconds=seconds))
+    boxes = [tuple(b) for b in world.obstacles]
+    env.reset(seed=0, options=dict(CALM, position=START, target=GOAL, obstacles=boxes))
+    navigator = Navigator(env, **follow)
+    assert navigator.go_to(GOAL)
+    pilot = FlightController.for_drone(env.dyn)
+    closest, off_path, arrived_at = 9.0, 0.0, None
+    for step in range(int(seconds * 60)):
+        navigator.update()
+        _, _, terminated, _, info = env.step(np.array(pilot.hold_position(env.readings, env.dt), dtype=np.float32))
+        assert not terminated, f"crashed ({info['crash']}) after {step / 60:.1f} s"
+        hull = env.hull_points()
+        closest = min(closest, min(gap_to_anything(env.world, p) for p in hull[::4]))
+        off_path = max(off_path, navigator.follower.off_path)
+        if arrived_at is None and navigator.arrived and np.linalg.norm(env.dyn.velocity) < 0.1:
+            arrived_at = step / 60
+        if arrived_at is not None and step / 60 > arrived_at + 2.0:
+            break
+    return dict(arrived_at=arrived_at, closest=closest, off_path=off_path, error=math.dist(env.dyn.position, GOAL),
+                length=navigator.follower.length, plans=navigator.plans)
+
+
+@pytest.mark.parametrize("style,seed", [("pillars", 1), ("walls", 2), ("walls", 7), ("hills", 4), ("mixed", 3), ("mixed", 5)])
+def test_the_drone_follows_the_planned_path_and_stops_on_the_goal(style, seed):
+    result = fly_mission(seeded(seed, style))
+    assert result["arrived_at"] is not None and result["arrived_at"] < 20.0
+    assert result["closest"] > 0.15  # the nearest any part of the drone came to anything
+    assert result["off_path"] < 0.3
+    assert result["error"] < 0.05  # and it stops dead on the goal
+    assert result["plans"] == 1  # the map was complete, so there was nothing to plan again
+
+
+def test_a_longer_lookahead_flies_faster():
+    world = seeded(1, "pillars")
+    slow, fast = fly_mission(world, lookahead=0.8, corner=0.4), fly_mission(world, lookahead=2.0, corner=0.6)
+    assert fast["arrived_at"] < 0.75 * slow["arrived_at"]
+    assert fast["closest"] > 0.15
+
+
+def test_the_navigator_works_from_sensor_readings_only():
+    env = DroneEnv(EnvConfig(num_obstacles=0))
+    env.reset(seed=0, options=dict(CALM, position=(2.0, 2.0, 1.5), target=(6.0, 4.0, 2.0)))
+    navigator = Navigator(env)
+    measured = navigator.position()
+    assert measured != env.dyn.position  # the position fix is noisy...
+    assert math.dist(measured, env.dyn.position) < 0.08  # ...by a few centimetres
+
+
+def test_the_navigator_plans_again_when_the_way_ahead_turns_out_to_be_blocked():
+    env = DroneEnv(EnvConfig(episode_seconds=40.0))
+    env.reset(seed=0, options=dict(CALM, position=(1.0, 3.0, 2.0), target=(7.0, 3.0, 2.0), obstacles=[]))
+    course = Map(env.world.size)  # a map that starts out empty, as if nothing had been seen yet
+    navigator = Navigator(env, course=course)
+    assert navigator.go_to((7.0, 3.0, 2.0)) and len(navigator.path) == 2
+    pilot = FlightController.for_drone(env.dyn)
+    for step in range(1500):
+        if step == 30:  # a pillar turns up dead ahead (and in the map, as the camera would put it there)
+            env.world.add_obstacle(3.6, 2.4, 0.0, 4.4, 3.6, 4.0)
+            course.block_box(3.6, 2.4, 0.0, 4.4, 3.6, 4.0)
+        navigator.update()
+        _, _, terminated, _, info = env.step(np.array(pilot.hold_position(env.readings, env.dt), dtype=np.float32))
+        assert not terminated, info["crash"]
+        if navigator.arrived:
+            break
+    assert navigator.arrived and navigator.plans == 2 and len(navigator.path) > 2
+
+
+def test_with_no_way_through_the_navigator_holds_position():
+    env = DroneEnv()
+    sealed = [(3.8, 0.0, 0.0, 4.2, 6.0, 4.0)]
+    env.reset(seed=0, options=dict(CALM, position=(1.0, 3.0, 2.0), target=(7.0, 3.0, 2.0), obstacles=sealed))
+    navigator = Navigator(env)
+    assert not navigator.go_to((7.0, 3.0, 2.0)) and navigator.stuck
+    assert math.dist(env.waypoint, (1.0, 3.0, 2.0)) < 0.08  # it stays put
+    assert not navigator.arrived

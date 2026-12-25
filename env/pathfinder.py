@@ -1,0 +1,265 @@
+"""Path planning: find a way through the course without hitting anything.
+
+    course = Map.of_world(world)
+    path = course.find_path(start, goal)      # a list of (x, y, z) corners, or None
+
+Two steps:
+
+1. **The map.** The room is cut into small cubes ("cells", 25 cm across) and
+   each one is marked blocked or free. A cell is blocked if it is closer than
+   a safety ``margin`` to any obstacle, wall, floor or ceiling. The drone is
+   not a point (its propellers reach 25 cm from its centre) and it never flies
+   a line perfectly, so everything is treated as fatter than it is. After
+   that the drone *can* be treated as a point: wherever a free cell is, the
+   whole drone fits.
+
+2. **The search (A*).** Starting from the drone's cell, keep extending the
+   most promising route found so far, where "promising" means: distance
+   flown so far + straight-line distance still to go. Because the
+   straight-line distance never overestimates, the first route that reaches
+   the goal is the shortest one there is. Routes that brush past obstacles
+   cost a little extra, so the path keeps its distance where it can.
+
+The route A* returns goes cell by cell in a staircase. ``shorten`` replaces
+it with the few corners that matter: it keeps skipping ahead to the farthest
+point it can reach in a clear straight line.
+
+A map can also be built up bit by bit (``block_point``), from what the camera
+has seen so far, and the path searched again whenever the map changes.
+"""
+
+from __future__ import annotations
+
+import heapq
+import math
+
+import numpy as np
+
+Point = tuple[float, float, float]
+
+# The 26 neighbours of a cell (every combination of -1/0/+1 except staying put).
+_STEPS = [(i, j, k) for i in (-1, 0, 1) for j in (-1, 0, 1) for k in (-1, 0, 1) if (i, j, k) != (0, 0, 0)]
+
+
+class Map:
+    """Which parts of the room the drone's centre may be in."""
+
+    def __init__(self, size: tuple[float, float, float], cell: float = 0.25, margin: float = 0.5):
+        self.size = size
+        self.cell = cell
+        self.margin = margin
+        self.shape = tuple(max(1, int(math.ceil(s / cell - 1e-9))) for s in size)
+        # Each array has one extra layer of cells all the way round. That
+        # border is always blocked, so the search never needs to ask "am I
+        # still inside the room?".
+        padded = tuple(n + 2 for n in self.shape)
+        self.blocked = np.ones(padded, dtype=bool)
+        self.blocked[1:-1, 1:-1, 1:-1] = False
+        self._cost: list[float] | None = None  # worked out when first needed, thrown away when the map changes
+        nx, ny, nz = self.shape
+        centres = [(np.arange(n) + 0.5) * cell for n in self.shape]
+        for axis, (c, s) in enumerate(zip(centres, size)):  # too close to a wall, the floor or the ceiling
+            near_edge = (c < margin) | (c > s - margin)
+            index = [slice(1, -1)] * 3
+            index[axis] = np.flatnonzero(near_edge) + 1
+            self.blocked[tuple(index)] = True
+
+    @classmethod
+    def of_world(cls, world, cell: float = 0.25, margin: float = 0.5) -> "Map":
+        """The map of a course that is known in full."""
+        course = cls(world.size, cell, margin)
+        for box in world.obstacles:
+            course.block_box(*box)
+        return course
+
+    # ------------------------------------------------------------------ building
+    def block_box(self, xmin, ymin, zmin, xmax, ymax, zmax) -> None:
+        """Block every cell whose centre is within the safety margin of this box."""
+        low = (xmin - self.margin, ymin - self.margin, zmin - self.margin)
+        high = (xmax + self.margin, ymax + self.margin, zmax + self.margin)
+        index = []
+        for axis in range(3):
+            first = max(0, int(math.ceil(low[axis] / self.cell - 0.5)))  # first cell whose centre is past `low`
+            last = min(self.shape[axis] - 1, int(math.floor(high[axis] / self.cell - 0.5)))
+            if last < first:
+                return
+            index.append(slice(first + 1, last + 2))
+        self.blocked[tuple(index)] = True
+        self._cost = None
+
+    def block_point(self, x: float, y: float, z: float) -> bool:
+        """Something solid was seen at this point: block the cells around it. True if the map changed."""
+        reach = int(math.ceil(self.margin / self.cell))
+        ci, cj, ck = (int(c // self.cell) for c in (x, y, z))
+        changed = False
+        for i in range(max(0, ci - reach), min(self.shape[0] - 1, ci + reach) + 1):
+            for j in range(max(0, cj - reach), min(self.shape[1] - 1, cj + reach) + 1):
+                for k in range(max(0, ck - reach), min(self.shape[2] - 1, ck + reach) + 1):
+                    centre = ((i + 0.5) * self.cell, (j + 0.5) * self.cell, (k + 0.5) * self.cell)
+                    if math.dist(centre, (x, y, z)) <= self.margin and not self.blocked[i + 1, j + 1, k + 1]:
+                        self.blocked[i + 1, j + 1, k + 1] = True
+                        changed = True
+        if changed:
+            self._cost = None
+        return changed
+
+    # ------------------------------------------------------------------ questions
+    def cell_of(self, point) -> tuple[int, int, int]:
+        return tuple(min(n - 1, max(0, int(c // self.cell))) for c, n in zip(point, self.shape))
+
+    def centre_of(self, cell) -> Point:
+        return tuple((c + 0.5) * self.cell for c in cell)
+
+    def is_free(self, point) -> bool:
+        """May the drone's centre be at this point?"""
+        if any(c < 0.0 or c > s for c, s in zip(point, self.size)):
+            return False
+        i, j, k = self.cell_of(point)
+        return not self.blocked[i + 1, j + 1, k + 1]
+
+    def clear_line(self, a, b) -> bool:
+        """Can the drone fly straight from ``a`` to ``b``? Checked every eighth of a cell along the way."""
+        length = math.dist(a, b)
+        steps = max(1, int(math.ceil(length / (0.125 * self.cell))))
+        t = np.linspace(0.0, 1.0, steps + 1)[:, None]
+        points = np.asarray(a) * (1.0 - t) + np.asarray(b) * t
+        if (points < 0.0).any() or (points > np.asarray(self.size)).any():
+            return False
+        index = np.minimum((points // self.cell).astype(int), np.array(self.shape) - 1) + 1
+        return not self.blocked[index[:, 0], index[:, 1], index[:, 2]].any()
+
+    def nearest_free(self, point, reach: float = 2.0) -> tuple[int, int, int] | None:
+        """The free cell closest to a point (the point itself may be inside the safety margin)."""
+        here = self.cell_of(point)
+        if not self.blocked[here[0] + 1, here[1] + 1, here[2] + 1]:
+            return here
+        span = int(math.ceil(reach / self.cell))
+        lo = [max(0, c - span) for c in here]
+        hi = [min(n - 1, c + span) for c, n in zip(here, self.shape)]
+        free = np.argwhere(~self.blocked[lo[0] + 1 : hi[0] + 2, lo[1] + 1 : hi[1] + 2, lo[2] + 1 : hi[2] + 2])
+        if not len(free):
+            return None
+        free += np.array(lo)
+        away = (((free + 0.5) * self.cell - np.asarray(point)) ** 2).sum(axis=1)
+        return tuple(int(c) for c in free[int(away.argmin())])
+
+    # ------------------------------------------------------------------ the search
+    def find_path(self, start, goal, shorten: bool = True) -> list[Point] | None:
+        """The shortest safe route from ``start`` to ``goal``, as a list of points. None if there is no way."""
+        first, last = self.nearest_free(start), self.nearest_free(goal)
+        if first is None or last is None:
+            return None
+        cells = self._a_star(first, last)
+        if cells is None:
+            return None
+        path = [self.centre_of(c) for c in cells]
+        # The route runs between cell centres; the real start and goal are
+        # usually somewhere else inside their cells (or just inside the margin).
+        start, goal = tuple(float(c) for c in start), tuple(float(c) for c in goal)
+        path = [start] + (path[1:] if self.is_free(start) and len(path) > 1 else path)
+        path = (path[:-1] if self.is_free(goal) and len(path) > 1 else path) + [goal]
+        return self.shorten(path) if shorten else path
+
+    def shorten(self, path: list[Point]) -> list[Point]:
+        """Keep only the corners: from each one, jump to the farthest point in a clear straight line."""
+        if len(path) < 3:
+            return list(path)
+        kept = [path[0]]
+        at = 0
+        while at < len(path) - 1:
+            ahead = len(path) - 1
+            # The first and last legs may run inside the safety margin (taking
+            # off from the floor, say), so those two are always accepted.
+            while ahead > at + 1 and not self.clear_line(path[at], path[ahead]):
+                ahead -= 1
+            kept.append(path[ahead])
+            at = ahead
+        return kept
+
+    def _a_star(self, first, last) -> list[tuple[int, int, int]] | None:
+        sx, sy, sz = (n + 2 for n in self.shape)
+        flat = lambda c: ((c[0] + 1) * sy + (c[1] + 1)) * sz + (c[2] + 1)  # noqa: E731
+        blocked = self.blocked.ravel().tolist()
+        cost = self._costs()
+        moves = []
+        for di, dj, dk in _STEPS:
+            step = self.cell * math.sqrt(di * di + dj * dj + dk * dk)
+            # Moving diagonally slips between cells. Do not allow it past a
+            # blocked one: every cell the move "touches" must be free too.
+            touched = [
+                (a * sy + b) * sz + c
+                for a in {0, di} for b in {0, dj} for c in {0, dk}
+                if (a, b, c) not in ((0, 0, 0), (di, dj, dk))
+            ]  # fmt: skip
+            moves.append(((di * sy + dj) * sz + dk, step, touched))
+
+        start, goal = flat(first), flat(last)
+        gi, gj, gk = last[0] + 1, last[1] + 1, last[2] + 1
+        cell = self.cell
+
+        def remaining(n: int) -> float:
+            """Straight-line distance to the goal, if diagonal moves were always possible."""
+            i, rest = divmod(n, sy * sz)
+            j, k = divmod(rest, sz)
+            d = sorted((abs(i - gi), abs(j - gj), abs(k - gk)))
+            return cell * (1.7320508 * d[0] + 1.4142136 * (d[1] - d[0]) + (d[2] - d[1]))
+
+        best = {start: 0.0}
+        came_from: dict[int, int] = {}
+        frontier = [(remaining(start), 0.0, start)]
+        done = set()
+        while frontier:
+            _, so_far, here = heapq.heappop(frontier)
+            if here == goal:
+                route = [here]
+                while route[-1] != start:
+                    route.append(came_from[route[-1]])
+                cells = []
+                for n in reversed(route):
+                    i, rest = divmod(n, sy * sz)
+                    j, k = divmod(rest, sz)
+                    cells.append((i - 1, j - 1, k - 1))
+                return cells
+            if here in done:
+                continue
+            done.add(here)
+            for offset, step, touched in moves:
+                there = here + offset
+                if blocked[there] or there in done:
+                    continue
+                if any(blocked[here + t] for t in touched):
+                    continue
+                total = so_far + step * cost[there]
+                if total < best.get(there, math.inf):
+                    best[there] = total
+                    came_from[there] = here
+                    heapq.heappush(frontier, (total + remaining(there), total, there))
+        return None
+
+    def _costs(self) -> list[float]:
+        """How much each cell costs to fly through: 1 in the open, more right beside something blocked."""
+        if self._cost is None:
+            beside = _spread(self.blocked)
+            nearby = _spread(beside)
+            cost = np.ones(self.blocked.shape)
+            cost[nearby] = 1.3
+            cost[beside] = 2.0
+            self._cost = cost.ravel().tolist()
+        return self._cost
+
+
+def path_length(path: list[Point]) -> float:
+    return sum(math.dist(a, b) for a, b in zip(path, path[1:]))
+
+
+def _spread(mask: np.ndarray) -> np.ndarray:
+    """Grow a True/False picture by one cell in every direction."""
+    out = mask.copy()
+    for axis in range(3):
+        grown = out.copy()
+        index_a, index_b = [slice(None)] * 3, [slice(None)] * 3
+        index_a[axis], index_b[axis] = slice(1, None), slice(None, -1)
+        grown[tuple(index_a)] |= out[tuple(index_b)]
+        grown[tuple(index_b)] |= out[tuple(index_a)]
+        out = grown
+    return out

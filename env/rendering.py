@@ -43,6 +43,7 @@ SHADOW = (12, 15, 23)
 OBSTACLE = (236, 104, 44)
 TARGET = (70, 255, 100)
 TRAIL = (90, 200, 255)
+PATH = (255, 214, 90)
 BODY = (206, 212, 224)
 FRONT_ROTOR = (255, 128, 64)
 REAR_ROTOR = (150, 190, 255)
@@ -304,6 +305,7 @@ class Renderer:
 
         self._labels: dict[tuple, pygame.Surface] = {}
         self.trail: deque = deque(maxlen=300)
+        self.path: list = []  # the planned route, as (x, y, z) corners; drawn as a yellow line
         self.view_mode = ROOM  # where the viewer stands: ROOM, CHASE or FPV
         self.show_frustum = False  # draw what the camera can see
         self.show_hud = False  # compass, speed and height drawn over the 3D view
@@ -539,6 +541,10 @@ class Renderer:
                 proj.ball(env.waypoint, 0.12, TARGET, (20, 90, 40))
             elif kind == 2:
                 dyn = env.dyn
+                if len(self.path) > 1:
+                    proj.polyline(list(self.path), PATH)
+                    for corner in self.path[1:]:
+                        proj.ball(corner, 0.04, PATH, PATH)
                 if len(self.trail) > 1:
                     proj.polyline(list(self.trail), TRAIL)
                 proj.line((dyn.x, dyn.y, 0.0), dyn.position, (70, 84, 110))
@@ -835,11 +841,16 @@ class Renderer:
             return ox + px * scale, oy - py * scale  # north (y) is up the screen
 
         pygame.draw.rect(screen, WELL, (x, y, width, height))
-        for x0, y0, z0, x1, y1, _ in env.world.obstacles.tolist():
-            rect = pygame.Rect(*spot(x0, y1), (x1 - x0) * scale, (y1 - y0) * scale)
-            if z0 <= 0.0:  # stands on the floor: solid. Anything hanging or floating: outline only.
-                pygame.draw.rect(screen, (150, 70, 34), rect)
-            pygame.draw.rect(screen, OBSTACLE, rect, 1)
+        top = env.world.size[2]
+        for x0, y0, z0, x1, y1, z1 in sorted(env.world.obstacles.tolist(), key=lambda box: box[5]):
+            rect = pygame.Rect(*spot(x0, y1), (x1 - x0) * scale + 1, (y1 - y0) * scale + 1)
+            if z0 <= 0.0:  # stands on the floor: solid, and brighter the taller it is (so hills read like a map)
+                shade = 0.35 + 0.65 * min(1.0, z1 / top)
+                pygame.draw.rect(screen, (int(170 * shade), int(80 * shade), int(38 * shade)), rect)
+            if z0 > 0.0 or z1 >= top:  # hanging, floating, or floor to ceiling: outlined
+                pygame.draw.rect(screen, OBSTACLE, rect, 1)
+        if len(self.path) > 1:
+            pygame.draw.lines(screen, PATH, False, [spot(px, py) for px, py, _ in self.path], 1)
         for px, py, radius, colour in self.pads:
             pygame.draw.circle(screen, colour, spot(px, py), max(3, radius * scale), 2)
         way = env.readings.to_waypoint
