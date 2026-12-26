@@ -52,7 +52,13 @@ cannot land in it by accident.
 Every room is a numbered course (shown at the top left). The same number always
 builds the same course, so `python play_manual.py --seed 7 --terrain hills` is the
 same game for everyone. `--terrain` picks what the course is made of: scatter,
-pillars, walls, hills, mixed, or any (a different kind each time).
+pillars, walls, hills, mixed, blocks, tables, gates, everything, or any (a
+different kind each time). `--room small` is the 8 x 6 m room the networks
+practise in; the game is played in one four times that size.
+
+The legs can stand on anything flat: the floor, a roof, a table, the top of a
+hill. Some of the green pads are up on a roof. Anything but the legs touching
+anything is still a crash, and so is coming down too hard.
 
 `Game` holds the rules (taking off, landing, scoring) and knows nothing about
 the keyboard or the screen, so the same rules can be driven by a test or, later,
@@ -72,13 +78,14 @@ import pygame
 
 from controllers import FlightController, Navigator, PathFollower
 from env import DroneEnv, EnvConfig, terrain
-from env.drone_env import CHARGE_SECONDS, CHARGER_RADIUS
+from env.drone_env import CHARGE_SECONDS, CHARGER_RADIUS, ROOMS
 from env.dynamics import BatteryParams
 from env.pathfinder import Map
 from env.perception_mapper import Mapper
 from env.rendering import CHARGER, CHASE, FPV, ROOM, TARGET, TEXT, VIEW_NAMES, Renderer
 from env.rotations import rotate
 from env.sensors import SensorNoise
+from env.terrain import STYLES
 
 EASY, SPORT, MANUAL = "EASY", "SPORT", "MANUAL"
 MODE_KEYS = {pygame.K_1: EASY, pygame.K_2: SPORT}  # manual is deliberately not on a key: see above
@@ -114,6 +121,9 @@ MAX_LEAD = math.radians(150.0)  # the heading you ask for can be at most this fa
 MANUAL_IDLE = 0.35  # manual mode: below this throttle a drone on the floor counts as landed
 
 PAD_RADIUS = 0.5  # m
+ROOF_SHARE = 0.4  # this share of the pads is put up on a roof, in a room that has a roof big enough
+HEADROOM = 1.6  # m of clear air a pad needs above it
+ON_LEVEL = 0.15  # m: standing within this of a pad's own height counts as standing on it
 DRAIN = 6.0  # the game's battery runs down this many times faster than a real one: about 2.5 minutes of flying
 LOW_BATTERY = 0.25  # below this the pilot is told to go and charge
 HOME_PAD = (110, 124, 150)
@@ -161,10 +171,14 @@ class Game:
         terrain: str = "scatter",
         drain: float = DRAIN,
         knows: str = AWARE,
+        room: str = "small",
+        kinds: tuple[str, ...] = STYLES,
     ):
         config = EnvConfig(
+            arena=ROOMS[room],  # "small": the 8 x 6 x 4 m practice room; "big": 16 x 12 x 5 m
             num_obstacles=obstacles,
             terrain=terrain,  # what the course is made of (see env/terrain.py)
+            terrain_kinds=kinds,  # what "any" picks from
             noise=SensorNoise() if noise else SensorNoise.none(),
             episode_seconds=1e9,  # no time limit when a human is flying
             landing=True,  # the legs can stand on the floor
@@ -180,7 +194,8 @@ class Game:
         self.drones_per_game = drones
         self.best = 0
         self.course: int | None = None  # the number that names the room being flown
-        self.charger: tuple[float, float] | None = None  # where the charging station is
+        self.charger: tuple[float, float] | None = None  # where the charging station is (always on the floor)
+        self.pad_height = self.home_height = 0.0  # m: how high each pad is. 0 = on the floor, otherwise up on a roof
         self.lost_to: str | None = None  # why the last drone was lost, when it was not a crash into something
         self.autopilot = AutoPilot(self)
         self.new_game(seed)
@@ -205,6 +220,10 @@ class Game:
         self.env.set_charger(None)
         self.env.reset(seed=seed, options={"on_ground": True})
         self.home = (self.env.dyn.x, self.env.dyn.y)  # the pad the drone is standing on
+        self.home_height = 0.0
+        # Which pads go up on a roof is decided by dice of their own, so the
+        # pads on the floor fall where they would have fallen without any roofs.
+        self._roof_dice = np.random.default_rng([int(seed), 78])
         self._choose_pad()
         self._choose_charger()
         self._stand()
@@ -216,7 +235,9 @@ class Game:
             self.new_game()
             return
         room = self.env.world.obstacles.tolist()
-        self.env.reset(options={"on_ground": self.home, "obstacles": room, "target": (*self.pad, 0.0)})
+        self.env.reset(
+            options={"on_ground": (*self.home, self.home_height), "obstacles": room, "target": (*self.pad, self.pad_height)}
+        )
         self._stand()
         self.say("", "", TEXT, 0.0)
 
@@ -312,7 +333,8 @@ class Game:
         if self.state == LANDED:
             if self.env.charging:
                 return f"CHARGING  {battery}%", "stay on the pad until it is full", CHARGER
-            return None, "hold SPACE to take off, then land on the green pad", TEXT
+            where = "the green pad" + (", up on the roof" if self.pad_height > 0.0 else "")
+            return None, f"hold SPACE to take off, then land on {where}", TEXT
         if self.charger is not None and self.env.dyn.charge < LOW_BATTERY:
             return None, f"BATTERY LOW ({battery}%): land on the yellow charging station", RED
         return None, None, TEXT
@@ -389,9 +411,8 @@ class Game:
 
         if c.up >= 0.0:
             vertical = CLIMB_RATE * c.up
-        else:  # slow down near the floor, for a soft touchdown
-            height = max(0.0, position[2] - env.dyn.rest_height)
-            vertical = c.up * min(DESCENT_RATE, GENTLE_DESCENT + 1.2 * height)
+        else:  # slow down near the ground (the floor, or a roof: the rangefinder says how far down it is)
+            vertical = c.up * min(DESCENT_RATE, GENTLE_DESCENT + 1.2 * s.below)
         wanted = (cos_yaw * ahead - sin_yaw * leftward, sin_yaw * ahead + cos_yaw * leftward, vertical)
         # Speed builds up gradually, so the drone does not lurch when a key goes
         # down. Slowing down is passed on at once: when you let go, it brakes now.
@@ -488,6 +509,10 @@ class Game:
         if off_centre > PAD_RADIUS:
             self.say("LANDED", f"the green pad is {off_centre:.1f} m from here", TEXT, 3.0)
             return
+        above = self.pad_height - self.standing_at  # a pad on a roof is not reached by landing underneath it
+        if abs(above) > ON_LEVEL:
+            self.say("LANDED", f"the green pad is {abs(above):.1f} m {'above' if above > 0 else 'below'} you", TEXT, 3.0)
+            return
         soft = round(50 * _fraction((1.5 - speed) / 1.2))  # full marks at 0.3 m/s or slower
         aim = round(50 * (1.0 - off_centre / PAD_RADIUS))  # full marks dead centre
         quick = round(50 * _fraction((45.0 - self.pad_time) / 35.0))  # full marks within 10 s
@@ -495,7 +520,7 @@ class Game:
         self.score += gained
         self.deliveries += 1
         self.best = max(self.best, self.score)
-        self.home = self.pad
+        self.home, self.home_height = self.pad, self.pad_height
         self._choose_pad()
         self.say(f"DELIVERED  +{gained}", f"soft landing {soft}    on target {aim}    quick {quick}", TARGET, 4.0)
 
@@ -506,8 +531,62 @@ class Game:
         self.best = max(self.best, self.score)
 
     # ------------------------------------------------------------------ landing pads
+    @property
+    def standing_at(self) -> float:
+        """How high the ground under the drone's feet is, when it is standing (0 = the floor)."""
+        return self.env.dyn.z - self.env.dyn.rest_height
+
     def _choose_pad(self) -> None:
-        """Pick the next pad: on clear floor, and a decent flight away from the drone."""
+        """Pick the next pad: on clear floor or up on a roof, and a decent flight away from the drone."""
+        roof = self._roof_site()
+        if roof is not None:
+            self.pad, self.pad_height = roof[:2], roof[2]
+        else:
+            self.pad, self.pad_height = self._floor_site(), 0.0
+        self.pad_time = 0.0
+        # The drone's "to waypoint" sensor and its camera now point at the pad.
+        self.env.set_waypoint(*self.pad, self.pad_height)
+
+    def _roof_site(self) -> tuple[float, float, float] | None:
+        """Now and then the next pad goes up on a roof: ``(x, y, height)``, or None for "on the floor this time"."""
+        dice = self._roof_dice
+        if dice.uniform() >= ROOF_SHARE:
+            return None
+        roofs = self.roofs()
+        for _ in range(40 if roofs else 0):
+            x0, y0, x1, y1, top = roofs[int(dice.integers(len(roofs)))]
+            x, y = float(dice.uniform(x0, x1)), float(dice.uniform(y0, y1))
+            if (
+                math.hypot(x - self.home[0], y - self.home[1]) >= 2.5
+                and self._off_the_charger(x, y)
+                and self._open_above(x, y, top)
+            ):
+                return x, y, top
+        return None
+
+    def roofs(self) -> list[tuple[float, float, float, float, float]]:
+        """The flat tops big enough for a pad: ``(xmin, ymin, xmax, ymax, height)`` of where its middle may go."""
+        inset = PAD_RADIUS + 0.1  # the whole pad on the roof, with a little to spare
+        edge = PAD_RADIUS + 0.4  # ...and as far from the walls of the room as a pad on the floor is
+        width, depth, ceiling = self.env.world.size
+        sites = []
+        for x0, y0, _, x1, y1, z1 in self.env.world.obstacles.tolist():
+            x0, x1 = max(x0 + inset, edge), min(x1 - inset, width - edge)
+            y0, y1 = max(y0 + inset, edge), min(y1 - inset, depth - edge)
+            if x0 <= x1 and y0 <= y1 and 0.2 <= z1 <= ceiling - HEADROOM:
+                sites.append((x0, y0, x1, y1, z1))
+        return sites
+
+    def _open_above(self, x: float, y: float, top: float, clear: float = PAD_RADIUS + 0.45) -> bool:
+        """Is the air over a pad at this height clear: nothing beside it or over it that stands higher?"""
+        for x0, y0, z0, x1, y1, z1 in self.env.world.obstacles.tolist():
+            beside = math.hypot(max(x0 - x, 0.0, x - x1), max(y0 - y, 0.0, y - y1)) < clear
+            if beside and z1 > top + 0.02 and z0 < top + HEADROOM:
+                return False
+        return True
+
+    def _floor_site(self) -> tuple[float, float]:
+        """A place for a pad on clear floor, a decent flight away from the drone."""
         world, rng = self.env.world, self.rng
         width, depth, _ = world.size
         edge = PAD_RADIUS + 0.4
@@ -535,9 +614,7 @@ class Game:
                     spot = (float(x), float(y))
                     break
             self._level(spot)
-        self.pad = spot
-        self.pad_time = 0.0
-        self.env.set_waypoint(*spot, 0.0)  # the drone's "to waypoint" sensor and camera now point at the pad
+        return spot
 
     def _choose_charger(self) -> None:
         """Put the charging station on clear floor, away from both pads.
@@ -573,9 +650,13 @@ class Game:
 
     @property
     def over_charger(self) -> bool:
-        """Is the drone above (or standing on) the charging station?"""
+        """Is the drone standing on the charging station?"""
         dyn, spot = self.env.dyn, self.charger
-        return spot is not None and math.hypot(dyn.x - spot[0], dyn.y - spot[1]) <= CHARGER_RADIUS
+        return (
+            spot is not None
+            and math.hypot(dyn.x - spot[0], dyn.y - spot[1]) <= CHARGER_RADIUS
+            and abs(self.standing_at) <= ON_LEVEL  # (the station is on the floor: a roof over it is not it)
+        )
 
     def _off_the_charger(self, x: float, y: float) -> bool:
         """Is this spot far enough from the charging station for a pad?"""
@@ -630,7 +711,8 @@ class AutoPilot:
     """The computer flies: it plans a path to the pad, follows it, and lands.
 
     The path comes from the planner (env/pathfinder.py): the shortest route
-    that keeps half a metre from everything. A "carrot" then runs along the
+    that keeps half a metre from everything. (A pad may be up on a roof: the
+    path then ends above the roof.) A "carrot" then runs along the
     path ahead of the drone (controllers/navigator.py) and the autopilot
     simply steers at the carrot, by pressing the same "keys" a person would:
     forward, sideways, up, turn. So it flies through the game's own flight
@@ -661,6 +743,7 @@ class AutoPilot:
 
     LOW = 0.3  # go and charge when the battery is below this
     CRUISE = 0.9  # m: the path ends this high above the middle of the pad
+    CLEAR = 0.25  # m: its feet this far above whatever it took off from, it sets off along the path
     REACH = 1.5  # m: carrot this far away (or more) = stick fully forward
     LOOKAHEAD = 1.2  # m: how far ahead of the drone the carrot runs
     # Kept to its sensors it flies more carefully: it has to see things before it reaches them.
@@ -704,6 +787,11 @@ class AutoPilot:
         """Where it is going to land next: the green pad, or the charging station when the battery is low."""
         return self.game.charger if self.to_charger else self.game.pad
 
+    @property
+    def goal_height(self) -> float:
+        """How high that is: 0 on the floor, more for a pad up on a roof."""
+        return 0.0 if self.to_charger else self.game.pad_height
+
     def _mind_the_battery(self) -> None:
         """Decide whether to go and charge. Once on its way it stays with that until the battery is full."""
         game = self.game
@@ -717,12 +805,12 @@ class AutoPilot:
 
     def _wanted(self) -> tuple:
         game = self.game
-        return (self.goal, game.course, len(game.env.world.obstacles), game.knows)
+        return (self.goal, self.goal_height, game.course, len(game.env.world.obstacles), game.knows)
 
     def plan(self) -> bool:
         """Plan a path from where the drone is to just above where it will land. False if there is no way (yet)."""
         game = self.game
-        goal = (*self.goal, self.CRUISE)
+        goal = (*self.goal, self.goal_height + self.CRUISE)
         self.landing = False
         self._planned_for = self._wanted()
         self._since_plan = self._lost_for = 0.0
@@ -788,11 +876,12 @@ class AutoPilot:
         x, y, z = game.position(aware)
         if game.state == LANDED and self.to_charger and game.env.on_charger:
             return c  # standing on the charging station: wait for a full battery
-        if game.state == LANDED or (z < 0.35 and not self.landing):
-            c.up = 1.0  # take off, and get clear of the floor before going anywhere
+        s = game.env.exact_readings() if aware else game.env.readings
+        if game.state == LANDED or (s.below < self.CLEAR and not self.landing):
+            c.up = 1.0  # take off, and get clear of the ground (the floor, or a roof) before going anywhere
             return c
 
-        yaw = (game.env.exact_readings() if aware else game.env.readings).euler[2]
+        yaw = s.euler[2]
         cos, sin = math.cos(yaw), math.sin(yaw)
 
         def toward(px: float, py: float, reach: float) -> tuple[float, float]:
@@ -969,9 +1058,11 @@ class App:
         renderer.path = game.autopilot.path if self.show_path else []
         # Kept to its sensors, the map on the panel is the one the camera has built (grey: not looked at yet).
         renderer.mapper = game.autopilot.mapper if self.auto or self.show_path else None
-        renderer.pads = [(*game.home, PAD_RADIUS, HOME_PAD), (*game.pad, PAD_RADIUS, TARGET)]
+        renderer.pads = [
+            (*game.home, PAD_RADIUS, HOME_PAD, game.home_height), (*game.pad, PAD_RADIUS, TARGET, game.pad_height)
+        ]  # fmt: skip
         renderer.charger = None if game.charger is None else (*game.charger, CHARGER_RADIUS)
-        renderer.beacon = game.pad
+        renderer.beacon = (*game.pad, game.pad_height)
         battery = f"BATTERY {round(100 * max(0.0, game.env.dyn.charge))}%"
         renderer.draw(
             hud=hud,
@@ -999,8 +1090,12 @@ def main() -> None:
     parser.add_argument("--view", choices=["third", "first", "room"], default="third")
     parser.add_argument("--obstacles", type=int, default=4, help="how much to build (0 = an empty room)")
     parser.add_argument(
-        "--terrain", choices=terrain.STYLES + ("any",), default="any",
+        "--terrain", choices=terrain.ALL_STYLES + ("any",), default="any",
         help="what the course is made of; with --seed, the same course every time",
+    )  # fmt: skip
+    parser.add_argument(
+        "--room", choices=sorted(ROOMS), default="big",
+        help="big = 16 x 12 x 5 m; small = the 8 x 6 x 4 m room the networks practise in",
     )  # fmt: skip
     parser.add_argument("--drones", type=int, default=3, help="how many crashes before the game is over")
     parser.add_argument(
@@ -1022,7 +1117,7 @@ def main() -> None:
 
     game = Game(
         args.seed, args.obstacles, not args.no_noise, args.mode.upper(), args.drones, args.terrain, args.drain,
-        knows=AWARE if args.knows == "everything" else SENSORS,
+        knows=AWARE if args.knows == "everything" else SENSORS, room=args.room, kinds=terrain.ALL_STYLES,
     )  # fmt: skip
     app = App(game, {"third": CHASE, "first": FPV, "room": ROOM}[args.view], demo=args.demo, mouse_turn=args.mouse)
 

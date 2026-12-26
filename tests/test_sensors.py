@@ -1,6 +1,7 @@
 """Do the sensors report what real ones would?"""
 
 import math
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -323,3 +324,64 @@ def test_the_feet_switches_count_the_feet_on_the_floor():
     for _ in range(30):
         standing.step(OFF, DT)
     assert standing.feet_on_ground == 4 and suite.read(standing, world, FAR_AWAY, DT, rng).feet == 4
+
+
+# ---------------------------------------------------------------- the rangefinder
+def room(boxes=(), noise=False, **options):
+    env = DroneEnv(EnvConfig(landing=True, noise=SensorNoise() if noise else SensorNoise.none(), episode_seconds=1e9))
+    start = dict(euler=(0.0, 0.0, 0.0), omega=(0.0, 0.0, 0.0), velocity=(0.0, 0.0, 0.0), target=(4.0, 3.0, 2.0))
+    env.reset(seed=3, options={**start, "obstacles": list(boxes), **options})
+    return env
+
+
+def test_the_rangefinder_says_how_far_the_feet_are_above_the_floor():
+    env = room(position=(4.0, 3.0, 1.5))
+    assert env.readings.below == pytest.approx(1.5 - env.dyn.foot_drop)
+    assert env.exact_readings().below == env.readings.below
+    env = room(on_ground=(4.0, 3.0))
+    assert env.readings.below == 0.0  # standing: the legs are pressed in a little, and it never reads less than nothing
+
+
+def test_the_rangefinder_measures_to_the_top_of_whatever_is_underneath():
+    block = (3.0, 2.0, 0.0, 5.0, 4.0, 1.0)
+    over, beside = room([block], position=(4.0, 3.0, 1.5)), room([block], position=(2.0, 3.0, 1.5))
+    assert over.readings.below == pytest.approx(0.5 - over.dyn.foot_drop)
+    assert beside.readings.below == pytest.approx(1.5 - beside.dyn.foot_drop)
+    # A block overhead is not underneath.
+    under = room([(3.0, 2.0, 2.5, 5.0, 4.0, 3.0)], position=(4.0, 3.0, 1.5))
+    assert under.readings.below == pytest.approx(1.5 - under.dyn.foot_drop)
+
+
+def test_the_rangefinder_hears_a_roof_under_any_one_of_the_feet():
+    """Its beam is wide. Half over the edge of a roof, it reports the roof and not the floor far below."""
+    block = (3.0, 2.0, 0.0, 5.0, 4.0, 1.0)
+    env = room([block], position=(2.95, 3.0, 1.5))  # the middle of the drone is 5 cm outside the edge
+    assert env.dyn.x < block[0] and env.readings.below == pytest.approx(0.5 - env.dyn.foot_drop)
+
+
+def test_the_rangefinder_is_a_little_noisy_and_exact_readings_are_not():
+    env = room(noise=True, position=(4.0, 3.0, 1.5))
+    trim = np.array(env.dyn.hover_trim(), dtype=np.float32)
+    errors = []
+    for _ in range(300):
+        env.step(trim)
+        truth = env.exact_readings().below
+        assert truth == pytest.approx(env.dyn.z - env.dyn.foot_drop, abs=2e-3)  # (less a hair when it leans)
+        errors.append(env.readings.below - truth)
+    assert 0.006 < np.std(errors) < 0.014 and abs(np.mean(errors)) < 0.003
+
+
+def test_the_rangefinder_has_dice_of_its_own():
+    """Its noise must not shift any other random number: every flight ever measured would change."""
+    flights = []
+    for range_noise in (0.01, 0.0, 0.05):
+        env = DroneEnv(EnvConfig(noise=replace(SensorNoise(), range_noise=range_noise)))
+        env.reset(seed=11)
+        trim = np.array(env.dyn.hover_trim(), dtype=np.float32)
+        seen = []
+        for _ in range(40):
+            observation, *_ = env.step(trim)
+            r = env.readings
+            seen.append((r.quat, r.gyro, r.accel, r.velocity, r.to_waypoint, observation["camera"].tobytes()))
+        flights.append(seen)
+    assert flights[0] == flights[1] == flights[2]

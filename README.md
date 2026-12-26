@@ -190,6 +190,20 @@ switch off: you have landed. These are crashes instead:
   the drone comes down tilted;
 - hitting a wall, the ceiling or an obstacle, or tipping past 90°.
 
+**Anything flat is somewhere to land.** The top of a block, a roof, a table,
+a shelf, a bridge: come down on it with the legs and the drone stands there,
+just as it would on the floor, and takes off from it again. What still breaks
+it is what would break it anywhere: coming down too fast, flying into the
+*side* of something, or setting down half over an edge (it tips off). Where
+a course has roofs big enough, about two pads in five are **up on one**. The
+screen says so, the column of light stands on the roof, and landing on the
+floor underneath does not count: you are told how far above you the pad is.
+
+**The room** is 16 m long, 12 m wide and 5 m high, and the pads turn up all
+over it. `--room small` plays in the 8 x 6 x 4 m practice room instead: the
+one the network was trained in, and the one every measurement further down
+this page was made in.
+
 **Scoring.** Landing on the green pad scores 100, plus up to 50 each for a soft
 touchdown (full marks at 0.3 m/s or slower), for landing in the middle, and for
 getting there within 10 seconds. A new pad then appears. The third crash ends
@@ -290,8 +304,8 @@ Not knowing the room costs it 3% of its deliveries, and nothing else.
 
 Options: `--view first`, `--mode sport`, `--mouse 0.3` (mouse sensitivity),
 `--seed 7` (start on course 7), `--terrain hills` (what the courses are made
-of: `scatter`, `pillars`, `walls`, `hills`, `mixed`, or `any`, the default),
-`--obstacles 8` (how much to build; 0 is an empty room), `--drones 5`,
+of: any of the ten kinds listed under [Courses from a seed](#courses-from-a-seed),
+or `any`, the default), `--room small` (the practice room), `--obstacles 8` (how much to build; 0 is an empty room), `--drones 5`,
 `--drain 3` (how many times faster than a real battery the game's runs down:
 6 unless told otherwise, 1 for a real one), `--no-noise` (perfect sensors),
 `--demo` (the autopilot flies from the start), `--knows sensors` (the
@@ -327,15 +341,30 @@ two pilots fairly.
 | `walls` | walls right across the room, each with one doorway or window to find |
 | `hills` | blocky rolling ground, like a landscape made of bricks |
 | `mixed` | a wall, some hills, a couple of columns and a hanging block |
-| `any` | one of the above, picked by the seed |
+| `city` | buildings of one to three storeys (each storey set back from the one below), bridges, cranes, tunnels |
+| `platforms` | tables, slabs floating in mid-air, shelves sticking out of the walls, steps, pyramids, slabs hung on rods |
+| `gates` | gates and windows to fly through, beams to go over, under or between, tunnels |
+| `cave` | spikes and curtains hanging from the ceiling, columns, floating slabs |
+| `everything` | a wall or two, some hills, and a few of every piece above |
+| `any` | one of them, picked by the seed |
 
 Everything is built from boxes, because boxes are what the rest of the
-simulator understands (collisions, the camera, the pictures). The space around
-the drone's start and around its target is always left empty.
+simulator understands (collisions, the camera, the pictures). The later kinds
+are put together from **pieces**: a bridge is two piers and a deck, a table is
+a top on four legs, a crane is a mast with an arm. A piece is placed whole or
+not at all, and a good many of them do not stand on the floor: they hang from
+the ceiling, stick out of a wall, or float. The space around the drone's start
+and around its target is always left empty, and in every course there is a
+way through for the planner (the tests check 160 of them).
+
+The first five kinds are the ones the network practised on, and they build
+exactly what they always built. So `any` means "one of the first five" for
+training and for `evaluate.py`; the game offers all ten. A bigger room gets
+more of everything, in proportion to its floor.
 
 Where seeds are used:
 
-- the game: `play_manual.py --seed 7 --terrain hills`
+- the game: `play_manual.py --seed 7 --terrain city`
 - missions: `evaluate.py --pid --mission --seed 7 --terrain walls`
 - training: `train.py --terrain any` (a new course every episode)
 - your own code: `EnvConfig(terrain="walls", terrain_seed=7)` flies that one
@@ -1818,7 +1847,7 @@ missed before drawing the next one, so the drone always flies at real speed.
 
 ## Tests
 
-`pytest` runs 535 checks (eight to twenty minutes on a laptop, depending on
+`pytest` runs 689 checks (fifteen to twenty-five minutes on a laptop, depending on
 what else it is doing). Some of what they pin down:
 
 - Free fall matches the textbook; a tumbling drone conserves angular momentum.

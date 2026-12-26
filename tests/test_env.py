@@ -1213,3 +1213,152 @@ def test_half_of_the_practice_take_offs_go_only_a_little_way_up():
     assert 0.25 * len(heights) <= to_target <= 0.75 * len(heights)
     hops = len(heights) - to_target
     assert min(heights) < 0.25 and sum(height < 0.6 for height in heights) >= 0.3 * hops  # many hardly off the floor
+
+
+# ---------------------------------------------------------------- standing on top of things
+BLOCK = (3.0, 2.0, 0.0, 5.0, 4.0, 1.0)  # 2 m square and 1 m tall, in the middle of the room
+STILL = np.zeros(4, dtype=np.float32)
+
+
+def room_with_a_block(landing=True, noise=False, **options):
+    env = DroneEnv(EnvConfig(landing=landing, noise=SensorNoise() if noise else SensorNoise.none(), episode_seconds=1e9))
+    env.reset(seed=1, options={"obstacles": [BLOCK], "target": (4.0, 3.0, 2.0), **options})
+    return env
+
+
+def test_the_legs_can_stand_on_top_of_a_box():
+    env = room_with_a_block()
+    env.reset(seed=1, options=dict(CALM, obstacles=[BLOCK], target=(4.0, 3.0, 2.0),
+                                   position=(4.0, 3.0, 1.0 + env.dyn.rest_height + 0.2)))  # fmt: skip
+    for _ in range(120):  # dropped from 20 cm above it, motors off
+        _, _, crashed, _, _ = env.step(STILL)
+        assert not crashed
+    assert env.landed and env.crash is None and env.dyn.feet_on_ground == 4
+    assert env.dyn.z == pytest.approx(1.0 + env.dyn.rest_height, abs=2e-3)
+    assert env.dyn.support == [1.0] * 4 and env.readings.below == 0.0
+    assert math.hypot(*env.dyn.velocity) < 1e-3  # and it stays there
+
+
+def test_without_landing_legs_the_top_of_a_box_is_a_crash_as_it_always_was():
+    env = room_with_a_block(landing=False)
+    env.reset(seed=1, options=dict(CALM, obstacles=[BLOCK], target=(4.0, 3.0, 2.0), position=(4.0, 3.0, 1.3)))
+    crashed = False
+    for _ in range(120):
+        _, _, crashed, _, _ = env.step(STILL)
+        if crashed:
+            break
+    assert crashed and env.crash == "obstacle"
+
+
+def test_an_episode_can_start_standing_on_a_box_or_on_the_floor_under_one():
+    env = room_with_a_block(on_ground=(4.0, 3.0))
+    assert env.dyn.z == pytest.approx(1.0 + env.dyn.rest_height) and env.landed and env.dyn.feet_on_ground == 4
+    for _ in range(60):
+        env.step(STILL)
+    assert env.crash is None and env.dyn.z == pytest.approx(1.0 + env.dyn.rest_height, abs=1e-3)
+    # A slab overhead is not ground: said to be on the floor, that is where it stands.
+    slab = (3.0, 2.0, 2.0, 5.0, 4.0, 2.25)
+    env.reset(seed=1, options={"obstacles": [slab], "on_ground": (4.0, 3.0, 0.0)})
+    assert env.dyn.z == pytest.approx(env.dyn.rest_height)
+    env.reset(seed=1, options={"obstacles": [slab], "on_ground": (4.0, 3.0, 2.25)})
+    assert env.dyn.z == pytest.approx(2.25 + env.dyn.rest_height)
+
+
+def test_it_can_take_off_from_a_box_and_land_on_it_again():
+    env = room_with_a_block(on_ground=(4.0, 3.0), euler=(0.0, 0.0, 0.0))
+    pilot = FlightController.for_drone(env.dyn)
+    for _ in range(240):
+        env.step(np.array(pilot.hold_position(env.readings, env.dt), dtype=np.float32))
+    assert env.crash is None and env.dyn.z == pytest.approx(2.0, abs=0.05) and env.readings.below > 0.8
+    for _ in range(600):
+        if env.landed:
+            break
+        env.step(np.array(pilot.fly_velocity(env.readings, (0.0, 0.0, -0.4), env.dt), dtype=np.float32))
+    assert env.landed and env.crash is None and env.dyn.z == pytest.approx(1.0 + env.dyn.rest_height, abs=5e-3)
+    assert env.touchdown_speed < 0.6
+
+
+def test_two_feet_over_the_edge_of_a_box_is_not_standing_on_it():
+    env = room_with_a_block(on_ground=(4.96, 3.0), euler=(0.0, 0.0, 0.0))
+    assert sorted(env.dyn.support) == [0.0, 0.0, 1.0, 1.0]
+    crashed = False
+    for _ in range(180):
+        _, _, crashed, _, _ = env.step(STILL)
+        if crashed:
+            break
+    assert crashed and env.crash == "obstacle"  # it tips over the edge, and its body meets the corner
+
+
+@pytest.mark.parametrize("low, hits", [(0.05, True), (0.3, True), (0.005, False), (-0.05, False)])
+def test_only_coming_down_onto_a_box_is_landing_on_it(low, hits):
+    """A foot that arrives over a box from the side, lower than its top, has flown into it."""
+    env = room_with_a_block()
+    # The front feet are 2 cm inside the edge of the box, and ``low`` below its top.
+    env.reset(seed=1, options=dict(CALM, obstacles=[BLOCK], target=(4.0, 3.0, 2.0),
+                                   position=(2.93, 3.0, 1.0 + env.dyn.foot_drop - low)))  # fmt: skip
+    _, _, crashed, _, _ = env.step(trim(env))
+    assert crashed == hits
+    assert env.crash == ("obstacle" if hits else None)
+    assert sorted(env.dyn.support) == ([0.0] * 4 if hits else [0.0, 0.0, 1.0, 1.0])
+
+
+def test_a_hard_landing_on_a_box_breaks_the_legs_as_it_does_on_the_floor():
+    env = room_with_a_block()
+    env.reset(seed=1, options=dict(CALM, obstacles=[BLOCK], target=(4.0, 3.0, 2.0),
+                                   position=(4.0, 3.0, 1.0 + env.dyn.rest_height + 0.5)))  # fmt: skip
+    env.dyn.vz = -2.5
+    crashed = False
+    for _ in range(60):
+        _, _, crashed, _, _ = env.step(STILL)
+        if crashed:
+            break
+    assert crashed and env.crash == "hard landing"
+
+
+def test_the_rotors_feel_the_ground_effect_over_a_box():
+    thrust = []
+    for x in (4.0, 2.0):  # 10 cm above the top of the box, and at the same height beside it
+        env = room_with_a_block()
+        env.reset(seed=1, options=dict(CALM, obstacles=[BLOCK], target=(4.0, 3.0, 2.0),
+                                       position=(x, 3.0, 1.0 + env.dyn.rest_height + 0.10)))  # fmt: skip
+        env.step(trim(env))
+        thrust.append(sum(env.dyn.thrust))
+    assert thrust[0] > 1.005 * thrust[1]
+
+
+def test_a_charging_station_can_be_put_on_top_of_a_box():
+    env = room_with_a_block(on_ground=(4.0, 3.0), charge=0.3, charger=(4.0, 3.0, 1.0))
+    for _ in range(330):
+        env.step(STILL)
+    assert env.on_charger and env.dyn.charge == 1.0 and env.charger == (4.0, 3.0) and env.charger_height == 1.0
+    # Standing on the floor beside the box is not standing on the station.
+    env = room_with_a_block(on_ground=(5.3, 3.0), charge=0.3, charger=(4.9, 3.0, 1.0))
+    for _ in range(120):
+        env.step(STILL)
+    assert not env.on_charger and env.dyn.charge == pytest.approx(0.3, abs=1e-3)
+
+
+def test_a_station_on_the_floor_charges_whatever_hangs_over_it():
+    """A block overhead is not the ground: this once stopped a station under one from charging."""
+    overhead = (3.0, 2.0, 2.5, 5.0, 4.0, 3.0)
+    env = DroneEnv(EnvConfig(landing=True, episode_seconds=1e9))
+    env.reset(seed=1, options={"obstacles": [overhead], "on_ground": (4.0, 3.0, 0.0), "charge": 0.3, "charger": (4.0, 3.0)})
+    for _ in range(330):
+        env.step(STILL)
+    assert env.on_charger and env.dyn.charge == 1.0 and env.charger_height == 0.0
+
+
+def test_a_box_out_of_reach_changes_nothing_about_standing_and_flying():
+    """The ground under the feet is only looked for among the boxes near the drone."""
+    flights = []
+    for boxes in ([], [(6.5, 4.5, 0.0, 7.5, 5.5, 1.0)]):
+        env = DroneEnv(EnvConfig(landing=True, noise=SensorNoise.none(), episode_seconds=1e9))
+        env.reset(seed=2, options={"obstacles": boxes, "on_ground": (2.0, 2.0), "euler": (0.0, 0.0, 0.3), "target": (2.5, 2.0, 1.0)})
+        pilot = FlightController.for_drone(env.dyn)
+        states = []
+        for step in range(300):
+            action = STILL if step < 30 else np.array(pilot.hold_position(env.readings, env.dt), dtype=np.float32)
+            env.step(action)
+            states.append((*env.dyn.position, *env.dyn.velocity, *env.dyn.quat))
+        flights.append(states)
+    assert flights[0] == flights[1]  # exactly, not just nearly

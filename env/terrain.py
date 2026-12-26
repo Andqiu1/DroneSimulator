@@ -18,7 +18,23 @@ Styles:
     walls     walls right across the room, each with one doorway or window to find
     hills     blocky rolling ground, like a landscape made of bricks
     mixed     a wall, some hills, a couple of columns and a hanging block
-    any       one of the above, picked by the seed
+    any       one of the kinds on offer, picked by the seed (the five above, unless told otherwise)
+
+and five more, which came later (``MORE_STYLES``). These are built from
+*pieces*: shapes made of several boxes, many of them not standing on the floor
+at all.
+
+    city        buildings with set-back upper storeys, bridges to fly under, cranes, a tunnel
+    platforms   things to land on at every height: tables, slabs floating in mid-air, shelves
+                on the walls, flights of steps, stepped pyramids, slabs hung from the ceiling
+    gates       things to fly through: gates, walls with a window, tunnels, beams to go over or under
+    cave        things hanging from the ceiling (spikes, curtains, hung slabs) over columns
+                and floating slabs
+    everything  a wall, low hills, and some of every piece there is
+
+The first five are what the networks were taught and measured on, so "any"
+still means one of those five unless ``kinds`` says otherwise: adding a kind
+must not change which course a number builds. The game offers all ten.
 
 How the randomness works: a seed starts a random number generator, and from
 then on every "random" choice is really the next number in a fixed sequence.
@@ -34,6 +50,8 @@ import numpy as np
 from .world import World
 
 STYLES = ("scatter", "pillars", "walls", "hills", "mixed")
+MORE_STYLES = ("city", "platforms", "gates", "cave", "everything")
+ALL_STYLES = STYLES + MORE_STYLES
 Box = tuple[float, float, float, float, float, float]  # xmin, ymin, zmin, xmax, ymax, zmax
 Sphere = tuple[float, float, float, float]  # x, y, z, radius
 
@@ -49,6 +67,7 @@ def generate(
     style: str = "mixed",
     amount: int = 4,
     keep_out: list[Sphere] | tuple[Sphere, ...] = (),
+    kinds: tuple[str, ...] = STYLES,
 ) -> str:
     """Rebuild ``world`` as a course of the given style. Returns the style used.
 
@@ -61,19 +80,22 @@ def generate(
 
     ``keep_out`` lists ``(x, y, z, radius)`` balls that must stay empty (around
     the drone and its target). Any box that would reach into one is left out.
+
+    ``kinds`` is what "any" picks from.
     """
     rng = seed if isinstance(seed, np.random.Generator) else np.random.default_rng(seed)
     if style == "any":
-        style = STYLES[int(rng.integers(len(STYLES)))]
-    if style not in STYLES:
-        raise ValueError(f"Unknown terrain style {style!r}; choose from {STYLES + ('any',)}")
-
-    if style == "scatter" or amount <= 0:
-        world.randomize(rng, amount, keep_out)  # the original course: kept exactly as it always was
-        return style
+        style = kinds[int(rng.integers(len(kinds)))]
+    if style not in ALL_STYLES:
+        raise ValueError(f"Unknown terrain style {style!r}; choose from {ALL_STYLES + ('any',)}")
 
     width, depth, height = world.size
     scale = width * depth / 48.0  # the standard room is 8 x 6 = 48 square metres
+    if style == "scatter" or amount <= 0:
+        # The original course: in the standard room, kept exactly as it always was.
+        world.randomize(rng, round(amount * scale), keep_out)
+        return style
+
     boxes: list[Box] = []
     if style == "pillars":
         boxes += _pillars(rng, world.size, count=round((amount + 2) * scale))
@@ -81,6 +103,16 @@ def generate(
         boxes += _walls(rng, world.size, count=max(1, round(amount / 2 * scale ** 0.5)))[0]
     elif style == "hills":
         boxes += _hills(rng, world.size, cover=0.5)
+    elif style in RECIPES:
+        boxes += _furnish(rng, world.size, RECIPES[style], amount * scale, [], keep_out)
+    elif style == "everything":
+        wall, doorways = _walls(rng, world.size, count=max(1, round(amount / 4 * scale ** 0.5)))
+        hills = _clear_of(_hills(rng, world.size, cover=0.15), doorways)
+        # Each piece keeps its distance from what is already there, so that there is a way between
+        # them, and stays out of the doorways. A piece is placed whole or not at all.
+        taken = [(b[0], b[1], b[3], b[4]) for b in wall + hills]
+        boxes += wall + hills
+        boxes += _furnish(rng, world.size, EVERYTHING, amount * scale, taken, tuple(keep_out) + tuple(doorways))
     else:  # mixed
         wall, doorways = _walls(rng, world.size, count=1)
         boxes += wall
@@ -103,6 +135,259 @@ def describe(world: World) -> str:
 
 
 # ---------------------------------------------------------------------- the pieces
+Footprint = tuple[float, float, float, float]  # xmin, ymin, xmax, ymax: the floor a piece stands over (or hangs over)
+
+
+def _furnish(rng: np.random.Generator, size, recipe, amount: float, taken: list[Footprint], keep_out=()) -> list[Box]:
+    """Fill the room with pieces. ``recipe`` lists ``(maker, share)``: how many of each, per unit of ``amount``.
+
+    The pieces go in in a shuffled order, each where the dice put it. One
+    that would stand too close to another (closer than its ``GAP``), or
+    reach into a ``keep_out`` ball, is thrown away whole and drawn again, a
+    limited number of times. So a crowded room simply ends up with fewer
+    pieces, and never with half a table.
+    """
+    makers = [make for make, share in recipe for _ in range(max(1, round(share * amount)))]
+    boxes: list[Box] = []
+    for i in rng.permutation(len(makers)).tolist():
+        make = makers[i]
+        gap = GAP.get(make, 1.5)
+        for _ in range(25):
+            piece = [tuple(float(v) for v in box) for box in make(rng, size)]
+            x0, y0 = min(b[0] for b in piece), min(b[1] for b in piece)
+            x1, y1 = max(b[3] for b in piece), max(b[4] for b in piece)
+            if any(max(x0 - tx1, tx0 - x1) < gap and max(y0 - ty1, ty0 - y1) < gap for tx0, ty0, tx1, ty1 in taken):
+                continue
+            if any(World._sphere_touches(box, *ball) for box in piece for ball in keep_out):
+                continue
+            taken.append((x0, y0, x1, y1))
+            boxes += piece
+            break
+    return boxes
+
+
+def _put(rng: np.random.Generator, size, boxes, inset: float = 0.6) -> list[Box]:
+    """Stand a piece somewhere in the room: turned a random way round, and at least ``inset`` from the walls.
+
+    The piece comes in its own coordinates, lying along x.
+    """
+    b = np.array(boxes, dtype=float)
+    if rng.uniform() < 0.5:  # a quarter turn
+        b = b[:, [1, 0, 2, 4, 3, 5]]
+    for axis in (0, 1):
+        if rng.uniform() < 0.5:  # the other way round
+            b[:, [axis, axis + 3]] = -b[:, [axis + 3, axis]]
+    low, high = b[:, :2].min(axis=0), b[:, 3:5].max(axis=0)
+    for axis in (0, 1):
+        room = size[axis] - inset - (high[axis] - low[axis])
+        b[:, [axis, axis + 3]] += float(rng.uniform(inset, max(inset, room))) - low[axis]
+    return [tuple(row) for row in b.tolist()]
+
+
+def _level(rng: np.random.Generator, low: float, high: float) -> float:
+    """A height between ``low`` and ``high`` in 25 cm steps (things to land on come in the same steps as the hills)."""
+    first, last = math.ceil(low / 0.25 - 1e-9), math.floor(high / 0.25 + 1e-9)
+    return 0.25 * int(rng.integers(first, max(first, last) + 1))
+
+
+def _longest(size, most: float) -> float:
+    """How long a long piece may be: ``most``, or less in a small room."""
+    return min(most, min(size[0], size[1]) - 2.2)
+
+
+# --- pieces that stand on the floor ---------------------------------------------------
+def _building(rng: np.random.Generator, size) -> list[Box]:
+    """A building of one to three storeys. Each storey above the first is set back, leaving a terrace."""
+    w, d = rng.uniform(1.4, 2.6, size=2)
+    top = _level(rng, 0.75, 0.45 * size[2])
+    boxes = [(0.0, 0.0, 0.0, w, d, top)]
+    x0, y0, x1, y1 = 0.0, 0.0, float(w), float(d)
+    for _ in range(int(rng.integers(0, 3))):
+        cut_x, cut_y = rng.uniform(0.4, 0.9, size=2)
+        from_low_x, from_low_y = rng.uniform(size=2) < 0.5  # which two sides the terrace is on
+        rise = _level(rng, 0.5, 1.0)
+        x0, x1 = (x0 + cut_x, x1) if from_low_x else (x0, x1 - cut_x)
+        y0, y1 = (y0 + cut_y, y1) if from_low_y else (y0, y1 - cut_y)
+        if x1 - x0 < 0.8 or y1 - y0 < 0.8 or top + rise > 0.75 * size[2]:
+            break
+        boxes.append((x0, y0, top, x1, y1, top + rise))
+        top += rise
+    return _put(rng, size, boxes)
+
+
+def _bridge(rng: np.random.Generator, size) -> list[Box]:
+    """Two piers and a deck across them: fly underneath, or land on the deck."""
+    span = rng.uniform(2.0, _longest(size, 3.6))
+    wide = rng.uniform(1.3, 1.7)
+    under = _level(rng, 1.5, min(2.5, size[2] - 2.25))  # clear height under the deck
+    pier, deck = 0.4, 0.25
+    return _put(rng, size, [
+        (0.0, 0.0, 0.0, pier, wide, under), (pier + span, 0.0, 0.0, 2 * pier + span, wide, under),
+        (0.0, 0.0, under, 2 * pier + span, wide, under + deck),
+    ])  # fmt: skip
+
+
+def _crane(rng: np.random.Generator, size) -> list[Box]:
+    """A tower with an arm sticking out sideways from its top."""
+    tower = rng.uniform(0.8, 1.1)
+    top = _level(rng, 2.25, max(2.25, min(3.5, size[2] - 1.5)))
+    reach, arm = rng.uniform(1.5, 2.2), rng.uniform(0.5, 0.8)
+    return _put(rng, size, [
+        (0.0, 0.0, 0.0, tower, tower, top),
+        (tower, (tower - arm) / 2, top - 0.3, tower + reach, (tower + arm) / 2, top),
+    ])  # fmt: skip
+
+
+def _tunnel(rng: np.random.Generator, size) -> list[Box]:
+    """Two walls and a roof: fly through it, or land on top."""
+    long = rng.uniform(2.0, _longest(size, 3.6))
+    inside, high, wall = rng.uniform(1.7, 1.9), rng.uniform(1.7, 1.9), 0.25
+    return _put(rng, size, [
+        (0.0, 0.0, 0.0, long, wall, high), (0.0, wall + inside, 0.0, long, 2 * wall + inside, high),
+        (0.0, 0.0, high, long, 2 * wall + inside, high + 0.25),
+    ])  # fmt: skip
+
+
+def _table(rng: np.random.Generator, size) -> list[Box]:
+    """A flat slab on one leg: land on top, or fly underneath."""
+    w, d = rng.uniform(1.2, 2.0, size=2)
+    top = _level(rng, 1.0, 0.6 * size[2])
+    return _put(rng, size, [
+        (w / 2 - 0.15, d / 2 - 0.15, 0.0, w / 2 + 0.15, d / 2 + 0.15, top - 0.15), (0.0, 0.0, top - 0.15, w, d, top),
+    ])  # fmt: skip
+
+
+def _steps(rng: np.random.Generator, size) -> list[Box]:
+    """A flight of steps, with a landing at the top big enough for a pad."""
+    tread, rise = 0.8, 0.25 * int(rng.integers(1, 3))
+    wide = rng.uniform(1.4, 2.0)
+    count = int(rng.integers(3, 6))
+    count = max(2, min(count, int(0.6 * size[2] / rise), int((_longest(size, 5.0) - 0.6) / tread)))
+    boxes = [(i * tread, 0.0, 0.0, (i + 1) * tread, wide, (i + 1) * rise) for i in range(count - 1)]
+    boxes.append(((count - 1) * tread, 0.0, 0.0, (count - 1) * tread + 1.4, wide, count * rise))
+    return _put(rng, size, boxes)
+
+
+def _pyramid(rng: np.random.Generator, size) -> list[Box]:
+    """A stepped pyramid: square slabs, each smaller than the one below."""
+    base = rng.uniform(2.4, _longest(size, 3.4))
+    step = rng.uniform(0.35, 0.5)
+    boxes = []
+    for i in range(int(rng.integers(2, 5))):
+        side = base - 2 * step * i
+        if side < 0.8 or 0.5 * (i + 1) > 0.6 * size[2]:
+            break
+        boxes.append((step * i, step * i, 0.5 * i, step * i + side, step * i + side, 0.5 * (i + 1)))
+    return _put(rng, size, boxes)
+
+
+def _gate(rng: np.random.Generator, size) -> list[Box]:
+    """Two posts and a bar across the top: fly through, or go round."""
+    span, clear = rng.uniform(1.6, 2.2), rng.uniform(1.5, min(2.2, size[2] - 1.2))
+    post, top = 0.25, clear + 0.3
+    return _put(rng, size, [
+        (0.0, 0.0, 0.0, post, post, top), (post + span, 0.0, 0.0, 2 * post + span, post, top),
+        (post, 0.0, clear, post + span, post, top),
+    ], inset=0.8)  # fmt: skip
+
+
+def _frame(rng: np.random.Generator, size) -> list[Box]:
+    """A piece of wall standing by itself, with a window in it: fly through the window, or go round."""
+    hole_w, hole_h = rng.uniform(1.5, 1.9), rng.uniform(1.4, 1.7)
+    sill = rng.uniform(0.7, max(0.7, min(1.6, size[2] - hole_h - 1.0)))
+    side, thick = rng.uniform(0.4, 0.9), 0.25
+    top = sill + hole_h + rng.uniform(0.3, 0.6)
+    return _put(rng, size, [
+        (0.0, 0.0, 0.0, side, thick, top), (side + hole_w, 0.0, 0.0, 2 * side + hole_w, thick, top),
+        (side, 0.0, 0.0, side + hole_w, thick, sill), (side, 0.0, sill + hole_h, side + hole_w, thick, top),
+    ], inset=0.8)  # fmt: skip
+
+
+def _beams(rng: np.random.Generator, size) -> list[Box]:
+    """One beam, or two with a gap between them, held up by a column at each end: go over, under or between."""
+    long = rng.uniform(2.5, _longest(size, 4.5))
+    column, thick = 0.3, 0.3
+    low = rng.uniform(0.9, 1.3)
+    high = low + thick + rng.uniform(1.5, 1.7)
+    if rng.uniform() < 0.5 and high + thick < size[2] - 1.0:
+        beams = [low, high]  # two: fly between them
+    else:
+        beams = [rng.uniform(1.0, size[2] - 2.0)]
+    top = beams[-1] + thick
+    boxes = [(0.0, 0.0, 0.0, column, column, top), (column + long, 0.0, 0.0, 2 * column + long, column, top)]
+    boxes += [(column, 0.0, z, column + long, column, z + thick) for z in beams]
+    return _put(rng, size, boxes, inset=0.8)
+
+
+def _column(rng: np.random.Generator, size) -> list[Box]:
+    """A column standing on the floor that stops short of the ceiling: go round, or over."""
+    w = rng.uniform(0.4, 0.9)
+    return _put(rng, size, [(0.0, 0.0, 0.0, w, w, _level(rng, 1.0, size[2] - 1.75))])
+
+
+# --- pieces that do not stand on the floor ---------------------------------------------
+def _floating(rng: np.random.Generator, size) -> list[Box]:
+    """A slab floating in mid-air: land on it, or go under it or round it."""
+    w, d = rng.uniform(1.2, 2.2, size=2)
+    bottom = _level(rng, 1.0, size[2] - 2.25)
+    return _put(rng, size, [(0.0, 0.0, bottom, w, d, bottom + 0.25)])
+
+
+def _shelf(rng: np.random.Generator, size) -> list[Box]:
+    """A slab sticking out of one of the room's walls: land on it, or fly under it."""
+    long, deep = rng.uniform(1.6, 3.0), rng.uniform(1.5, 1.9)
+    top = _level(rng, 1.0, 0.6 * size[2])
+    wall = int(rng.integers(4))
+    across = 0 if wall < 2 else 1  # the axis the shelf sticks out along
+    start = float(rng.uniform(0.6, size[1 - across] - 0.6 - long))
+    out = (0.0, deep) if wall % 2 == 0 else (size[across] - deep, size[across])
+    box = [0.0, 0.0, top - 0.2, 0.0, 0.0, top]
+    box[across], box[across + 3] = out
+    box[1 - across], box[4 - across] = start, start + long
+    return [tuple(box)]
+
+
+def _spike(rng: np.random.Generator, size) -> list[Box]:
+    """A column hanging down from the ceiling: fly under it, or round it."""
+    w = rng.uniform(0.4, 0.9)
+    return _put(rng, size, [(0.0, 0.0, rng.uniform(1.6, size[2] - 1.0), w, w, size[2])], inset=0.3)
+
+
+def _curtain(rng: np.random.Generator, size) -> list[Box]:
+    """A wall that hangs from the ceiling and stops above the floor: fly underneath."""
+    long = rng.uniform(2.0, _longest(size, 4.0))
+    return _put(rng, size, [(0.0, 0.0, rng.uniform(1.5, 2.1), long, 0.25, size[2])], inset=0.3)
+
+
+def _swing(rng: np.random.Generator, size) -> list[Box]:
+    """A slab hung from the ceiling by a rod at each end: land on it between the rods, or fly under it."""
+    long, wide = rng.uniform(2.4, max(2.4, _longest(size, 3.2))), rng.uniform(1.2, 1.5)
+    top = _level(rng, 1.5, size[2] - 2.0)
+    rod = 0.12
+    return _put(rng, size, [
+        (0.0, 0.0, top - 0.2, long, wide, top),
+        (0.1, (wide - rod) / 2, top, 0.1 + rod, (wide + rod) / 2, size[2]),
+        (long - 0.1 - rod, (wide - rod) / 2, top, long - 0.1, (wide + rod) / 2, size[2]),
+    ])  # fmt: skip
+
+
+#: How far apart a piece must stand from the others (m, measured on the floor plan). 1.5 unless listed here.
+GAP = {_spike: 1.0, _column: 1.2, _curtain: 1.2, _shelf: 1.0, _gate: 1.4, _frame: 1.4, _table: 1.2}
+
+#: What each of the later kinds of course is made of: (piece, how many per unit of "amount").
+RECIPES = {
+    "city": ((_building, 0.8), (_bridge, 0.25), (_crane, 0.25), (_tunnel, 0.12)),
+    "platforms": ((_table, 0.4), (_floating, 0.35), (_shelf, 0.25), (_steps, 0.2), (_pyramid, 0.2), (_swing, 0.2)),
+    "gates": ((_gate, 0.4), (_frame, 0.35), (_beams, 0.3), (_tunnel, 0.2), (_building, 0.2)),
+    "cave": ((_spike, 0.7), (_curtain, 0.3), (_swing, 0.25), (_column, 0.5), (_floating, 0.3)),
+}
+EVERYTHING = tuple(
+    (make, 0.12)
+    for make in (_building, _bridge, _crane, _tunnel, _table, _steps, _pyramid, _gate, _frame, _beams, _column,
+                 _floating, _shelf, _spike, _curtain, _swing)  # fmt: skip
+)
+
+
 def _pillars(rng: np.random.Generator, size, count: int) -> list[Box]:
     """Floor-to-ceiling columns, never so close together that nothing can pass between them."""
     width, depth, height = size

@@ -5,7 +5,7 @@
     AHRS             attitude estimate made by fusing the gyro with a reference
     Optical flow     velocity estimate from the downward-facing flow sensor
     Position fix     where the next waypoint is relative to the drone
-    Rangefinder      how far it is straight down to whatever is underneath (floor or obstacle)
+    Rangefinder      how far the feet are above whatever is underneath (floor or obstacle)
     Battery monitor  charge remaining and present voltage
     Camera           the 32x32 forward/downward depth picture (see camera.py)
 
@@ -41,6 +41,9 @@ from .rotations import (
 from .world import World
 
 
+STEP = 0.02  # m: ground this little above a foot still counts as under it (a standing leg is pressed in a little)
+
+
 @dataclass(frozen=True)
 class SensorNoise:
     gyro_noise: float = 0.010  # rad/s, white noise per axis (1 sigma)
@@ -73,7 +76,7 @@ class SensorReadings:
     voltage: float  # V, battery voltage right now (dips when the motors work hard)
     camera: np.ndarray  # (32, 32, 3) uint8
     feet: int = 0  # how many of the four feet are pressed against the floor (a switch in each foot)
-    below: float = 0.0  # m, rangefinder: how far the feet are above whatever is straight underneath (0 = standing on it)
+    below: float = 0.0  # m, rangefinder: how far the feet are above whatever is underneath them (0 = standing on it)
 
     @property
     def euler(self) -> Vec3:
@@ -206,8 +209,19 @@ class SensorSuite:
 
     @staticmethod
     def _below(dyn: DroneDynamics, world: World) -> float:
-        """How far the feet are above the ground straight under the drone's centre: the floor, or the top of a box."""
-        return max(0.0, dyn.z - world.top_under(dyn.x, dyn.y, dyn.z) - dyn.foot_drop)
+        """How far the feet are above the ground: the floor, or the top of a box.
+
+        A sonar rangefinder has a wide beam and hears the nearest thing in
+        it. Here that is the nearest ground under the middle of the drone or
+        under any of its feet, so coming down half over the edge of a roof
+        it reports the roof, not the floor far below.
+        """
+        if not len(world.obstacles):
+            return max(0.0, min(dyn.z - dyn.foot_drop, min(z for _, _, z in dyn.feet_positions())))
+        least = dyn.z - dyn.foot_drop - world.top_under(dyn.x, dyn.y, dyn.z)
+        for x, y, z in dyn.feet_positions():
+            least = min(least, z - world.top_under(x, y, z + STEP))
+        return max(0.0, least)
 
     def exact(self, dyn: DroneDynamics, world: World, waypoint: Vec3) -> SensorReadings:
         """What perfect instruments would read right now: the simulator's own numbers, with nothing added.

@@ -1149,3 +1149,311 @@ def test_the_screen_shows_the_battery_and_the_charging_station(app):
     app.game.state = FLYING
     app.frame()
     assert "BATTERY LOW" in shown[-1]["note"] and shown[-1]["note_colour"] == RED  # a warning on its own is red
+
+
+# ---------------------------------------------------------------- roofs: landing on top of things
+ROOF = (4.5, 2.5, 0.0, 6.5, 4.5, 1.0)  # a block 2 m square and 1 m tall
+ON_IT = (5.5, 3.5)  # the middle of it
+SLAB = (4.5, 2.5, 2.0, 6.5, 4.5, 2.2)  # the same square floating two metres up: there is floor underneath it
+
+
+def game_with_a_block(block=ROOF, pad_on_it=False, **kwargs):
+    """An empty room with one block put in it. The drone starts on the floor, well away from the block."""
+    game = Game(seed=3, obstacles=0, **kwargs)
+    game.env.world.add_obstacle(*block)
+    assert math.hypot(game.home[0] - ON_IT[0], game.home[1] - ON_IT[1]) > 2.5
+    game.pad, game.pad_height = (ON_IT, block[5]) if pad_on_it else ((1.5, 4.8), 0.0)
+    game.env.set_waypoint(*game.pad, game.pad_height)
+    return game
+
+
+def toward(game, x, y):
+    """Controls that fly the drone toward a spot on the map, whichever way it is facing, easing off as it gets there."""
+    dyn = game.env.dyn
+    dx, dy, yaw = x - dyn.x, y - dyn.y, dyn.euler[2]
+    ahead = math.cos(yaw) * dx + math.sin(yaw) * dy
+    leftward = -math.sin(yaw) * dx + math.cos(yaw) * dy
+    size = max(1.0, math.hypot(ahead, leftward))
+    return Controls(forward=ahead / size, right=-leftward / size)
+
+
+def fly_over_the_block(game, height):
+    """By hand: take off, climb to ``height`` and stop over the middle of the block."""
+    play(game, Controls(up=1), 0.5)
+    while game.env.dyn.z < height:
+        play(game, Controls(up=1), 0.1)
+    for _ in range(900):
+        game.update(toward(game, *ON_IT))
+    assert game.state == FLYING and math.hypot(game.env.dyn.x - ON_IT[0], game.env.dyn.y - ON_IT[1]) < 0.2
+
+
+def come_down(game, seconds=8.0):
+    for _ in range(int(seconds * 60)):
+        game.update(Controls(up=-1))
+        if game.state != FLYING:
+            break
+
+
+def test_landing_on_top_of_an_obstacle_is_a_landing_not_a_crash():
+    game = game_with_a_block()
+    fly_over_the_block(game, 2.0)
+    come_down(game)
+    assert game.state == LANDED and game.drones == 3 and game.env.crash is None
+    assert game.standing_at == pytest.approx(1.0, abs=0.01)  # standing on the block, a metre up
+    assert game.banner()[0] == "LANDED" and "m from here" in game.banner()[1]  # and told where the pad is
+    play(game, Controls(up=1), 1.0)  # and it can take off from there again
+    assert game.state == FLYING and game.env.dyn.z > 1.3
+
+
+def test_the_descent_slows_down_over_a_roof_as_it_does_over_the_floor():
+    game = game_with_a_block()
+    fly_over_the_block(game, 2.5)
+    come_down(game)
+    assert game.state == LANDED and game.standing_at == pytest.approx(1.0, abs=0.01)
+    assert game.env.touchdown_speed < 0.6  # a gentle touchdown: the rangefinder said how far down the roof was
+
+
+def test_flying_into_the_side_of_an_obstacle_is_still_a_crash():
+    game = game_with_a_block()
+    play(game, Controls(up=1), 0.5)
+    play(game, HANDS_OFF, 1.0)
+    assert game.env.dyn.z < 0.9  # lower than the top of the block
+    for _ in range(600):
+        game.update(Controls(forward=toward(game, *ON_IT).forward, right=toward(game, *ON_IT).right))
+        if game.state != FLYING:
+            break
+    assert game.state == CRASHED and game.env.crash == "obstacle" and game.drones == 2
+
+
+def test_a_pad_on_a_roof_is_delivered_by_landing_on_the_roof():
+    game = game_with_a_block(pad_on_it=True)
+    assert "up on the roof" in game.banner()[1]
+    for _ in range(40 * 60):
+        game.update(game.autopilot.controls())
+        assert game.state not in (CRASHED, GAME_OVER), f"crashed: {game.env.crash}"
+        if game.deliveries:
+            break
+    assert game.deliveries == 1 and game.score > 100
+    assert game.home == ON_IT and game.home_height == 1.0 and game.standing_at == pytest.approx(1.0, abs=0.01)
+    assert game.pad != ON_IT  # and the next pad has been put out
+
+
+def test_landing_underneath_a_pad_that_is_up_on_something_does_not_count():
+    game = game_with_a_block(block=SLAB, pad_on_it=True)
+    fly_over_the_block(game, 0.8)  # (under it, that is)
+    come_down(game)
+    assert game.state == LANDED and game.standing_at == pytest.approx(0.0, abs=0.01)
+    assert game.deliveries == 0 and game.score == 0
+    assert game.banner() == ("LANDED", "the green pad is 2.2 m above you", TEXT)
+
+
+def test_landing_on_a_roof_over_a_pad_that_is_on_the_floor_does_not_count_either():
+    game = game_with_a_block(block=SLAB)
+    game.pad, game.pad_height = ON_IT, 0.0
+    fly_over_the_block(game, 3.0)
+    come_down(game)
+    assert game.state == LANDED and game.standing_at == pytest.approx(2.2, abs=0.01)
+    assert game.deliveries == 0 and game.banner() == ("LANDED", "the green pad is 2.2 m below you", TEXT)
+
+
+def test_a_new_drone_is_put_back_on_the_roof_it_last_delivered_to():
+    game = game_with_a_block(pad_on_it=True)
+    for _ in range(40 * 60):
+        game.update(game.autopilot.controls())
+        if game.deliveries:
+            break
+    assert game.home_height == 1.0
+    fly_into_a_wall(game)
+    assert game.state == CRASHED
+    game.respawn()
+    dyn = game.env.dyn
+    assert game.state == LANDED and (dyn.x, dyn.y) == pytest.approx(game.home)
+    assert dyn.z == pytest.approx(1.0 + dyn.rest_height) and game.env.landed
+    play(game, HANDS_OFF, 1.0)
+    assert game.state == LANDED and game.env.crash is None  # and it stands there
+
+
+def test_standing_on_a_roof_over_the_charging_station_is_not_charging():
+    game = game_with_a_block(block=SLAB)
+    game.charger = ON_IT
+    game.env.set_charger(game.charger)
+    fly_over_the_block(game, 3.0)
+    game.env.dyn.charge = 0.5
+    come_down(game)
+    play(game, HANDS_OFF, 2.0)
+    assert game.state == LANDED and game.standing_at == pytest.approx(2.2, abs=0.01)
+    assert not game.over_charger and not game.env.charging and game.env.dyn.charge < 0.51
+
+
+def test_roofs_are_the_flat_tops_with_room_for_a_pad_and_clear_air_above_it():
+    game = Game(seed=3, obstacles=0)
+    world = game.env.world
+    world.add_obstacle(1.0, 1.0, 0.0, 3.0, 3.0, 1.0)  # big enough
+    world.add_obstacle(5.0, 1.0, 0.0, 5.9, 3.0, 1.0)  # too narrow for a pad
+    world.add_obstacle(1.0, 4.0, 0.0, 3.0, 5.6, 3.0)  # too near the ceiling: no room to come down onto it
+    world.add_obstacle(5.5, 3.5, 0.0, 7.5, 5.5, 1.5)  # big enough...
+    world.add_obstacle(6.2, 4.2, 2.2, 6.8, 4.8, 4.0)  # ...but something hangs low over the middle of it
+    world.add_obstacle(3.5, 5.0, 0.0, 5.0, 6.0, 1.2)  # a shelf along the wall: a pad would be too close to the wall
+    world.add_obstacle(3.4, 0.0, 0.0, 4.8, 1.6, 0.8)  # one that sticks out far enough: only its outer part will do
+    roofs = game.roofs()
+    assert [roof[4] for roof in roofs] == [1.0, 1.5, 0.8]
+    assert roofs[2] == pytest.approx((4.0, 0.9, 4.2, 1.0, 0.8))
+    assert roofs[0] == pytest.approx((1.6, 1.6, 2.4, 2.4, 1.0))  # where the middle of a pad may go: all of it on the roof
+    assert game._open_above(2.0, 2.0, 1.0)
+    assert not game._open_above(6.5, 4.5, 1.5)  # under the hanging block
+    game.home = (5.5, 1.0)  # too close to the shelf for a hop there, and the other roof has something over it
+    sites = [game._roof_site() for _ in range(60)]
+    assert 12 <= sum(site is not None for site in sites) <= 36  # about two times in five
+    for site in filter(None, sites):  # so whenever the dice say "roof", it is the first one
+        assert site[2] == 1.0 and 1.6 <= site[0] <= 2.4 and 1.6 <= site[1] <= 2.4
+
+
+@pytest.mark.parametrize("style, seed", [("city", 1), ("platforms", 2)])
+def test_some_pads_go_up_on_roofs_and_every_one_of_them_is_a_fair_place_to_land(style, seed):
+    game = Game(seed=seed, terrain=style, room="big")
+    world = game.env.world
+    high = 0
+    for _ in range(60):
+        x, y = game.pad
+        if game.pad_height > 0.0:
+            high += 1
+            assert world.top_under(x, y) == game.pad_height  # on top of something, with nothing above it
+            assert game._open_above(x, y, game.pad_height)
+            assert any(x0 <= x <= x1 and y0 <= y <= y1 and top == game.pad_height for x0, y0, x1, y1, top in game.roofs())
+            assert game.pad_height <= world.size[2] - 1.6
+        else:
+            assert not game._blocked(x, y)
+        assert math.hypot(x - game.home[0], y - game.home[1]) >= 1.2
+        assert tuple(game.env.waypoint) == (x, y, game.pad_height)  # the beacon is on the pad
+        game.home, game.home_height = game.pad, game.pad_height
+        game._choose_pad()
+    assert 12 <= high <= 36  # about two in five
+
+
+def test_which_pads_go_on_roofs_is_decided_by_dice_of_their_own(monkeypatch):
+    """So the pads on the floor are where they would have been in a room with no roofs."""
+    import play_manual
+
+    def pads(game, count):
+        found = []
+        for _ in range(count):
+            found.append((game.pad, game.pad_height))
+            game.home, game.home_height = game.pad, game.pad_height
+            game._choose_pad()
+        return found
+
+    with_roofs = pads(Game(seed=3, terrain="city", room="big"), 12)
+    monkeypatch.setattr(play_manual, "ROOF_SHARE", 0.0)
+    without = pads(Game(seed=3, terrain="city", room="big"), 12)
+    first_roof = next(i for i, (_, height) in enumerate(with_roofs) if height > 0.0)
+    assert first_roof == 5 and all(height == 0.0 for _, height in without)
+    assert with_roofs[:first_roof] == without[:first_roof]
+
+
+def test_the_old_courses_have_their_pads_where_they_always_were():
+    """A course number names a room and its pads. These were noted down before roofs and bigger rooms existed."""
+    noted = {
+        (3, "scatter"): ((1.8067, 4.0603), [(5.4746, 4.9163), (2.7501, 2.2187), (4.9951, 4.8121), (1.2354, 2.451)]),
+        (7, "hills"): ((2.2325, 3.1675), [(7.0721, 4.2292), (3.7905, 4.7521), (6.0463, 1.5487), (4.0607, 4.458)]),
+        (10, "walls"): ((6.6862, 4.0625), [(1.799, 4.0314), (4.1106, 2.2544), (1.3257, 4.3303), (6.066, 2.3323)]),
+        (5, "mixed"): ((1.7845, 1.247), [(5.0955, 1.1554), (5.1109, 4.5544), (6.3076, 0.9778), (5.4968, 3.7324)]),
+        (2, "pillars"): ((2.7093, 0.9697), [(6.5397, 4.9399), (1.2685, 1.7781), (4.7487, 2.5197), (1.8498, 2.5405)]),
+    }
+    for (seed, style), (charger, pads) in noted.items():
+        game = Game(seed=seed, terrain=style)
+        assert game.charger == pytest.approx(charger, abs=1e-4)
+        for pad in pads:
+            assert game.pad == pytest.approx(pad, abs=1e-4) and game.pad_height == 0.0
+            game.home = game.pad
+            game._choose_pad()
+
+
+# ---------------------------------------------------------------- the big room, and the later kinds of course
+def test_the_game_can_be_played_in_a_room_four_times_the_size():
+    from env import terrain
+
+    small, big = Game(seed=5), Game(seed=5, room="big", terrain="any", kinds=terrain.ALL_STYLES)
+    assert small.env.world.size == (8.0, 6.0, 4.0) and big.env.world.size == (16.0, 12.0, 5.0)
+    kinds = {Game(seed=seed, room="big", terrain="any", kinds=terrain.ALL_STYLES).env.terrain_built for seed in range(60)}
+    assert kinds == set(terrain.ALL_STYLES)
+    assert {Game(seed=seed, terrain="any").env.terrain_built for seed in range(40)} <= set(terrain.STYLES)
+
+
+def test_the_pads_are_spread_all_over_a_big_room():
+    """Not always in the same part of it: over a few games they turn up in every quarter, near and far."""
+    quarters, hops = set(), []
+    for seed in range(6):
+        game = Game(seed=seed, room="big", obstacles=0)
+        for _ in range(12):
+            quarters.add((game.pad[0] > 8.0, game.pad[1] > 6.0))
+            hops.append(math.hypot(game.pad[0] - game.home[0], game.pad[1] - game.home[1]))
+            game.home = game.pad
+            game._choose_pad()
+    assert len(quarters) == 4
+    assert min(hops) >= 2.5 and max(hops) > 12.0 and 5.0 < np.mean(hops) < 9.0
+
+
+@pytest.mark.parametrize("style, seed", [("city", 1), ("platforms", 2), ("gates", 3), ("cave", 4), ("everything", 5)])
+def test_the_autopilot_delivers_in_the_big_room_on_every_later_kind_of_course(style, seed):
+    game = Game(seed=seed, terrain=style, room="big")
+    autoplay(game, 75)
+    assert game.deliveries >= 4 and game.drones == 3
+    assert game.env.terrain_built == style
+
+
+@pytest.mark.parametrize("style", ["walls", "hills"])
+def test_the_autopilot_delivers_in_the_big_room_on_the_old_kinds_too(style):
+    game = Game(seed=6, terrain=style, room="big")
+    autoplay(game, 60)
+    assert game.deliveries >= 2 and game.drones == 3
+
+
+def test_the_autopilot_lands_on_roofs_all_over_a_city():
+    game = Game(seed=1, terrain="city", room="big")
+    on_roofs = 0
+    for _ in range(150 * 60):
+        height, before = game.pad_height, game.deliveries
+        game.update(game.autopilot.controls())
+        assert game.state not in (CRASHED, GAME_OVER), f"crashed: {game.env.crash}"
+        if game.deliveries > before and height > 0.0:
+            on_roofs += 1
+            assert game.standing_at == pytest.approx(height, abs=0.02)
+    assert on_roofs >= 3 and game.deliveries >= on_roofs + 2
+
+
+def test_the_game_starts_in_the_big_room_with_every_kind_on_offer(monkeypatch, capsys):
+    import play_manual
+    from env import terrain
+
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    made = []
+    real = play_manual.Game
+    monkeypatch.setattr(play_manual, "Game", lambda *a, **k: made.append(real(*a, **k)) or made[-1])
+    monkeypatch.setattr("sys.argv", ["play_manual.py", "--demo", "--seed", "3", "--max-frames", "120"])
+    play_manual.main()
+    assert made[0].env.world.size == (16.0, 12.0, 5.0) and made[0].env.config.terrain_kinds == terrain.ALL_STYLES
+    monkeypatch.setattr("sys.argv", ["play_manual.py", "--demo", "--seed", "3", "--room", "small", "--terrain", "cave",
+                                     "--max-frames", "120"])  # fmt: skip
+    play_manual.main()
+    assert made[1].env.world.size == (8.0, 6.0, 4.0) and made[1].env.terrain_built == "cave"
+    assert capsys.readouterr().out.count("120 frames in") == 2
+
+
+def test_a_pad_on_a_roof_is_drawn_on_the_roof_in_every_view(app):
+    from env.rendering import CHASE, FPV, ROOM
+
+    app.game = game = game_with_a_block(pad_on_it=True)
+    app.renderer.env = game.env
+    for view in (ROOM, CHASE, FPV):
+        app.renderer.view_mode = view
+        app.frame()
+    assert app.renderer.pads[1] == (*ON_IT, PAD_RADIUS, app.renderer.pads[1][3], 1.0)
+    assert app.renderer.beacon == (*ON_IT, 1.0)
+    # The pad is paint on top of the block: looked at from above, there is green where the roof is.
+    app.renderer.view_mode = ROOM
+    app.renderer.elevation = math.radians(80.0)
+    app.frame()
+    spot = app.renderer._projection
+    x, y, ahead = spot._point((ON_IT[0] + 0.4, ON_IT[1], 1.0))  # on the pad's outer ring
+    pixel = app.renderer.view.get_at((int(spot.cx + x * spot.focal / ahead), int(spot.cy - y * spot.focal / ahead)))
+    assert pixel.g > pixel.r and pixel.g > pixel.b

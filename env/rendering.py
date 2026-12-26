@@ -321,12 +321,14 @@ class Renderer:
         self.show_hud = False  # compass, speed and height drawn over the 3D view
         self.show_waypoint = True  # draw the green ball at the waypoint
         self.waypoint_name = "WAYPOINT"  # what the panel calls it
-        #: Round markers painted on the floor: (x, y, radius, colour).
-        self.pads: list[tuple[float, float, float, tuple[int, int, int]]] = []
+        #: Round markers painted on the floor: (x, y, radius, colour). A fifth number is the
+        #: height of a marker that is up on top of a box.
+        self.pads: list[tuple] = []
         #: The charging station, painted on the floor with a lightning bolt: (x, y, radius). None for no station.
         self.charger: tuple[float, float, float] | None = None
-        #: (x, y) of a column of light, to show the pilot where to go. None for no beacon.
-        self.beacon: tuple[float, float] | None = None
+        #: (x, y) of a column of light, to show the pilot where to go, or (x, y, height) for
+        #: one that stands on top of a box. None for no beacon.
+        self.beacon: tuple | None = None
         self.azimuth = math.radians(-22.0)  # room view: where the viewer stands around the room
         self.elevation = math.radians(27.0)
         self._view_yaw = 0.0  # third person: the way the drone's nose points, on the map
@@ -479,7 +481,9 @@ class Renderer:
         centre = np.array([w / 2, d / 2, 0.3 * h])
         ce = math.cos(self.elevation)
         offset = np.array([ce * math.sin(self.azimuth), -ce * math.cos(self.azimuth), math.sin(self.elevation)])
-        return _Projection(self.view, centre + 12.0 * offset, -offset, focal=760.0)
+        # Far enough back to see the whole room: 12 m for the standard 8 x 6 x 4 m one, more for a bigger one.
+        back = 12.0 * max(w / 8.0, d / 6.0, h / 4.0)
+        return _Projection(self.view, centre + back * offset, -offset, focal=760.0)
 
     def _draw_room(self, proj: _Projection) -> None:
         w, d, h = self.env.world.size
@@ -507,22 +511,41 @@ class Renderer:
         # Shadows straight down onto the floor make heights readable.
         for x0, y0, _, x1, y1, _ in self.env.world.obstacles.tolist():
             proj.polygon([(x0, y0, 0), (x1, y0, 0), (x1, y1, 0), (x0, y1, 0)], SHADOW)
-        for x, y, radius, colour in self.pads:
-            dark = tuple(int(0.28 * c) for c in colour)
-            proj.polygon(_UNIT_CIRCLE * radius + (x, y, 0.0), dark, colour)
-            proj.polygon(_UNIT_CIRCLE * (0.55 * radius) + (x, y, 0.0), None, colour)
+        for pad in self.pads:
+            if len(pad) < 5 or pad[4] <= 0.0:  # (a pad up on a box is painted with the box: see _draw_things)
+                self._draw_pad(proj, pad, 0.0)
         if self.charger is not None:
             x, y, radius = self.charger
             proj.polygon(_UNIT_CIRCLE * radius + (x, y, 0.0), tuple(int(0.28 * c) for c in CHARGER), CHARGER)
             proj.polygon(_BOLT * (0.8 * radius) + (x, y, 0.0), CHARGER)
         dyn = self.env.dyn
-        proj.polygon(_UNIT_CIRCLE * 0.2 + (dyn.x, dyn.y, 0.0), SHADOW)
+        if self.env.world.top_under(dyn.x, dyn.y, dyn.z) <= 0.0:  # (likewise the drone's shadow, when it is over a box)
+            proj.polygon(_UNIT_CIRCLE * 0.2 + (dyn.x, dyn.y, 0.0), SHADOW)
         if self.show_waypoint:
             wx, wy, _ = self.env.waypoint
             proj.polygon(_UNIT_CIRCLE * 0.25 + (wx, wy, 0.0), None, TARGET)
         for x, y in ((0, 0), (w, 0), (w, d), (0, d)):
             proj.line((x, y, 0), (x, y, h), EDGE)
         proj.polygon([(0, 0, h), (w, 0, h), (w, d, h), (0, d, h)], None, EDGE)
+
+    @staticmethod
+    def _draw_pad(proj: _Projection, pad, height: float) -> None:
+        x, y, radius, colour = pad[:4]
+        dark = tuple(int(0.28 * c) for c in colour)
+        proj.polygon(_UNIT_CIRCLE * radius + (x, y, height), dark, colour)
+        proj.polygon(_UNIT_CIRCLE * (0.55 * radius) + (x, y, height), None, colour)
+
+    def _draw_on_top(self, proj: _Projection, box) -> None:
+        """What lies on top of a box: a landing pad, the drone's shadow. Painted straight after the box itself."""
+        x0, y0, _, x1, y1, top = box
+        if proj._eye[2] <= top:
+            return  # the viewer is looking at the box from below its top
+        for pad in self.pads:
+            if len(pad) > 4 and abs(pad[4] - top) < 1e-6 and x0 <= pad[0] <= x1 and y0 <= pad[1] <= y1:
+                self._draw_pad(proj, pad, top + 0.004)
+        dyn = self.env.dyn
+        if x0 <= dyn.x <= x1 and y0 <= dyn.y <= y1 and self.env.world.top_under(dyn.x, dyn.y, dyn.z) == top:
+            proj.polygon(_UNIT_CIRCLE * 0.2 + (dyn.x, dyn.y, top + 0.004), SHADOW)
 
     def _draw_wall(self, proj: _Projection, a, b, height: float, colour) -> None:
         """One wall, standing on the floor line from ``a`` to ``b``, with a one-metre grid on it."""
@@ -548,10 +571,12 @@ class Renderer:
         if self.view_mode != FPV:  # in first person you are inside the drone, so it is not drawn
             things.append((proj.depth(env.dyn.position), 2, None))
         if self.beacon is not None:
-            things.append((proj.depth((*self.beacon, 1.0)), 3, None))
+            foot = self.beacon[2] if len(self.beacon) > 2 else 0.0
+            things.append((proj.depth((self.beacon[0], self.beacon[1], foot + 1.0)), 3, None))
         for _, kind, box in sorted(things, key=lambda t: -t[0]):
             if kind == 0:
                 proj.box(_box_corners(*box), OBSTACLE)
+                self._draw_on_top(proj, box)
             elif kind == 1:
                 wx, wy, wz = env.waypoint
                 proj.line((wx, wy, 0.0), (wx, wy, wz), (40, 130, 60))
@@ -564,7 +589,8 @@ class Renderer:
                         proj.ball(corner, 0.04, PATH, PATH)
                 if len(self.trail) > 1:
                     proj.polyline(list(self.trail), TRAIL)
-                proj.line((dyn.x, dyn.y, 0.0), dyn.position, (70, 84, 110))
+                ground = env.world.top_under(dyn.x, dyn.y, dyn.z)
+                proj.line((dyn.x, dyn.y, ground), dyn.position, (70, 84, 110))
                 if self.show_frustum:
                     self._draw_frustum(proj)
                 self._draw_drone(proj, thick=self.view_mode == CHASE)
@@ -573,15 +599,16 @@ class Renderer:
 
     def _draw_beacon(self, proj: _Projection) -> None:
         """A column of light with rings sliding down it: "land here"."""
-        x, y = self.beacon
-        top = min(2.4, self.env.world.size[2])
-        proj.line((x, y, 0.0), (x, y, top), (40, 150, 70))
+        x, y = self.beacon[:2]
+        foot = self.beacon[2] if len(self.beacon) > 2 else 0.0  # the beacon stands on the pad, which may be on a roof
+        top = min(2.4, self.env.world.size[2] - foot)
+        proj.line((x, y, foot), (x, y, foot + top), (40, 150, 70))
         slide = (self.env.dyn.time * 0.6) % 0.8
         for k in range(3):
             z = top - slide - 0.8 * k
             if z > 0.05:
                 size = 0.12 + 0.10 * z
-                proj.polygon(_UNIT_CIRCLE * size + (x, y, z), None, TARGET)
+                proj.polygon(_UNIT_CIRCLE * size + (x, y, foot + z), None, TARGET)
 
     def _draw_closeup(self, main: _Projection) -> None:
         """A zoomed-in copy of the drone, seen from the same direction as the main view."""
@@ -881,7 +908,7 @@ class Renderer:
                 pygame.draw.rect(screen, OBSTACLE, rect, 1)
         if len(self.path) > 1:
             pygame.draw.lines(screen, PATH, False, [spot(px, py) for px, py, _ in self.path], 1)
-        for px, py, radius, colour in self.pads:
+        for px, py, radius, colour in (pad[:4] for pad in self.pads):
             pygame.draw.circle(screen, colour, spot(px, py), max(3, radius * scale), 2)
         if self.charger is not None:
             px, py, radius = self.charger

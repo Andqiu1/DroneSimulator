@@ -245,6 +245,18 @@ class DroneDynamics:
         """How far below the centre of mass the feet are when the drone is level (m)."""
         return -self._feet[0][2]
 
+    def feet_positions(self) -> list[Vec3]:
+        """Where the four feet are in the room."""
+        m = quat_to_matrix(self.quat)
+        return [
+            (
+                self.x + m[0] * rx + m[1] * ry + m[2] * rz,
+                self.y + m[3] * rx + m[4] * ry + m[5] * rz,
+                self.z + m[6] * rx + m[7] * ry + m[8] * rz,
+            )
+            for rx, ry, rz in self._feet
+        ]
+
     def body_to_world(self, bx: float, by: float, bz: float) -> Vec3:
         """World position of a body-frame point (given relative to the frame centre)."""
         rx, ry, rz = self.airframe.from_com(bx, by, bz)

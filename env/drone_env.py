@@ -96,6 +96,9 @@ DRIFT_REACH = 0.25  # m; errors bigger than this count as this much
 DRIFT_SPEED = 0.4  # m/s; the drift memory only fills while the drone is slower than this
 LOOK_ROUND = 0.6  # rad; "keep turning" is asked for as a heading always this far ahead of the nose
 NEAR = 0.45  # m: a box this close to the drone on the map (or closer) is one its feet or rotors could be over
+# The rooms (metres: east, north, up). The networks were taught and measured in the small one.
+ROOMS = {"small": (8.0, 6.0, 4.0), "big": (16.0, 12.0, 5.0)}
+FIRST_STYLES = terrain.STYLES  # (named here because EnvConfig has a field called "terrain" of its own)
 SQUASH = 0.08  # m: how far a standing leg may be pressed into what it stands on before that counts as hitting it
 CHARGER_RADIUS = 0.5  # m: the charging station is a round pad this big
 CHARGE_SECONDS = 5.0  # s standing on the station for a full battery, however empty it was
@@ -131,11 +134,15 @@ class RewardConfig:
 @dataclass
 class EnvConfig:
     # arena (metres): x east, y north, z up
-    arena: tuple[float, float, float] = (8.0, 6.0, 4.0)
+    arena: tuple[float, float, float] = ROOMS["small"]
     num_obstacles: int = 4
     # What the obstacle course is made of (see env/terrain.py): "scatter",
     # "pillars", "walls", "hills", "mixed", or "any" for a different kind each time.
     terrain: str = "scatter"
+    # The kinds "any" picks from. The first five unless told otherwise: the later
+    # kinds (terrain.MORE_STYLES) are for the game, and must not change the courses
+    # the networks were measured on.
+    terrain_kinds: tuple[str, ...] = FIRST_STYLES
     # None: every episode gets a new course, decided by reset(seed=...).
     # A number: every episode flies that same course.
     terrain_seed: int | None = None
@@ -150,7 +157,8 @@ class EnvConfig:
     spawn_speed: float = 0.6  # m/s along each axis
     # Landing. Off: the floor is a wall like any other and touching it is a crash
     # (this is what the hover network is trained with). On: the landing legs can
-    # stand on the floor, so the drone can take off and land.
+    # stand on the floor, and on top of an obstacle, so the drone can take off
+    # and land. (Anything but the legs touching anything is still a crash.)
     landing: bool = False
     hard_landing_speed: float = 2.0  # m/s; touching down faster than this breaks the legs (a crash)
     # models
@@ -227,6 +235,7 @@ class DroneEnv(gym.Env):
         self._sink_rate = 0.0
         #: Where the charging station is on the floor, (x, y). None: this room has none. (Needs ``landing``.)
         self.charger: tuple[float, float] | None = None
+        self.charger_height = 0.0  # m: how high the station is (0 = on the floor; it can be put on top of something)
         self._on_charger = False  # standing on it right now?
         self._charge_from = 1.0  # how full the battery was when the drone touched down on it
         self._charge_time = 0.0  # s it has stood there since
@@ -309,7 +318,7 @@ class DroneEnv(gym.Env):
 
         on_ground = cfg.landing and (self._pad if starts_down else opt.get("on_ground"))
         if on_ground:  # standing on the floor (or, in a room that is given, on top of whatever is there): level, motors stopped
-            x, y = (position[0], position[1]) if on_ground is True else on_ground
+            x, y = (position[0], position[1]) if on_ground is True else on_ground[:2]
             position = (float(x), float(y), self.dyn.rest_height)
             quat = quat_from_euler(0.0, 0.0, opt["euler"][2] if "euler" in opt else rng.uniform(-math.pi, math.pi))
 
@@ -319,13 +328,15 @@ class DroneEnv(gym.Env):
                 self.world.add_obstacle(*box)
             self.terrain_built = "custom"
             if on_ground:  # the spot may be on top of something
-                position = (position[0], position[1], self.world.top_under(position[0], position[1]) + self.dyn.rest_height)
+                level = on_ground[2] + 0.01 if on_ground is not True and len(on_ground) > 2 else math.inf
+                ground = self.world.top_under(position[0], position[1], level)
+                position = (position[0], position[1], ground + self.dyn.rest_height)
         else:
             clear = 1.2  # m of free space kept around the drone, the target, and where its speed is carrying it
             ahead = tuple(p + 0.6 * v for p, v in zip(position, velocity))
             keep_out = [(*self.target, clear), (*position, clear), (*ahead, clear)]
             if opt.get("charger") is not None:
-                keep_out.append((*opt["charger"], 0.0, clear))
+                keep_out.append((*opt["charger"][:2], 0.0, clear))
             keep_out.extend((*point, clear) for point in opt.get("keep_clear", ()))
             for spot in (self._pad if self._landing_now else None, opt.get("land")):
                 if spot is not None:  # clear floor to land on, and a clear way down to it
@@ -338,6 +349,7 @@ class DroneEnv(gym.Env):
                 opt.get("terrain", self.terrain),
                 cfg.num_obstacles,
                 keep_out,
+                cfg.terrain_kinds,
             )
 
         if "charge" in opt:
@@ -355,8 +367,9 @@ class DroneEnv(gym.Env):
             self.dyn.reset(position, velocity, quat, omega, charge=charge)
         self.touchdown_speed = None
         self._sink_rate = 0.0
-        if "charger" in opt:
-            self.set_charger(opt["charger"])
+        if "charger" in opt:  # (x, y) on the floor, or (x, y, height) on top of something
+            spot = opt["charger"]
+            self.set_charger(spot, spot[2] if spot is not None and len(spot) > 2 else 0.0)
         self._on_charger = False
         self.landing_spot, self._touched = None, 0.0
         if opt.get("land") is not None:
@@ -598,13 +611,17 @@ class DroneEnv(gym.Env):
 
     def set_terrain(self, style: str) -> None:
         """From the next reset on, build courses of this style (see env/terrain.py)."""
-        if style != "any" and style not in terrain.STYLES:
+        if style != "any" and style not in terrain.ALL_STYLES:
             raise ValueError(f"Unknown terrain style {style!r}")
         self.terrain = style
 
-    def set_charger(self, spot: tuple[float, float] | None) -> None:
-        """Put the charging station at ``(x, y)`` on the floor, or take it away with ``None``. It stays until moved."""
+    def set_charger(self, spot: tuple[float, float] | None, height: float = 0.0) -> None:
+        """Put the charging station at ``(x, y)``, or take it away with ``None``. It stays until moved.
+
+        ``height`` is how high it is: 0 for the floor, or the height of the top of the box it is put on.
+        """
         self.charger = None if spot is None else (float(spot[0]), float(spot[1]))
+        self.charger_height = float(height)
         self._on_charger = False
 
     @property
@@ -629,8 +646,8 @@ class DroneEnv(gym.Env):
         spot = self.charger
         if (
             spot is None or not self.landed or math.hypot(self.dyn.x - spot[0], self.dyn.y - spot[1]) > CHARGER_RADIUS
-            # (a station may be put on top of something: standing on the floor beside that is not standing on it)
-            or abs(self.dyn.z - self.dyn.rest_height - self.world.top_under(spot[0], spot[1])) > 0.1
+            # (a station may be on top of something: standing on the floor under it is not standing on it)
+            or abs(self.dyn.z - self.dyn.rest_height - self.charger_height) > 0.1
         ):  # fmt: skip
             self._on_charger = False
             return
