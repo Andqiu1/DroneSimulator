@@ -5,7 +5,7 @@ import math
 import numpy as np
 import pytest
 
-from controllers import FlightController, Navigator, PathFollower
+from controllers import FlightController, LandingApproach, Navigator, PathFollower
 from env import DroneEnv, EnvConfig, terrain
 from env.pathfinder import Map, path_length
 from env.world import World
@@ -466,3 +466,49 @@ def test_a_known_map_has_no_unseen_space_and_plans_as_before():
     assert course.unseen is None and course.roof is None
     assert len(course.find_path((1.0, 3.0, 1.1), (1.0, 3.0, 3.0))) == 2  # straight up is fine when the room is known
     assert course.find_path((1.0, 3.0, 1.1), (7.0, 3.0, 3.0), otherwise="nearest")[-1] == (7.0, 3.0, 3.0)
+
+
+# ---------------------------------------------------------------- landing: over the spot first
+def room_with_a_floor(position=(3.0, 2.0, 1.5), **options):
+    env = DroneEnv(EnvConfig(landing=True, num_obstacles=0, episode_seconds=30.0))
+    env.reset(seed=0, options=dict(CALM, position=position, target=position, **options))
+    return env
+
+
+def test_the_drone_is_brought_over_the_spot_before_it_is_told_to_land():
+    env = room_with_a_floor()
+    spot, above = (4.0, 3.0), 0.6
+    approach = LandingApproach(env, spot, height=above)
+    assert not approach.told and env.landing_spot is None
+    assert env.waypoint == pytest.approx((*spot, env.dyn.rest_height + above))  # first: to above the spot
+    pilot = FlightController.for_drone(env.dyn)
+    for step in range(600):
+        if approach.update():
+            break
+        _, _, terminated, _, _ = env.step(np.array(pilot.hold_position(env.readings, env.dt), dtype=np.float32))
+        assert not terminated
+    assert approach.told and 0.5 < step * env.dt < 6.0
+    # The moment the order is given, it is over the spot and all but stopped.
+    assert math.hypot(env.dyn.x - spot[0], env.dyn.y - spot[1]) < 0.15
+    assert abs(env.dyn.z - env.dyn.rest_height - above) < 0.25 and np.linalg.norm(env.dyn.velocity) < 0.3
+    assert env.landing_spot == spot and env.waypoint == pytest.approx((*spot, env.dyn.rest_height))
+    assert approach.update()  # and the order stays given
+
+
+def test_a_drone_that_never_settles_over_the_spot_is_told_to_land_anyway():
+    env = room_with_a_floor()
+    approach = LandingApproach(env, (4.0, 3.0), close=0.0, patience=2.0)  # "close enough" is never reached
+    pilot = FlightController.for_drone(env.dyn)
+    for step in range(300):
+        if approach.update():
+            break
+        env.step(np.array(pilot.hold_position(env.readings, env.dt), dtype=np.float32))
+    assert approach.told and step * env.dt == pytest.approx(2.0, abs=0.05)
+
+
+def test_starting_an_approach_takes_back_an_earlier_order_to_land():
+    env = room_with_a_floor(land=(3.0, 2.0))
+    assert env.landing_spot == (3.0, 2.0)
+    approach = LandingApproach(env, (5.0, 3.0))
+    assert env.landing_spot is None and not approach.told  # it has to fly there first
+    assert env.waypoint[2] > 0.5

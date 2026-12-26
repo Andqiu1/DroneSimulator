@@ -30,7 +30,8 @@ falls.
                    2  SPORT    you pick how far to lean; let go and it levels out, but it keeps drifting
     F            autopilot: the computer plans a path round the obstacles, flies it and lands.
                  When the battery gets low it goes to the charging station first.
-                 Touch any flight key to take over again
+                 It always flies the EASY way, whichever of 1 and 2 you have chosen.
+                 Touch any flight key to take over again, in your own mode
     P            show / hide the planned path to the pad (the yellow line)
     R            put the drone back on its pad (after a crash: bring out the next drone)
     N            new game on the next course
@@ -134,6 +135,7 @@ class Controls:
     up: float = 0.0  # +1 climb (SPACE), -1 descend (SHIFT)
     turn: float = 0.0  # +1 turn left (Q), -1 turn right (E)
     turn_by: float = 0.0  # an extra turn this tick, in radians (+ = left). This is what moving the mouse gives
+    auto: bool = False  # these come from the autopilot: fly them the EASY way, whatever mode the pilot has chosen
 
 
 class Game:
@@ -158,7 +160,9 @@ class Game:
         self.env = DroneEnv(config)
         self.controller = FlightController.for_drone(self.env.dyn)
         self._forget()
-        self.mode = mode
+        self.mode = mode  # how the pilot has chosen to fly
+        self._flying_as: str | None = None  # how the drone is being flown right now: EASY whenever the autopilot has it
+        self._auto = False  # did the autopilot fly the last tick?
         self.drones_per_game = drones
         self.best = 0
         self.course: int | None = None  # the number that names the room being flown
@@ -203,9 +207,16 @@ class Game:
         self.say("", "", TEXT, 0.0)
 
     def set_mode(self, mode: str) -> None:
+        """Choose how the pilot flies. While the autopilot is flying, the change waits until the pilot takes over."""
         if mode == self.mode:
             return
         self.mode = mode
+        if not self._auto:
+            self._fly_as(mode)
+
+    def _fly_as(self, mode: str) -> None:
+        """Change the way the drone is being flown, in mid-air if need be: nothing is carried over from the old way."""
+        self._flying_as = mode
         self.controller.reset()
         self.throttle = sum(self.env.dyn.n) / 4  # manual mode carries on from the power the motors have now
         self._forget(self.env.readings.velocity)
@@ -258,7 +269,7 @@ class Game:
 
         # Landing: the legs are on the floor, the drone has stopped, and the
         # pilot is not asking to climb. After a moment the motors are cut.
-        settling = self.throttle < MANUAL_IDLE if self.mode == MANUAL else c.up <= 0.0
+        settling = self.throttle < MANUAL_IDLE if self._flying_as == MANUAL else c.up <= 0.0
         if env.landed and (settling or flat):
             self._on_floor += dt
             if self._on_floor >= 0.2:
@@ -301,9 +312,20 @@ class Game:
     def _pilot(self, c: Controls):
         """Turn what the pilot is asking for into four motor throttles."""
         env, dt = self.env, self.env.dt
+        # The autopilot steers by saying how fast to go, so what it "presses" is
+        # always flown the EASY way. Flown the SPORT way, a held key means "lean
+        # this far", nothing brakes when the key is eased off, and the autopilot
+        # sails into the first wall. The pilot's own mode comes back when they
+        # take over.
+        self._auto = c.auto
+        mode = EASY if c.auto else self.mode
+        if self._flying_as is None:  # the first tick after a take-off: nothing to carry over yet
+            self._flying_as = mode
+        elif mode != self._flying_as:
+            self._fly_as(mode)
         s = env.readings
         turn = self._turn_rate(c, s.euler[2], dt)
-        if self.mode == MANUAL:
+        if mode == MANUAL:
             # No flight controller at all. SPACE and SHIFT move the throttle
             # (it stays where you leave it); the other keys speed up some motors
             # and slow down others.
@@ -315,7 +337,7 @@ class Game:
                 - 0.060 * max(-1.5, min(1.5, turn / TURN_RATE)) * rotor.spin  # turn left: speed up the clockwise pair
                 for rotor in env.dyn.airframe.rotors
             ]
-        if self.mode == SPORT:
+        if mode == SPORT:
             climb = (CLIMB_RATE if c.up > 0.0 else DESCENT_RATE) * c.up
             return self.controller.fly_tilt(s, SPORT_LEAN * c.right, SPORT_LEAN * c.forward, climb, turn, dt)
 
@@ -397,7 +419,7 @@ class Game:
         self._key_turn += max(-step, min(step, TURN_RATE * c.turn - self._key_turn))
         rate = self._key_turn + c.turn_by / dt
         wanted = self.controller.yaw_target
-        if wanted is None or self.mode == MANUAL:
+        if wanted is None or self._flying_as == MANUAL:
             return rate
         # The drone cannot spin as fast as a hand can move a mouse. Do not let
         # the wanted heading get more than MAX_LEAD ahead of the drone, or it
@@ -409,6 +431,7 @@ class Game:
         self.state = FLYING
         self.controller.reset()
         self.throttle = MANUAL_IDLE
+        self._flying_as = None
         self._forget()
         self._flown = False
         self._touchdown = 0.0
@@ -422,6 +445,7 @@ class Game:
         self.lost_to = None
         self.controller.reset()
         self.throttle = 0.0
+        self._flying_as = None
         self._forget()
         self._flown = False
         self._touchdown = 0.0
@@ -566,7 +590,9 @@ class AutoPilot:
     path ahead of the drone (controllers/navigator.py) and the autopilot
     simply steers at the carrot, by pressing the same "keys" a person would:
     forward, sideways, up, turn. So it flies through the game's own flight
-    controller, exactly as you do.
+    controller, exactly as you do in EASY mode. (Its controls are marked
+    ``auto``, and the game flies those the EASY way whatever mode the pilot
+    has chosen: in SPORT mode a key is a lean, not a speed, and nothing brakes.)
 
     It only uses what the drone's sensors report, plus the map of the room.
 
@@ -638,7 +664,7 @@ class AutoPilot:
 
     def controls(self) -> Controls:
         """What the autopilot "presses" this tick."""
-        game, c = self.game, Controls()
+        game, c = self.game, Controls(auto=True)
         if game.state in (CRASHED, GAME_OVER):
             return c
         self.refresh()
@@ -808,6 +834,7 @@ class App:
         hud = [MODE_NOTES[game.mode], f"{game.state}   {VIEW_NAMES[renderer.view_mode]}"]
         hud.append(f"course {game.course} ({game.env.terrain_built})")
         if self.auto:
+            hud[0] = "AUTOPILOT: flies the easy way"  # whichever mode the pilot has chosen (it comes back with the controls)
             hud.append("AUTOPILOT" + ("" if self.demo else " (any flight key takes over)"))
         elif not self.demo:
             hud.append("mouse steers (M frees it)" if self.mouse_look else "click to steer with the mouse")

@@ -266,3 +266,16 @@ def test_camera_basis_is_tilted_down_by_the_mounting_angle():
     assert basis[0] == pytest.approx((math.cos(math.radians(30)), 0.0, -0.5))  # forward: ahead and down
     assert basis[1] == pytest.approx((0.0, -1.0, 0.0))  # right
     assert np.allclose(basis @ basis.T, np.eye(3))
+
+
+# ---------------------------------------------------------------- the switches in its feet
+def test_the_feet_switches_count_the_feet_on_the_floor():
+    dyn, suite, world, rng = rig()
+    assert suite.read(dyn, world, FAR_AWAY, DT, rng).feet == 0  # in the air (and with no floor to stand on)
+    standing = DroneDynamics()
+    standing.ground_contact = True
+    standing.reset((4.0, 3.0, standing.rest_height), rotor_speed=(0.0, 0.0, 0.0, 0.0))
+    suite.reset(standing, rng)
+    for _ in range(30):
+        standing.step(OFF, DT)
+    assert standing.feet_on_ground == 4 and suite.read(standing, world, FAR_AWAY, DT, rng).feet == 4

@@ -38,7 +38,7 @@ def test_spaces_are_as_documented(env):
     assert env.action_space.shape == (4,)  # one throttle per motor
     assert env.action_space.low.min() == 0.0 and env.action_space.high.max() == 1.0
     assert env.observation_space["camera"].shape == (32, 32, 3)
-    assert env.observation_space["telemetry"].shape == (len(TELEMETRY_FIELDS),) == (25,)
+    assert env.observation_space["telemetry"].shape == (len(TELEMETRY_FIELDS),) == (27,)
 
 
 def test_observations_stay_inside_the_space_even_when_tumbling(env):
@@ -198,8 +198,11 @@ def test_time_limit_truncates_without_terminating():
 def test_reward_terms_add_up(env):
     env.reset(seed=0)
     _, reward, _, _, info = env.step(env.action_space.sample())
-    assert set(info["reward_terms"]) == {"progress", "hold", "exact", "tilt", "lean", "height", "spin", "speed", "jerk", "face", "turn", "crash"}  # fmt: skip
+    assert set(info["reward_terms"]) == {
+        "progress", "hold", "exact", "tilt", "lean", "height", "spin", "speed", "jerk", "face", "turn", "rest", "touchdown", "crash",
+    }  # fmt: skip
     assert info["reward_terms"]["face"] == info["reward_terms"]["turn"] == 0.0  # nobody asked it to face anywhere
+    assert info["reward_terms"]["rest"] == info["reward_terms"]["touchdown"] == 0.0  # or to land
     assert reward == pytest.approx(sum(info["reward_terms"].values()))
 
 
@@ -350,6 +353,21 @@ def test_the_drift_memory_is_emptied_by_a_reset_but_not_by_a_new_waypoint():
     assert env.drift == before
     env.reset(seed=0)
     assert env.drift == (0.0, 0.0, 0.0)
+
+
+def test_the_drift_memory_is_emptied_while_a_foot_is_on_the_floor():
+    """Standing 30 cm from its waypoint it can do nothing about it; remembering that would only spoil the take-off."""
+    env = DroneEnv(EnvConfig(landing=True, num_obstacles=0, noise=SensorNoise.none()))
+    hover = (3.0, 2.0, 1.0)
+    env.reset(seed=0, options=dict(CALM, position=hover, target=(3.3, 2.0, 1.0)))
+    for _ in range(60):  # hovering 30 cm off its waypoint: the memory fills
+        env.step(trim(env))
+    assert math.hypot(*env.drift) > 0.1
+    env.reset(seed=0, options={"on_ground": (3.0, 2.0), "target": (3.3, 2.0, env.dyn.rest_height)})
+    for _ in range(120):  # standing 30 cm off it: nothing is remembered
+        obs, *_ = env.step(np.zeros(4, dtype=np.float32))
+    assert env.drift == (0.0, 0.0, 0.0)
+    assert not obs["telemetry"][FIELD["drift_x"] : FIELD["drift_z"] + 1].any()
 
 
 def test_the_pid_controller_empties_its_own_drift_without_the_memory():
@@ -914,3 +932,284 @@ def test_without_landing_legs_the_station_does_nothing(env):
     for _ in range(30):
         _, _, _, _, info = env.step(trim(env))
     assert not info["charging"] and env.dyn.charge < 0.5
+
+
+# ------------------------------------------------------ being told to land
+def test_the_telemetry_ends_with_the_order_to_land_and_the_feet():
+    assert tuple(TELEMETRY_FIELDS[-2:]) == ("land", "feet")
+    env = landing_env()
+    obs, _ = env.reset(seed=0, options=dict(ON_TARGET))
+    assert obs["telemetry"][FIELD["land"]] == 0.0 and obs["telemetry"][FIELD["feet"]] == 0.0  # free to fly, and flying
+
+
+def test_being_told_to_land_puts_the_waypoint_on_the_floor():
+    env = landing_env()
+    env.reset(seed=0, options=dict(ON_TARGET))
+    env.set_landing((3.5, 2.5))
+    stand = env.dyn.rest_height  # how high its middle is when it stands on its legs
+    assert env.landing_spot == (3.5, 2.5) and env.waypoint == pytest.approx((3.5, 2.5, stand))
+    assert env.readings.to_waypoint == pytest.approx((-0.5, -0.5, stand - 2.0), abs=1e-6)  # the sensors heard it too
+    assert env.observe()["telemetry"][FIELD["land"]] == 1.0
+    env.set_landing(None)  # free to fly again; where to is said with set_waypoint
+    assert env.landing_spot is None and env.observe()["telemetry"][FIELD["land"]] == 0.0
+    assert env.waypoint == pytest.approx((3.5, 2.5, stand))
+
+
+def test_an_episode_can_start_already_told_to_land():
+    env = landing_env()
+    over = (4.0, 3.0, 1.5)
+    obs, _ = env.reset(seed=0, options=dict(CALM, target=over, position=over, land=(3.5, 2.5)))
+    assert env.landing_spot == (3.5, 2.5) and obs["telemetry"][FIELD["land"]] == 1.0
+    assert env.waypoint == pytest.approx((3.5, 2.5, env.dyn.rest_height))
+    assert obs["telemetry"][WAYPOINT] * 2.0 == pytest.approx((-0.5, -0.5, env.dyn.rest_height - 1.5), abs=1e-5)
+    obs, _ = env.reset(seed=1, options=dict(ON_TARGET))  # the order does not outlast the episode
+    assert env.landing_spot is None and obs["telemetry"][FIELD["land"]] == 0.0
+
+
+def test_landing_cannot_be_ordered_where_the_floor_is_a_crash(env):
+    env.reset(seed=0)
+    with pytest.raises(ValueError):
+        env.set_landing((4.0, 3.0))
+    with pytest.raises(ValueError):
+        env.reset(seed=0, options={"land": (4.0, 3.0)})
+    env.set_landing(None)  # "fly" can always be said
+    assert env.landing_spot is None
+
+
+def test_the_feet_say_how_many_of_them_are_on_the_floor():
+    env = landing_env()
+    obs, _ = env.reset(seed=0, options={"on_ground": (2.0, 1.5)})
+    assert env.readings.feet == 4 and obs["telemetry"][FIELD["feet"]] == 1.0
+    for _ in range(45):  # take off
+        obs, _, terminated, _, _ = env.step(np.full(4, 0.85, dtype=np.float32))
+        assert not terminated
+    assert env.dyn.z > 0.3 and env.readings.feet == 0 and obs["telemetry"][FIELD["feet"]] == 0.0
+    # Coming down leaning to one side: the two feet on that side arrive first.
+    start = (4.0, 3.0, env.dyn.rest_height + 0.03)
+    env.reset(seed=0, options=dict(CALM, euler=(0.1, 0.0, 0.0), position=start, target=(4.0, 3.0, 2.0)))
+    env.dyn.n[:] = [0.0] * 4
+    counts = []
+    for _ in range(20):
+        obs, *_ = env.step(OFF)
+        counts.append(float(obs["telemetry"][FIELD["feet"]]))
+        assert obs["telemetry"][FIELD["feet"]] == env.dyn.feet_on_ground / 4
+    assert counts[0] == 0.0 and 0.5 in counts and counts[-1] == 1.0  # none, then two of the four, then all
+
+
+def told_to_stand(spot=(3.0, 2.0), on=(3.0, 2.0)):
+    env = landing_env()
+    env.reset(seed=0, options={"on_ground": on, "land": spot})
+    return env
+
+
+def rest_paid(env, throttle: float) -> float:
+    return env.step(np.full(4, throttle, dtype=np.float32))[4]["reward_terms"]["rest"]
+
+
+def test_standing_where_it_was_told_to_land_pays_more_the_less_throttle_it_holds():
+    env = told_to_stand()
+    pay, hover = env.config.reward.rest, hover_throttle(env.dyn)
+    assert pay > 0.0
+    assert rest_paid(env, 0.0) == pytest.approx(pay)  # motors off: all of it
+    assert rest_paid(env, 0.5 * hover) == pytest.approx(0.5 * pay, rel=1e-3)
+    assert rest_paid(env, 0.107) == pytest.approx(pay * (1.0 - 0.107 / hover), rel=1e-3)  # as little as the network can ask for
+    assert rest_paid(env, 0.107) > 0.8 * pay
+
+
+def test_standing_pays_nothing_unless_it_was_told_to_land_there():
+    env = told_to_stand()
+    assert rest_paid(env, 0.0) > 0.0
+    env.set_landing(None)  # standing about when it should be flying
+    assert rest_paid(env, 0.0) == 0.0
+    env.set_landing((3.8, 2.0))  # told to land somewhere else, 80 cm away
+    assert rest_paid(env, 0.0) == 0.0
+    env.set_landing((3.3, 2.0))  # 30 cm from where it stands is still "there" (as for the charging station)
+    assert rest_paid(env, 0.0) > 0.0
+
+
+def test_hovering_over_the_spot_is_not_standing_on_it():
+    env = landing_env()
+    env.reset(seed=0, options=dict(CALM, target=(3.0, 2.0, 0.5), position=(3.0, 2.0, 0.5), land=(3.0, 2.0)))
+    info = env.step(trim(env))[4]
+    assert not info["landed"] and info["reward_terms"]["rest"] == 0.0
+
+
+def fall(env, height: float) -> list[dict]:
+    """Let the drone fall onto its legs from this far above where it stands. One info per step."""
+    start = (4.0, 3.0, env.dyn.rest_height + height)
+    env.reset(seed=0, options=dict(CALM, position=start, target=(4.0, 3.0, 2.0)))
+    env.dyn.n[:] = [0.0] * 4
+    return [env.step(OFF)[4] for _ in range(40)]
+
+
+def test_meeting_the_floor_fast_costs_once_and_by_how_fast():
+    env = landing_env()
+    rw = env.config.reward
+    steps = fall(env, 0.05)  # 5 cm: about 1 m/s
+    hits = [info for info in steps if info["touchdown"] > 0.0]
+    assert hits and 0.8 < hits[0]["touchdown"] < 1.2
+    assert hits[0]["reward_terms"]["touchdown"] == pytest.approx(-rw.touchdown * (hits[0]["touchdown"] - rw.gentle))
+    assert hits[0]["reward_terms"]["touchdown"] < -25.0
+    for info in steps:  # nothing on any step in which the legs did not meet the floor
+        if info["touchdown"] == 0.0:
+            assert info["reward_terms"]["touchdown"] == 0.0
+    assert len(hits) <= 3 and steps[-1]["landed"]  # (it may bounce once or twice)
+
+
+def test_meeting_the_floor_gently_costs_nothing():
+    env = landing_env()
+    steps = fall(env, 0.003)  # 3 mm: about a quarter of a metre a second
+    hits = [info for info in steps if info["touchdown"] > 0.0]
+    assert hits and hits[0]["touchdown"] < env.config.reward.gentle
+    assert all(info["reward_terms"]["touchdown"] == 0.0 for info in steps)
+
+
+def test_a_touchdown_at_the_speed_that_breaks_the_legs_costs_about_as_much_as_a_crash():
+    rw, cfg = DroneEnv().config.reward, EnvConfig()
+    assert rw.touchdown * (cfg.hard_landing_speed - rw.gentle) == pytest.approx(-rw.crash, rel=0.05)
+
+
+# ------------------------------------------------------ landing practice
+def practising(share=1.0, **kwargs):
+    env = DroneEnv(EnvConfig(landing=True, **kwargs))
+    env.set_landing_practice(share)
+    return env
+
+
+def over_the_spot(env, point) -> bool:
+    """Is this somewhere a practice take-off may go: the target, or lower down over the landing spot?"""
+    if point == env.target:
+        return True
+    pad, floor = env._pad, env.dyn.rest_height
+    return math.hypot(point[0] - pad[0], point[1] - pad[1]) <= 0.3 + 1e-9 and floor + 0.1 <= point[2] <= env.target[2]
+
+
+def test_landing_practice_is_off_unless_asked_for_and_changes_nothing_when_off():
+    plain, off = DroneEnv(EnvConfig(landing=True)), practising(0.0)
+    for seed in range(4):
+        a, _ = plain.reset(seed=seed)
+        b, _ = off.reset(seed=seed)
+        assert np.array_equal(a["telemetry"], b["telemetry"]) and np.array_equal(a["camera"], b["camera"])
+        assert plain.landing_spot is None and off.landing_spot is None
+
+
+def test_there_is_no_landing_practice_without_landing_legs():
+    """The hover network's room has no floor to stand on: asking for practice changes nothing there."""
+    plain, asked = DroneEnv(), DroneEnv()
+    asked.set_landing_practice(1.0)
+    for seed in range(4):
+        a, _ = plain.reset(seed=seed)
+        b, _ = asked.reset(seed=seed)
+        assert np.array_equal(a["telemetry"], b["telemetry"])
+        for _ in range(30):
+            asked.step(trim(asked))
+        assert asked.landing_spot is None
+
+
+def test_a_landing_practice_episode_has_clear_floor_under_the_target_to_land_on():
+    env = practising(num_obstacles=8)
+    standing = told_to_stay = low_takeoffs = 0
+    for seed in range(100):
+        obs, info = env.reset(seed=seed)
+        pad, target = env._pad, env.target
+        width, depth, _ = env.config.arena
+        assert 0.7 <= pad[0] <= width - 0.7 and 0.7 <= pad[1] <= depth - 0.7  # room to land
+        assert math.hypot(pad[0] - target[0], pad[1] - target[1]) <= 0.3 + 1e-9  # all but straight under the target
+        for x0, y0, z0, x1, y1, _ in env.world.obstacles.tolist():
+            gap = math.hypot(max(x0 - pad[0], 0.0, pad[0] - x1), max(y0 - pad[1], 0.0, pad[1] - y1))
+            assert gap > 0.6 or z0 > 1.0, f"seed {seed}"
+        telemetry = obs["telemetry"]
+        if info["landed"]:  # this one begins standing on the spot
+            standing += 1
+            assert max(env.dyn.n) == 0.0 and env.dyn.position == pytest.approx((*pad, env.dyn.rest_height))
+            assert telemetry[FIELD["feet"]] == 1.0
+            if env.landing_spot is not None:  # told to stay there for now
+                told_to_stay += 1
+                assert env.landing_spot == pad and telemetry[FIELD["land"]] == 1.0
+            else:  # free to fly at once: to its target, or to somewhere lower over the spot
+                assert telemetry[FIELD["land"]] == 0.0 and over_the_spot(env, env.waypoint)
+                low_takeoffs += env.waypoint != env.target
+        else:
+            assert env.landing_spot is None and env.waypoint == env.target
+            assert telemetry[FIELD["land"]] == 0.0 and telemetry[FIELD["feet"]] == 0.0
+    assert 24 <= standing <= 56  # about two in five
+    assert 0.25 * standing <= told_to_stay <= 0.75 * standing  # about half of those
+    assert low_takeoffs >= 3  # and some of the rest are sent only a little way up
+
+
+def test_landing_practice_can_be_kept_to_a_share_of_the_episodes():
+    env = practising(0.5, num_obstacles=0)
+    practised = 0
+    for seed in range(60):
+        env.reset(seed=seed)
+        practised += env._landing_now
+    assert 20 <= practised <= 40
+
+
+def orders(env, seconds: float = 20.0) -> list[bool]:
+    """Fly a practice episode with the flight controller. For each step: was the drone told to be down?"""
+    controller, told = FlightController.for_drone(env.dyn), []
+    for _ in range(int(seconds / env.dt)):
+        _, _, terminated, _, _ = env.step(np.array(controller.hold_position(env.readings, env.dt), dtype=np.float32))
+        assert not terminated
+        told.append(env.landing_spot is not None)
+        if told[-1]:
+            assert env.waypoint == pytest.approx((*env._pad, env.dyn.rest_height))
+        else:
+            assert over_the_spot(env, env.waypoint)
+    return told
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2, 3, 4, 5])
+def test_landing_practice_sends_it_down_and_up_and_down_again(seed):
+    env = practising(num_obstacles=0)
+    env.reset(seed=seed)
+    began_down = env.landing_spot is not None
+    told = orders(env)
+    switches = [i for i in range(1, len(told)) if told[i] != told[i - 1]]
+    assert len(switches) >= 2 and True in told and False in told
+    # The first order comes soon: within 4 s if it began told to stand, within 7 s otherwise.
+    assert switches[0] * env.dt <= (4.0 if began_down else 7.0) + 0.05
+    for first, second in zip(switches, switches[1:]):
+        lasted = (second - first) * env.dt
+        low, high = (5.0, 9.0) if told[first] else (3.0, 7.0)  # down for 5 to 9 s, up for 3 to 7 s
+        assert low - 0.05 <= lasted <= high + 0.05
+
+
+def test_points_can_be_kept_clear_of_the_course():
+    env = DroneEnv(EnvConfig(num_obstacles=8))
+    point = (2.0, 2.0, 1.0)
+
+    def nearest(options) -> float:
+        gaps = []
+        for seed in range(12):
+            env.reset(seed=seed, options={"terrain": "pillars", **options})
+            for box in env.world.obstacles.tolist():
+                gaps.append(math.dist(point, np.clip(point, box[:3], box[3:])))
+        return min(gaps)
+
+    assert nearest({}) < 0.3  # left alone, some course puts a pillar there
+    assert nearest({"keep_clear": [point]}) > 1.0
+
+
+def test_half_of_the_practice_take_offs_go_only_a_little_way_up():
+    """Whether it flies or stands has to depend on what it was told, not on how far off the waypoint is."""
+    env = practising(num_obstacles=0)
+    heights, to_target = [], 0
+    for seed in range(40):
+        env.reset(seed=seed)
+        controller, was_told = FlightController.for_drone(env.dyn), env.landing_spot is not None
+        for _ in range(900):
+            _, _, terminated, _, _ = env.step(np.array(controller.hold_position(env.readings, env.dt), dtype=np.float32))
+            if terminated:
+                break
+            if was_told and env.landing_spot is None:  # it has just been told to take off: where to?
+                assert over_the_spot(env, env.waypoint)
+                to_target += env.waypoint == env.target
+                heights.append(env.waypoint[2] - env.dyn.rest_height)
+                break
+            was_told = env.landing_spot is not None
+    assert len(heights) >= 30
+    assert 0.25 * len(heights) <= to_target <= 0.75 * len(heights)
+    hops = len(heights) - to_target
+    assert min(heights) < 0.25 and sum(height < 0.6 for height in heights) >= 0.3 * hops  # many hardly off the floor

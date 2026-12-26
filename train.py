@@ -4,7 +4,7 @@
     python train.py --run-name mine --timesteps 500000       # a shorter run
     python train.py --run-name more --resume checkpoints/mine_latest.zip --timesteps 1000000
 
-    # The practice lessons, each carrying on from the one before (lesson 6 is taught, not practised: teach.py):
+    # The practice lessons, each carrying on from the one before (lessons 6 and 7 are taught, not practised: teach.py):
     python train.py --run-name exact --timesteps 3000000
     python train.py --run-name brake --resume checkpoints/exact_latest.zip --start-noise 0.08 --lr 0.000165 \
                     --spawn-radius 1.5 --spawn-speed 2.0 --terrain any --timesteps 3000000
@@ -15,6 +15,7 @@
     python train.py --run-name steady --resume checkpoints/look_latest.zip --start-noise 0.05 --lr 0.0001 --turning 0.5 \
                     --spawn-radius 1.5 --spawn-speed 2.0 --terrain any --max-wind 4 --timesteps 2500000
     python teach.py --student checkpoints/steady_latest.zip --run-name taught
+    python teach.py --lesson landing --student checkpoints/taught_latest.zip --run-name land
 
 Without --run-name the run is called "hover", and overwrites checkpoints/hover_latest.zip.
 
@@ -58,6 +59,11 @@ LOGS = Path("logs")
 def env_factory():
     """Each worker process calls this to build its own copy of the simulator."""
     return make_env()
+
+
+def landing_env_factory():
+    """The same, with the landing legs switched on: the drone can stand on the floor (the landing lesson)."""
+    return make_env(EnvConfig(landing=True))
 
 
 class EpisodeStats(BaseCallback):
@@ -316,6 +322,11 @@ def main() -> None:
         "(0.5 = it gets there halfway through; 0 = every level from the first step)",
     )  # fmt: skip
     parser.add_argument(
+        "--landing", type=float, nargs="?", const=0.5, default=0.0, metavar="SHARE",
+        help="practise landing and taking off in this share of the episodes (--landing alone = half of them). "
+        "The room then has a floor the drone can stand on.",
+    )  # fmt: skip
+    parser.add_argument(
         "--terrain", default="scatter", choices=TERRAINS,
         help="what the practice courses are made of (see env/terrain.py); any = a different kind every episode",
     )  # fmt: skip
@@ -328,12 +339,14 @@ def main() -> None:
     torch.set_num_threads(4)  # the simulators need the other CPU cores
 
     make_vec = SubprocVecEnv if args.n_envs > 1 else DummyVecEnv
-    venv = VecMonitor(make_vec([env_factory] * args.n_envs), info_keywords=("crash", "distance"))
+    rooms = landing_env_factory if args.landing > 0.0 else env_factory
+    venv = VecMonitor(make_vec([rooms] * args.n_envs), info_keywords=("crash", "distance"))
     # Rewards range from about +1 a step to -100 for a crash. Rescaling them
     # to a steady size makes learning much more stable. (Observations are
     # already scaled by the environment, so they are left alone.)
     venv.env_method("set_terrain", args.terrain)
     venv.env_method("set_turning_practice", args.turning > 0.0, args.turning)
+    venv.env_method("set_landing_practice", args.landing)
     stats_path = reward_stats_file(args.resume) if args.resume else None
     if stats_path and stats_path.exists():
         venv = load_reward_stats(stats_path, venv)

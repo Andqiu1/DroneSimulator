@@ -14,7 +14,7 @@ Each step the agent sends four numbers, one throttle per motor (0..1), and
 receives a dictionary observation:
 
     "camera"     (32, 32, 3) uint8   picture from the forward/downward depth camera
-    "telemetry"  (25,) float32       everything else, scaled to -1..1
+    "telemetry"  (27,) float32       everything else, scaled to -1..1
 
 Telemetry layout (see ``TELEMETRY_FIELDS``). Everything is in the drone's own
 axes (x = nose, y = left, z = up), the way the drone itself experiences it:
@@ -29,8 +29,18 @@ axes (x = nose, y = left, z = up), the way the drone itself experiences it:
     20-22  drift_x, _y, _z         how long, and how far, it has been off the waypoint / 0.5 m*s
     23-24  face_x, face_y          which way to point the nose: (1, 0) = as it is, (0, 1) = to the left,
                                    (-1, 0) = right round; (0, 0) = nobody minds
+    25     land                    1 = the waypoint is on the floor: come down onto it and stand there
+                                   with the motors idling; 0 = fly
+    26     feet                    how many of its four feet are on the floor: 0, 0.25, 0.5, 0.75 or 1
 
 Motor order: 1 front-right, 2 rear-left, 3 front-left, 4 rear-right.
+
+``land`` is how the drone is told to land (``set_landing``). It tells the
+drone that this waypoint is a place to stand, not a place to hover: when it
+gets there it should let its weight down onto its legs. ``feet`` is how it
+knows it has got there. Nothing else it senses says how high it is above the
+floor, and its idea of where it is jitters by a centimetre or two. So each
+foot has a switch that closes when the foot is pressed against the floor.
 
 ``face`` is how the drone is told where to look (``set_heading``). Its camera
 is fixed to its nose, so looking somewhere means turning the whole drone.
@@ -75,6 +85,7 @@ TELEMETRY_FIELDS = (
     "waypoint_x", "waypoint_y", "waypoint_z",
     "drift_x", "drift_y", "drift_z",
     "face_x", "face_y",
+    "land", "feet",
 )  # fmt: skip
 GYRO_SCALE = 8.0  # rad/s
 ACCEL_SCALE = 3.0 * GRAVITY  # m/s^2
@@ -107,6 +118,11 @@ class RewardConfig:
     face: float = 1.0  # per radian the nose is off the heading it was asked to face, per step
     turn: float = 40.0  # per radian turned toward that heading...
     turn_rate: float = 2.0  # rad/s: ...but turning faster than this earns nothing extra (no need to spin like a top)
+    # Landing. Getting to the spot on the floor is paid like getting to any waypoint. What is new is
+    # letting go: standing there with the motors idling, instead of hovering with the feet brushing the floor.
+    rest: float = 2.0  # per step, for standing where it was told to land; scaled down by the throttle it still holds
+    touchdown: float = 60.0  # per m/s that the legs meet the floor faster than `gentle`: at 2 m/s, as much as a crash
+    gentle: float = 0.3  # m/s: a touchdown no faster than this costs nothing
     crash: float = -100.0
 
 
@@ -212,6 +228,15 @@ class DroneEnv(gym.Env):
         self._on_charger = False  # standing on it right now?
         self._charge_from = 1.0  # how full the battery was when the drone touched down on it
         self._charge_time = 0.0  # s it has stood there since
+        #: Where on the floor the drone has been told to land, (x, y). None: it has been told to fly.
+        self.landing_spot: tuple[float, float] | None = None
+        #: Training: the share of episodes that practise landing and taking off (see _practise_landing).
+        self.landing_share = 0.0
+        self._landing_now = False  # is this episode one of them?
+        self._pad = (0.0, 0.0)  # the spot it lands on in this episode
+        self._land_until = 0.0  # when the next "land" or "take off" comes
+        self._touched = 0.0  # m/s: how fast the legs met the floor in this step (0 = they did not)
+        self._hover = math.sqrt(self.dyn.mass * self.dyn.gravity / (4.0 * self.dyn.motor.max_thrust))  # throttle
         self._prev_action = np.zeros(4)
         self._prev_distance = 0.0
         self._renderer = None
@@ -231,7 +256,10 @@ class DroneEnv(gym.Env):
         ``on_ground`` (``(x, y)``, or ``True`` for a random spot) starts the
         drone standing on the floor with its motors stopped. ``charger``
         (``(x, y)``, or ``None`` to take it away) puts a charging station on
-        the floor there; no course is built on top of it.
+        the floor there; no course is built on top of it. ``land`` (``(x, y)``)
+        starts the episode with the drone already told to land on that spot.
+        ``keep_clear`` is a list of points ``(x, y, z)`` that nothing may be
+        built near (somewhere it will be told to land later, say).
         """
         super().reset(seed=seed)
         cfg, rng, opt = self.config, self.np_random, options or {}
@@ -263,7 +291,21 @@ class DroneEnv(gym.Env):
                 quat_from_rotvec(lean * math.cos(lean_dir), lean * math.sin(lean_dir), 0.0),
             )
 
-        on_ground = cfg.landing and opt.get("on_ground")
+        # Landing practice (training only): this episode has a spot on the floor, under the target, to land on.
+        self._landing_now = (
+            self.landing_share > 0.0 and cfg.landing and "on_ground" not in opt and "land" not in opt
+            and rng.uniform() < self.landing_share
+        )  # fmt: skip
+        starts_down = False
+        if self._landing_now:
+            reach, bearing = rng.uniform(0.0, 0.3), rng.uniform(0.0, 2.0 * math.pi)  # (it is told to land from above)
+            self._pad = (
+                float(np.clip(self.target[0] + reach * math.cos(bearing), 0.7, ax - 0.7)),
+                float(np.clip(self.target[1] + reach * math.sin(bearing), 0.7, ay - 0.7)),
+            )
+            starts_down = rng.uniform() < 0.4  # two in five begin standing on the spot, and take off from it
+
+        on_ground = cfg.landing and (self._pad if starts_down else opt.get("on_ground"))
         if on_ground:  # standing on the floor, level, motors stopped
             x, y = (position[0], position[1]) if on_ground is True else on_ground
             position = (float(x), float(y), self.dyn.rest_height)
@@ -280,6 +322,11 @@ class DroneEnv(gym.Env):
             keep_out = [(*self.target, clear), (*position, clear), (*ahead, clear)]
             if opt.get("charger") is not None:
                 keep_out.append((*opt["charger"], 0.0, clear))
+            keep_out.extend((*point, clear) for point in opt.get("keep_clear", ()))
+            for spot in (self._pad if self._landing_now else None, opt.get("land")):
+                if spot is not None:  # clear floor to land on, and a clear way down to it
+                    keep_out.append((*spot, 0.0, clear))
+                    keep_out.append(((spot[0] + self.target[0]) / 2, (spot[1] + self.target[1]) / 2, self.target[2] / 2, clear))
             course_seed = opt.get("terrain_seed", cfg.terrain_seed)
             self.terrain_built = terrain.generate(
                 self.world,
@@ -306,6 +353,18 @@ class DroneEnv(gym.Env):
         if "charger" in opt:
             self.set_charger(opt["charger"])
         self._on_charger = False
+        self.landing_spot, self._touched = None, 0.0
+        if opt.get("land") is not None:
+            self._told_to_land(opt["land"])
+        elif starts_down and rng.uniform() < 0.5:  # told to stay where it stands for a moment; then to take off
+            self._told_to_land(self._pad)
+            self._land_until = rng.uniform(0.5, 4.0)
+        elif starts_down:  # standing, and free to fly from the first moment: to its target, or only a little way up
+            if rng.uniform() < 0.5:
+                self.waypoint = self._hop()
+            self._land_until = rng.uniform(3.0, 7.0)
+        elif self._landing_now:
+            self._land_until = rng.uniform(1.0, 5.0)
         self.wind.reset(self._draw_wind())
         self.sensors.reset(self.dyn, rng)
 
@@ -317,7 +376,12 @@ class DroneEnv(gym.Env):
         self._prev_yaw = self.dyn.euler[2]
         self.heading = opt.get("heading")
         self._turn_kind, self._turn_until = "none", 0.0
-        self._turning_now = self.turning_practice and (self.turning_share >= 1.0 or rng.uniform() < self.turning_share)
+        if self._landing_now:  # no turning practice on top; but two times in five there is a heading to keep
+            self._turning_now = False
+            if "heading" not in opt and rng.uniform() < 0.4:
+                self.heading = float(rng.uniform(-math.pi, math.pi))
+        else:
+            self._turning_now = self.turning_practice and (self.turning_share >= 1.0 or rng.uniform() < self.turning_share)
         if self._turning_now and "heading" not in opt:
             self._practise_turning()
         self.readings = self.sensors.read(self.dyn, self.world, self.waypoint, self.dt, rng)
@@ -339,9 +403,10 @@ class DroneEnv(gym.Env):
         self.steps += 1
 
         self.crash = self._check_crash()
+        self._touched = 0.0
         if cfg.landing:
             if was_flying and self.dyn.feet_on_ground > 0:  # the legs have just met the floor
-                self.touchdown_speed = max(self._sink_rate, -self.dyn.vz, 0.0)
+                self.touchdown_speed = self._touched = max(self._sink_rate, -self.dyn.vz, 0.0)
                 # Too fast: the legs give way (and usually the belly hits the floor in the same instant).
                 if self.touchdown_speed > cfg.hard_landing_speed and self.crash in (None, "ground"):
                     self.crash = "hard landing"
@@ -353,6 +418,8 @@ class DroneEnv(gym.Env):
         self._prev_action = throttle
         if self._turning_now:
             self._practise_turning()
+        if self._landing_now:
+            self._practise_landing()
 
         terminated = self.crash is not None
         truncated = not terminated and self.steps >= self.max_steps
@@ -422,6 +489,80 @@ class DroneEnv(gym.Env):
         same throttle then lifts less, and it sinks.
         """
         self.lowest_charge = min(1.0, max(0.05, float(lowest)))
+
+    def set_landing(self, spot: tuple[float, float] | None) -> None:
+        """Tell the drone to land on the floor at ``(x, y)`` and stand there. ``None``: it may fly again.
+
+        Landing moves the waypoint onto the floor: to where the middle of the
+        drone will be when it stands on the spot. "Fly again" leaves the
+        waypoint where it is, so say where to with ``set_waypoint``. Needs
+        ``landing`` switched on: otherwise the floor is a crash.
+        """
+        if spot is None:
+            self.landing_spot = None
+            return
+        if not self.config.landing:
+            raise ValueError("this simulator was built with landing switched off: the floor is a crash")
+        x, y = float(spot[0]), float(spot[1])
+        self.set_waypoint(x, y, self.dyn.rest_height)
+        self.landing_spot = (x, y)
+
+    def _told_to_land(self, spot) -> None:
+        """The same, at the very start of an episode (before the first sensor reading has been taken)."""
+        if not self.config.landing:
+            raise ValueError("this simulator was built with landing switched off: the floor is a crash")
+        self.landing_spot = (float(spot[0]), float(spot[1]))
+        self.waypoint = (*self.landing_spot, self.dyn.rest_height)
+
+    def set_landing_practice(self, share: float = 0.0) -> None:
+        """Training: from the next reset on, this share of the episodes practise landing and taking off.
+
+        Such an episode has a spot on clear floor under the target (within
+        30 cm of straight under it: "land" means "come straight down", and
+        whoever gives the order flies the drone over the spot first). The
+        drone is told to land on it, stands there for a few seconds, is told
+        to take off, and so on until the episode ends. Half of the take-offs
+        are back up to the target and half to somewhere lower over the spot,
+        down to 10 cm off the floor and often that low (``_hop``): whether it flies or stands
+        must depend on what it was told, not on how far away the waypoint is.
+        Two in five of these episodes begin with the drone standing on the
+        spot, motors stopped: half of those told to stay there for now, half
+        free to fly at once. Needs ``landing`` switched on.
+        """
+        self.landing_share = min(1.0, max(0.0, float(share)))
+
+    def _practise_landing(self) -> None:
+        """Down on the spot for a while, up at the target for a while, and round again."""
+        rng, now = self.np_random, self.steps * self.dt
+        if now < self._land_until:
+            return
+        if self.landing_spot is None:
+            self.set_landing(self._pad)
+            self._land_until = now + rng.uniform(5.0, 9.0)  # coming down takes about three of these seconds
+        else:
+            self.set_landing(None)
+            self.set_waypoint(*(self.target if rng.uniform() < 0.5 else self._hop()))
+            self._land_until = now + rng.uniform(3.0, 7.0)
+
+    def _hop(self) -> tuple[float, float, float]:
+        """Landing practice: a place to take off to that is over the spot and no higher than the target.
+
+        Half of them are within 40 cm of the lowest (10 cm off the floor):
+        those are the ones a network gets wrong longest, standing where it is
+        because the waypoint is nearly where it would be for a landing.
+        """
+        rng = self.np_random
+        ax, ay, _ = self.config.arena
+        reach, bearing = rng.uniform(0.0, 0.3), rng.uniform(0.0, 2.0 * math.pi)
+        lowest = self.dyn.rest_height + 0.1
+        highest = max(lowest, self.target[2])
+        if rng.uniform() < 0.5:
+            highest = min(highest, lowest + 0.4)
+        return (
+            float(np.clip(self._pad[0] + reach * math.cos(bearing), 0.7, ax - 0.7)),
+            float(np.clip(self._pad[1] + reach * math.sin(bearing), 0.7, ay - 0.7)),
+            float(rng.uniform(lowest, highest)),
+        )
 
     def _practise_turning(self) -> None:
         """Every few seconds, something new to do with the nose.
@@ -547,7 +688,15 @@ class DroneEnv(gym.Env):
         stopped (flying *to* a waypoint is not drifting off it), a big error
         counts as a small one, and the total is capped: three kinds of
         "anti-windup", so that it is still a sensible number on arrival.
+
+        A fourth: it is emptied while a foot is on the floor. A drone standing
+        a few centimetres from its waypoint can do nothing about it, and what
+        it remembered of that would push it sideways for seconds after it
+        took off again.
         """
+        if r.feet > 0:
+            self.drift = (0.0, 0.0, 0.0)
+            return
         v, way = r.velocity, r.to_waypoint
         if v[0] * v[0] + v[1] * v[1] + v[2] * v[2] > DRIFT_SPEED**2:
             return
@@ -574,8 +723,14 @@ class DroneEnv(gym.Env):
             "jerk": -rw.jerk * float(np.abs(throttle - self._prev_action).sum()),
             "face": 0.0,
             "turn": 0.0,
+            "rest": 0.0,
+            "touchdown": -rw.touchdown * max(0.0, self._touched - rw.gentle),
             "crash": rw.crash if self.crash is not None else 0.0,
         }
+        # Told to land, and standing within half a metre of the spot: the less throttle it still holds, the better.
+        spot = self.landing_spot
+        if spot is not None and self.landed and math.hypot(dyn.x - spot[0], dyn.y - spot[1]) <= CHARGER_RADIUS:
+            terms["rest"] = rw.rest * max(0.0, 1.0 - float(throttle.mean()) / self._hover)
         self._prev_distance = distance
         # Pointing the nose where it was asked to. Two parts: a steady cost for
         # every moment it is off the heading, and something for each bit of
@@ -610,6 +765,8 @@ class DroneEnv(gym.Env):
                 way[0] / scale, way[1] / scale, way[2] / scale,
                 drift[0] / DRIFT_SCALE, drift[1] / DRIFT_SCALE, drift[2] / DRIFT_SCALE,
                 face[0], face[1],
+                0.0 if self.landing_spot is None else 1.0,
+                r.feet / 4.0,
             ],
             dtype=np.float32,
         )  # fmt: skip
@@ -630,6 +787,7 @@ class DroneEnv(gym.Env):
             "distance": self.distance_to_waypoint(),
             "crash": self.crash,
             "landed": self.landed,
+            "touchdown": self._touched,  # m/s: how fast the legs met the floor in this step (0: they did not)
             "charging": self.charging,
             "reward_terms": reward_terms,
         }

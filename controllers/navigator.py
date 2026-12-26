@@ -12,6 +12,9 @@ path and waits there. Then the pilot does its usual trick and stops dead on it.
                    again if the way turns out to be blocked
     new_mission    builds a seeded course, puts the drone at one end and the
                    goal at the other, and hands back a Navigator ready to go
+    LandingApproach  brings the drone over a spot on the floor, then tells it to land
+    Rounds         keeps the drone at work, and sends it to the charging station
+                   whenever its battery is low
 
 Two details matter:
 
@@ -380,6 +383,155 @@ class Navigator:
         self.gave_up = True
 
 
+class LandingApproach:
+    """Brings the drone over a spot on the floor, and then tells it to land there.
+
+    To a pilot, "land" means "come straight down and stand" (see
+    ``DroneEnv.set_landing``). Getting over the spot first is this class's
+    job: it puts the waypoint ``height`` above the spot, waits until the
+    drone has got there and all but stopped, and only then gives the order.
+    A drone that a wind will not let settle is told to land anyway after
+    ``patience`` seconds. Call ``update`` every step.
+
+    Like everything here it goes by the drone's own sensors, not by the
+    simulator's true state.
+    """
+
+    def __init__(self, env, spot, height: float = 0.6, close: float = 0.1, slow: float = 0.2, patience: float = 6.0):
+        self.env = env
+        self.spot = (float(spot[0]), float(spot[1]))
+        self.close, self.slow, self.patience = close, slow, patience
+        self.told = False  # has the order to land been given?
+        self._waited = 0.0
+        env.set_landing(None)
+        env.set_waypoint(*self.spot, env.dyn.rest_height + height)
+
+    def update(self) -> bool:
+        """Give the order to land if it is time to. True once it has been given."""
+        if self.told:
+            return True
+        env, r = self.env, self.env.readings
+        self._waited += env.dt
+        way, v = r.to_waypoint, r.velocity
+        there = math.hypot(way[0], way[1]) < self.close and abs(way[2]) < 2.0 * self.close
+        stopped = math.sqrt(v[0] ** 2 + v[1] ** 2 + v[2] ** 2) < self.slow
+        if (there and stopped) or self._waited > self.patience:
+            env.set_landing(self.spot)
+            self.told = True
+        return self.told
+
+
+class Rounds:
+    """Keeps a drone at work for as long as you like, charging its own battery when it needs to.
+
+    The work is flying from one place in the room to the next: each a spot
+    with room to stop in, picked at random and reached along a planned path. When the battery
+    gauge falls to ``low`` the drone flies to the charging station instead,
+    lands on it, stands there until the battery is full, takes off and goes
+    back to work. ``state`` says which it is doing:
+
+        "working"    flying to the next place
+        "returning"  battery low: flying to the station
+        "landing"    over the station, coming down (``LandingApproach``)
+        "charging"   standing on the station
+
+    The pilot only ever does what it always does: fly to the waypoint, face
+    where it is told (``heading()``), and land when it is told. Call
+    ``update`` before every step. It goes by the drone's own sensors.
+
+    ``stops`` has one entry for each trip to the station: when it ``left``
+    work and with how much ``battery``, when it stood ``down`` on the
+    station, when it took off again (``up``), whether it left ``charged``,
+    and how many ``tries`` the landing took (a landing that has not led to
+    charging within ``patience`` seconds is called off and begun again).
+    """
+
+    def __init__(self, env, navigator, station, seed: int = 0, low: float = 0.3, height: float = 0.6, patience: float = 15.0):
+        self.env, self.navigator = env, navigator
+        self.station = (float(station[0]), float(station[1]))
+        self.above = (*self.station, env.dyn.rest_height + height)  # where it comes down from
+        self.low, self.height, self.patience = low, height, patience
+        self.rng = np.random.default_rng(seed)
+        self.state = "working"
+        self.visits = 0  # places reached so far
+        self.stops: list[dict] = []
+        self.approach: LandingApproach | None = None
+        self._since = 0.0
+        self._next_place()
+
+    @property
+    def charges(self) -> int:
+        """How many times it has left the station with a full battery."""
+        return sum(stop["charged"] for stop in self.stops)
+
+    def heading(self) -> float | None:
+        """Where the nose should point: along the path while flying, wherever it likes while landing and charging."""
+        return self.navigator.heading() if self.state in ("working", "returning") else None
+
+    ROOM = 0.4  # m: free space wanted on every side of a place to fly to, on top of the planner's own margin
+
+    def _roomy(self, place) -> bool:
+        """Is there room to stop here? (A drone that arrives at speed runs on a little before it has stopped.)"""
+        free, far, near = self.navigator.course.is_free, self.ROOM, 0.7 * self.ROOM
+        x, y, z = place
+        around = [(x + far, y, z), (x - far, y, z), (x, y + far, z), (x, y - far, z), (x, y, z + far), (x, y, z - far)]
+        around += [(x + a, y + b, z) for a in (-near, near) for b in (-near, near)]
+        return free(place) and all(free(point) for point in around)
+
+    def _next_place(self) -> None:
+        """Pick somewhere new to fly to: with room to stop in, more than 2 m away, and with a way to it."""
+        nav = self.navigator
+        width, depth, height = self.env.world.size
+        here = nav.position()
+        for _ in range(200):
+            place = (
+                float(self.rng.uniform(0.8, width - 0.8)),
+                float(self.rng.uniform(0.8, depth - 0.8)),
+                float(self.rng.uniform(0.8, min(2.4, height - 0.8))),
+            )
+            if math.dist(place, here) > 2.0 and self._roomy(place) and nav.go_to(place):
+                return
+        raise RuntimeError("found nowhere in this room to fly to")
+
+    def update(self) -> str:
+        """Decide what the drone should be doing now, and move its waypoint. Returns ``state``."""
+        env, nav, r = self.env, self.navigator, self.env.readings
+        now = env.steps * env.dt
+        speed = math.sqrt(r.velocity[0] ** 2 + r.velocity[1] ** 2 + r.velocity[2] ** 2)
+        if self.state == "working":
+            nav.update()
+            if r.battery <= self.low:
+                self.stops.append({"left": now, "battery": r.battery, "down": None, "up": None, "charged": False, "tries": 0})
+                nav.go_to(self.above)
+                self.state = "returning"
+            elif nav.arrived and speed < 0.2:
+                self.visits += 1
+                self._next_place()
+        elif self.state == "returning":
+            nav.update()
+            if nav.arrived:
+                self.approach = LandingApproach(env, self.station, self.height)
+                self.stops[-1]["tries"] += 1
+                self.state, self._since = "landing", now
+        else:  # landing, or charging
+            stop = self.stops[-1]
+            self.approach.update()
+            if self.state == "landing" and self.approach.told and r.feet >= 3 and speed < 0.3:
+                self.state = "charging"
+                if stop["down"] is None:
+                    stop["down"] = now
+            if r.battery >= 0.999:  # full: back to work
+                stop["up"], stop["charged"] = now, True
+                env.set_landing(None)
+                self._next_place()
+                self.state = "working"
+            elif now - self._since > self.patience:  # it is not charging (it missed the station?): go round again
+                env.set_landing(None)
+                nav.go_to(self.above)
+                self.state = "returning"
+        return self.state
+
+
 def new_mission(
     env, seed: int, style: str = "any", explore: bool = False, cell: float = 0.25, margin: float = 0.5, **follow
 ) -> Navigator:
@@ -432,4 +584,4 @@ def new_mission(
     return navigator
 
 
-__all__ = ["Navigator", "PathFollower", "new_mission", "path_length"]
+__all__ = ["LandingApproach", "Navigator", "PathFollower", "Rounds", "new_mission", "path_length"]

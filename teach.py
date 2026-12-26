@@ -1,15 +1,18 @@
-"""Teach the network to fly on any battery, by showing it what a teacher does.
+"""Teach the network something by showing it what a teacher does: to fly on any battery, or to land.
 
     python teach.py --student checkpoints/lessons/5_steady.zip --run-name taught
     python teach.py --student checkpoints/lessons/5_steady.zip --try-teacher 20     # only watch the teacher's scores
     python teach.py --student checkpoints/taught_latest.zip --teacher checkpoints/lessons/5_steady.zip    # more of it
 
-Every other lesson is *practice*: the network tries things, and whatever earns
+    python teach.py --lesson landing --student checkpoints/lessons/6_taught.zip --run-name land
+    python teach.py --lesson landing --student checkpoints/lessons/6_taught.zip --try-teacher 20
+
+Most lessons are *practice*: the network tries things, and whatever earns
 reward is kept (reinforcement learning, train.py). Practice turned out to be a
 very slow way to learn one particular thing: pushing the throttles up as the
 battery runs down. The README tells that story under "How it learned".
 
-So this one lesson is taught the way a flying instructor would teach it. A
+So that lesson is taught the way a flying instructor would teach it. A
 *teacher* shows what to do, and the *student* learns to give the teacher's
 answers (supervised learning; used like this it is called imitation learning).
 
@@ -30,9 +33,13 @@ student flies, a little clumsily on purpose, and the teacher only says what it
 would have done at each moment. So the student also learns what to do in
 places the teacher would never have got itself into.
 
-Afterwards the network goes back to practice, now on every battery level:
-
-    python train.py --run-name battery --resume checkpoints/taught_latest.zip --low-battery 0.05 --battery-ramp 0 ...
+The landing lesson (``--lesson landing``) works the same way with another
+teacher. The network can already fly down to a spot on the floor and touch it
+gently. What it will not do is let go: it hovers there with its feet brushing
+the floor. Its teacher is itself with one rule added: told to land, and a foot
+is on the floor, so let the throttles go to idle (``LandingTeacher``). The
+student gets two new inputs to do it with: the order to land, and the touch
+switches in its feet.
 """
 
 from __future__ import annotations
@@ -47,12 +54,16 @@ from stable_baselines3 import PPO
 from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv
 
 from env import TELEMETRY_FIELDS
+from env.drone_env import DISTANCE_SCALE
 from env.factory import battery_boost, to_action, to_throttle
-from evaluate import FACE, NetworkPilot, score
-from train import CHECKPOINTS, TERRAINS, env_factory, reward_stats_file
+from evaluate import FACE, LAND, NetworkPilot, score, score_landings
+from train import CHECKPOINTS, TERRAINS, env_factory, landing_env_factory, load_to_resume, reward_stats_file
 
 BATTERY = TELEMETRY_FIELDS.index("battery")
 MOTORS = slice(TELEMETRY_FIELDS.index("motor_1"), TELEMETRY_FIELDS.index("motor_4") + 1)
+LAND, FEET = TELEMETRY_FIELDS.index("land"), TELEMETRY_FIELDS.index("feet")
+UP = slice(TELEMETRY_FIELDS.index("up_x"), TELEMETRY_FIELDS.index("up_z") + 1)
+WAYPOINT = slice(TELEMETRY_FIELDS.index("waypoint_x"), TELEMETRY_FIELDS.index("waypoint_z") + 1)
 NOISE = 0.05  # how clumsily the student flies in its own rounds: the size of the random wobble on its throttles
 HELD_BACK = 0.05  # the share of each round that is not learned from, only used to check how well the copying is going
 
@@ -80,6 +91,7 @@ class Teacher:
         self.policy = copy.deepcopy(policy)
         self.policy.set_training_mode(False)
         self.hover = hover
+        self.inputs = policy.observation_space["telemetry"].shape[0]  # it is not shown inputs added since it was trained
 
     @torch.no_grad()
     def answers(self, observation: dict) -> tuple[np.ndarray, np.ndarray]:
@@ -89,7 +101,8 @@ class Teacher:
         0 = hover throttle on a full battery), so that it can be compared
         with what the student says.
         """
-        telemetry = np.array(observation["telemetry"], dtype=np.float32)  # a copy: the real readings are not changed
+        # (a copy: the real readings are not changed)
+        telemetry = np.array(observation["telemetry"][:, : self.inputs], dtype=np.float32)
         boost = battery_boost(telemetry[:, BATTERY]).astype(np.float32)[:, None]
         telemetry[:, BATTERY] = 1.0  # shown a full battery...
         telemetry[:, MOTORS] /= boost  # ...and its rotors as they would be turning on one
@@ -98,20 +111,66 @@ class Teacher:
         return to_action(throttle, self.hover), value.numpy()
 
 
+class LandingTeacher:
+    """A network that can fly down to the floor but will not let go of it, helped to land.
+
+    Told to fly to a spot on the floor, the network as it was before this
+    lesson comes down and touches the floor very gently, and then it hovers
+    there, at full hover throttle, with its feet brushing the floor. Nothing
+    had ever told it that it may stand. The teacher is that network with two
+    bits of help:
+
+        * told to land, it is shown the waypoint 4 cm lower than it really
+          is: just under the floor. So it keeps coming down until its feet
+          meet the floor, even when a wind is holding it a few centimetres
+          off where it means to be. (Shown it any lower, it comes down
+          faster and lands harder: 15 cm made it 0.5 m/s.)
+        * told to land, and a foot is on the floor: its throttles are let go
+          to idle, and stay there for as long as it is told to stay down.
+
+    In everything else (flying, taking off again) the teacher is the network
+    as it is, so the student is shown nothing new about those.
+    """
+
+    SINK = 0.04  # m: how far under the floor the waypoint is shown to be
+
+    def __init__(self, policy, hover: float):
+        self.policy = copy.deepcopy(policy)
+        self.policy.set_training_mode(False)
+        self.hover = hover
+        self.inputs = policy.observation_space["telemetry"].shape[0]  # it is not shown inputs added since it was trained
+
+    @torch.no_grad()
+    def answers(self, observation: dict) -> tuple[np.ndarray, np.ndarray]:
+        """For a batch of observations: what the teacher would do, and how good it thinks things are."""
+        telemetry = np.asarray(observation["telemetry"], dtype=np.float32)
+        told = telemetry[:, LAND] > 0.5
+        shown = telemetry[:, : self.inputs].copy()
+        # "Down" as the drone sees it is the opposite of its reading of "up"; the waypoint is given in units of 2 m.
+        shown[told, WAYPOINT] = np.clip(shown[told, WAYPOINT] - self.SINK / DISTANCE_SCALE * telemetry[told, UP], -1.0, 1.0)
+        said, value = outputs(self.policy, {"camera": observation["camera"], "telemetry": shown})
+        answer = np.clip(said.numpy(), -1.0, 1.0)
+        let_go = told & (telemetry[:, FEET] > 0.0)
+        answer[let_go] = -1.0  # as little throttle as the network can ask for: the rotors idle
+        return answer, value.numpy()
+
+
 class TeacherPilot(NetworkPilot):
-    """The teacher as a pilot that evaluate.py can score."""
+    """The teacher as a pilot that evaluate.py can score. ``lesson``: "battery" or "landing"."""
 
     name = "teacher"
+    can_land = True  # (the battery teacher is told to land like any network, and like them only flies down to the floor)
 
-    def __init__(self, path: str, env):
+    def __init__(self, path: str, env, lesson: str = "battery"):
         super().__init__(path, env)
-        self.teacher = Teacher(self.model.policy, self.hover)
+        self.teacher = (LandingTeacher if lesson == "landing" else Teacher)(self.model.policy, self.hover)
 
     def act(self, observation: dict, env) -> np.ndarray:
         telemetry = observation["telemetry"].copy()
         if self.can_look:
             env.set_heading(self.bearing)
             telemetry[FACE : FACE + 2] = env.facing(env.readings.euler[2])
+        telemetry[LAND] = 0.0 if env.landing_spot is None else 1.0
         answer, _ = self.teacher.answers({"camera": observation["camera"][None], "telemetry": telemetry[None]})
         return to_throttle(answer[0], self.hover)
 
@@ -197,19 +256,23 @@ def join(first: dict | None, second: dict) -> dict:
 
 def teach(
     student, venv, hover: float, rounds: int = 3, steps: int = 120_000, epochs: int = 4, lr: float = 1e-4, seed: int = 0,
-    teacher_from=None,
+    teacher_from=None, lesson: str = "battery", student_first: bool = False, after_round=None,
 ):  # fmt: skip
     """The whole lesson: ``rounds`` rounds of flying and learning. ``student`` (a network) is changed in place.
 
     The teacher is made from the student as it is now, unless another
-    network is given in ``teacher_from``. Then the student has been taught
-    before, and does the flying from the first round.
+    network is given in ``teacher_from``. ``lesson`` is what is taught:
+    "battery" (``Teacher``) or "landing" (``LandingTeacher``). The teacher
+    flies the first round, unless ``student_first``: a student that has had
+    this lesson before does the flying from the start. ``after_round`` is
+    called with the round's number at the end of each round (to save the
+    student as it is by then, say).
     """
     rng = np.random.default_rng(seed)
-    teacher = Teacher(student if teacher_from is None else teacher_from, hover)
+    teacher = (LandingTeacher if lesson == "landing" else Teacher)(student if teacher_from is None else teacher_from, hover)
     lessons = checks = None
     for number in range(1, rounds + 1):
-        flier = None if number == 1 and teacher_from is None else student
+        flier = None if number == 1 and not student_first else student
         fresh, check = hold_back(collect(venv, teacher, flier, steps, rng=rng))
         lessons, checks = join(lessons, fresh), join(checks, check)
         before = how_far(student, checks)
@@ -221,6 +284,8 @@ def teach(
             f"(the critic's guesses: {before[1]:.2f} before, {after[1]:.2f} after)",
             flush=True,
         )
+        if after_round:
+            after_round(number)
     return teacher
 
 
@@ -231,6 +296,11 @@ def main() -> None:
         "--teacher", default="",
         help="the network the teacher is made from (.zip), when that is not the student: "
         "to carry on teaching a student that has had this lesson before",
+    )  # fmt: skip
+    parser.add_argument("--lesson", default="battery", choices=["battery", "landing"], help="what the teacher shows")
+    parser.add_argument(
+        "--landing", type=float, default=0.5, metavar="SHARE",
+        help="--lesson landing: the share of episodes that practise landing and taking off (the rest fly as before)",
     )  # fmt: skip
     parser.add_argument("--run-name", default="taught", help="the taught network is saved as checkpoints/<run-name>_latest.zip")
     parser.add_argument("--rounds", type=int, default=3, help="rounds of flying and learning; the teacher flies the first")
@@ -247,38 +317,57 @@ def main() -> None:
     parser.add_argument("--terrain", default="any", choices=TERRAINS, help="what the courses are made of")
     parser.add_argument(
         "--try-teacher", type=int, default=0, metavar="EPISODES",
-        help="teach nothing: score the teacher's hovering at four battery levels over this many episodes each",
+        help="teach nothing: score the teacher over this many episodes "
+        "(battery: hovering at four battery levels; landing: the landing test, in still air and in wind)",
     )  # fmt: skip
     args = parser.parse_args()
     torch.set_num_threads(4)  # the simulators need the other CPU cores
+    landing = args.lesson == "landing"
 
     if args.try_teacher:
         from env import DroneEnv
 
+        pilot = TeacherPilot(args.teacher or args.student, DroneEnv(), args.lesson)
+        if landing:
+            for wind in (0.0, args.max_wind):
+                score_landings([pilot], args.try_teacher, seed=3000, wind=wind)
+                print()
+            return
         for charge in (1.0, 0.6, 0.2, 0.05):
-            score([TeacherPilot(args.teacher or args.student, DroneEnv())], args.try_teacher, seed=5000, charge=charge)
+            score([pilot], args.try_teacher, seed=5000, charge=charge)
             print()
         return
 
-    student = PPO.load(args.student, device="cpu")
     make_vec = SubprocVecEnv if args.n_envs > 1 else DummyVecEnv
-    venv = make_vec([env_factory] * args.n_envs)
+    venv = make_vec([landing_env_factory if landing else env_factory] * args.n_envs)
     venv.seed(args.seed)
-    if student.observation_space["telemetry"].shape != venv.observation_space["telemetry"].shape:
-        raise SystemExit(f"{args.student} is from before the telemetry grew. Carry it on with train.py --resume first.")
+    # A student from before the telemetry grew is given the new inputs, with nothing connected to them yet.
+    student = load_to_resume(args.student, venv, args.lr)
     # The conditions of the latest lessons, at full strength from the first step.
     venv.env_method("set_terrain", args.terrain)
     venv.env_method("set_turning_practice", args.turning > 0.0, args.turning)
     venv.env_method("set_spawn", args.spawn_radius, args.spawn_speed)
     venv.env_method("set_wind_strength", args.max_wind)
     venv.env_method("set_battery_practice", args.low_battery)
-
-    teacher_from = PPO.load(args.teacher, device="cpu").policy if args.teacher else None
-    teach(student.policy, venv, venv.get_attr("hover")[0], args.rounds, args.steps, args.epochs, args.lr, args.seed, teacher_from)
-    venv.close()
+    if landing:
+        venv.env_method("set_landing_practice", args.landing)
 
     CHECKPOINTS.mkdir(exist_ok=True)
     latest = CHECKPOINTS / f"{args.run_name}_latest"
+    rounds = CHECKPOINTS / f"{args.run_name}_rounds"  # the student after each round, to look at while it carries on
+
+    def save_round(number: int) -> None:
+        rounds.mkdir(exist_ok=True)
+        student.save(str(rounds / f"round_{number}"))
+
+    # The teacher is made from the network as it was saved (which is not shown any input added since).
+    teacher_from = PPO.load(args.teacher or args.student, device="cpu").policy
+    teach(
+        student.policy, venv, venv.get_attr("hover")[0], args.rounds, args.steps, args.epochs, args.lr, args.seed,
+        teacher_from, args.lesson, student_first=bool(args.teacher), after_round=save_round,
+    )  # fmt: skip
+    venv.close()
+
     student.save(str(latest))
     stats = reward_stats_file(args.student)  # the reward statistics that practice (train.py --resume) will ask for
     if stats.exists():

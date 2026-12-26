@@ -16,6 +16,7 @@ from play_manual import (
     MANUAL,
     MAX_LEAD,
     MODE_KEYS,
+    MODE_NOTES,
     MOUSE_TURN,
     PAD_RADIUS,
     RED,
@@ -749,6 +750,58 @@ def test_f_switches_the_autopilot_on_and_any_flight_key_takes_over(app):
     assert not app.show_path and app.renderer.path == []
     press(app, pygame.K_p, frames=2)  # the path can be shown while flying by hand too
     assert app.show_path and len(app.renderer.path) >= 2
+
+
+@pytest.mark.parametrize("mode", [SPORT, MANUAL])
+def test_the_autopilot_delivers_whichever_mode_the_pilot_has_chosen(mode):
+    """It used to press the pilot's own keys. In SPORT mode a key is a lean, nothing brakes, and it flew into the walls."""
+    game = Game(seed=2, terrain="pillars", obstacles=6, mode=mode)
+    closest = autoplay(game, 45.0)
+    assert game.mode == mode  # the pilot's choice is left alone...
+    assert game.deliveries >= 4 and game.drones == 3 and closest > 0.15  # ...and the autopilot flies as well as ever
+
+
+def test_the_autopilot_flies_the_same_whatever_the_mode():
+    flights = []
+    for mode in (EASY, SPORT, MANUAL):
+        game = Game(seed=3, terrain="walls", obstacles=6, mode=mode)
+        autoplay(game, 20.0)
+        flights.append((game.deliveries, game.score, game.env.dyn.position))
+    assert flights[0][0] >= 1
+    for flight in flights[1:]:
+        assert flight[:2] == flights[0][:2] and flight[2] == pytest.approx(flights[0][2], abs=1e-9)
+
+
+def test_taking_over_from_the_autopilot_gives_the_pilot_their_own_mode_back():
+    game = Game(seed=1, obstacles=0, mode=SPORT)
+    for _ in range(150):
+        game.update(game.autopilot.controls())
+    assert game.state == FLYING and game._flying_as == EASY and game.mode == SPORT
+    game.set_mode(EASY)  # choosing a mode meanwhile changes what the pilot will get, not how the autopilot flies
+    game.set_mode(SPORT)
+    assert game._flying_as == EASY
+    for _ in range(36):  # the pilot grabs the controls: a held key is a lean again...
+        game.update(toward_the_middle(game))
+    assert game._flying_as == SPORT and game.env.dyn.tilt > math.radians(15)
+    play(game, HANDS_OFF, 1.0)
+    dyn = game.env.dyn
+    assert game.state == FLYING and dyn.tilt < math.radians(5)
+    assert math.hypot(dyn.vx, dyn.vy) > 0.8  # ...and letting go levels the drone but does not stop it
+
+
+def test_the_screen_says_how_the_autopilot_flies(app):
+    shown = []
+    real = app.renderer.draw
+    app.renderer.draw = lambda **kwargs: shown.append(kwargs) or real(**kwargs)
+    press(app, pygame.K_2, frames=1)
+    release(app, pygame.K_2)
+    assert shown[-1]["hud"][0] == MODE_NOTES[SPORT]
+    press(app, pygame.K_f, frames=2)
+    release(app, pygame.K_f)
+    assert app.auto and app.game.mode == SPORT
+    assert shown[-1]["hud"][0] == "AUTOPILOT: flies the easy way"
+    press(app, pygame.K_w, frames=2)  # the pilot takes over: their own mode is on the screen again
+    assert not app.auto and shown[-1]["hud"][0] == MODE_NOTES[SPORT]
 
 
 def test_the_screen_names_the_course(app):

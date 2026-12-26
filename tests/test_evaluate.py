@@ -9,10 +9,13 @@ import pytest
 
 from env import DroneEnv, EnvConfig
 from env.sensors import SensorNoise
+import evaluate
 from evaluate import MISSION_SECONDS, NetworkPilot, PidPilot, clearance, drop_obstacle, fly_episode, fly_mission, score, score_missions, watch  # fmt: skip
+from evaluate import fly_landing, fly_rounds, landing_room, rounds_room, score_landings, score_rounds, start_landing, start_rounds  # fmt: skip
 
 STILL = dict(euler=(0.0, 0.0, 0.0), omega=(0.0, 0.0, 0.0), velocity=(0.0, 0.0, 0.0))
 SUPPLIED = "checkpoints/hover_latest.zip"
+LESSON_6 = "checkpoints/lessons/6_taught.zip"  # the last network that was never taught to land
 
 
 def quiet_env(**options):
@@ -254,6 +257,198 @@ def test_the_pid_pilot_holds_its_heading_unless_told_to_look_somewhere():
     assert pilot.bearing is None
 
 
+def test_a_blind_pilot_is_the_same_network_with_its_camera_blacked_out():
+    env = DroneEnv()
+    seeing, blind = NetworkPilot(SUPPLIED, env), NetworkPilot(SUPPLIED, env, blind=True)
+    assert (seeing.name, blind.name) == ("network", "blind") and blind.can_look and blind.can_land
+    observation, _ = env.reset(seed=3)
+    dark = {**observation, "camera": np.zeros_like(observation["camera"])}
+    assert blind.act(observation, env) == pytest.approx(seeing.act(dark, env), abs=1e-7)
+    assert blind.act(observation, env) == pytest.approx(blind.act(dark, env), abs=1e-7)  # the picture is nothing to it
+    assert observation["camera"].any()  # (and the picture it was handed has not been wiped)
+
+
+def test_the_supplied_network_hovers_more_exactly_blind_where_its_camera_pushes_it_off():
+    """One hover in twenty parks to one side, and the picture is why (README: "One hover in twenty")."""
+    env = DroneEnv()
+    seeing = fly_episode(env, NetworkPilot(SUPPLIED, env), 5022)
+    blind = fly_episode(env, NetworkPilot(SUPPLIED, env, blind=True), 5022)
+    assert not seeing["crashed"] and not blind["crashed"]
+    assert blind["error"] < 0.03 and seeing["error"] > 2.0 * blind["error"]
+
+
+def test_blind_adds_a_row_to_the_table(capsys, monkeypatch):
+    monkeypatch.setattr("sys.argv", ["evaluate.py", SUPPLIED, "--episodes", "1", "--seed", "5000", "--blind"])
+    evaluate.main()
+    shown = capsys.readouterr().out
+    assert [line.split()[0] for line in shown.splitlines() if line.startswith(("network", "blind", "PID"))] == [
+        "network", "blind", "PID",
+    ]  # fmt: skip
+
+
+# ---------------------------------------------------------------- landing on the charging station
+def test_a_landing_test_has_a_station_on_clear_floor_within_a_metre_of_the_target():
+    env = landing_room()
+    stations = set()
+    for seed in range(3000, 3010):
+        target, station = start_landing(env, seed)
+        assert env.target == pytest.approx(target) and env.charger == pytest.approx(station)
+        assert math.hypot(station[0] - target[0], station[1] - target[1]) <= 1.0
+        assert env.dyn.charge == pytest.approx(0.3) and env.landing_spot is None  # a low battery, and nothing said yet
+        for x0, y0, z0, x1, y1, _ in env.world.obstacles.tolist():
+            gap = math.hypot(max(x0 - station[0], 0.0, station[0] - x1), max(y0 - station[1], 0.0, station[1] - y1))
+            assert gap > 0.6 or z0 > 1.0, f"seed {seed}"
+        assert start_landing(env, seed) == (target, station)  # the seed decides: the same for every pilot
+        stations.add(station)
+    assert len(stations) == 10
+
+
+@pytest.mark.parametrize("seed", [3000, 3001, 3002])
+def test_the_pid_pilot_lands_on_the_station_charges_and_flies_back_up(seed):
+    env = landing_room()
+    run = fly_landing(env, PidPilot(env), seed)
+    assert not run["crashed"] and run["standing"] and run["on_station"]
+    assert run["down_after"] < 6.0 and 0.0 < run["touchdown"] < 1.0 and run["off"] < 0.1
+    assert run["battery"] == pytest.approx(1.0, abs=0.01)  # it started at 30%: five seconds on the station filled it
+    assert run["back"] < 0.05
+
+
+@pytest.mark.parametrize("seed", [3003, 3010, 3014])
+def test_the_pid_pilot_lands_in_a_wind(seed):
+    """Leaning into the wind it touches with two feet first, so it lets go at the first foot and not when all are down."""
+    env = landing_room()
+    env.set_wind_strength(4.0)
+    run = fly_landing(env, PidPilot(env), seed)
+    assert not run["crashed"] and run["standing"] and run["on_station"]
+    assert run["touchdown"] < 1.0 and run["off"] < 0.3 and run["battery"] > 0.95
+
+
+@pytest.mark.skipif(not os.path.exists(LESSON_6), reason="no lesson networks in checkpoints/lessons")
+def test_a_network_that_was_never_taught_to_land_only_hovers_on_the_floor():
+    env = landing_room()
+    pilot = NetworkPilot(LESSON_6, env)
+    assert not pilot.can_land
+    run = fly_landing(env, pilot, seed=3000)
+    assert not run["crashed"] and not run["standing"] and not run["on_station"] and run["down_after"] is None
+    assert run["off"] < 0.1 and run["touchdown"] < 0.5  # it went there, and touched the floor gently
+    assert run["battery"] < 0.99  # but only what it took on while its feet happened to be still
+
+
+@pytest.mark.parametrize("seed", [3000, 3003, 3007, 3011])
+def test_the_supplied_network_lands_on_the_station_charges_and_flies_back_up(seed):
+    env = landing_room()
+    pilot = NetworkPilot(SUPPLIED, env)
+    assert pilot.can_land
+    run = fly_landing(env, pilot, seed)
+    assert not run["crashed"] and run["standing"] and run["on_station"]
+    assert run["down_after"] < 8.0 and run["touchdown"] < 0.6 and run["off"] < 0.25
+    assert run["battery"] == pytest.approx(1.0, abs=0.01)
+    assert run["back"] < 0.15
+
+
+def test_the_supplied_network_lands_in_a_wind():
+    env = landing_room()
+    env.set_wind_strength(4.0)
+    pilot = NetworkPilot(SUPPLIED, env)
+    runs = [fly_landing(env, pilot, seed) for seed in (3000, 3001, 3002, 3003)]
+    assert not any(run["crashed"] for run in runs)
+    assert sum(run["on_station"] for run in runs) >= 3 and max(run["touchdown"] for run in runs) < 1.0
+
+
+def test_the_landing_table_has_a_row_for_every_pilot(capsys):
+    score_landings([PidPilot(DroneEnv())], 2, seed=3000)
+    shown = capsys.readouterr().out
+    assert "2 landings" in shown and "seeds 3000 to 3001" in shown
+    row = next(line for line in shown.splitlines() if line.startswith("PID")).split()
+    assert row[1:3] == ["0/2", "2/2"] and "100%" in row  # no crashes, both landed, and the battery is full
+
+
+def test_the_landing_test_runs_from_the_command_line(capsys, monkeypatch):
+    monkeypatch.setattr("sys.argv", ["evaluate.py", "--pid", "--land", "--episodes", "1", "--seed", "3000", "--wind", "2"])
+    evaluate.main()
+    shown = capsys.readouterr().out
+    assert "1 landings" in shown and "wind up to 2 m/s" in shown and "off the middle" in shown
+
+
+# ---------------------------------------------------------------- working days, with trips to the charging station
+def test_a_working_day_starts_on_the_charging_station_with_somewhere_to_go():
+    env = rounds_room()
+    rounds = start_rounds(env, 7, "pillars")
+    assert env.config.battery.drain_scale == 10.0 and env.dyn.charge == 1.0
+    assert env.charger == rounds.station and env.landed
+    assert env.dyn.position == pytest.approx((*rounds.station, env.dyn.rest_height))
+    assert rounds.state == "working" and rounds.visits == 0 and rounds.stops == [] and rounds.charges == 0
+    goal = rounds.navigator.goal
+    assert math.dist(goal, env.dyn.position) > 2.0 and len(rounds.navigator.path) >= 2  # and a way to get there
+    again = start_rounds(rounds_room(), 7, "pillars")  # the seed decides everything
+    assert again.station == rounds.station and again.navigator.goal == goal
+
+
+def test_the_places_of_a_working_day_have_room_to_stop_in():
+    """A drone that arrives at speed runs on a little: a place hard against a wall is a crash waiting to happen."""
+    for seed in (7, 8, 11):
+        rounds = start_rounds(rounds_room(), seed, "walls")
+        free, places = rounds.navigator.course.is_free, set()
+        for _ in range(8):
+            x, y, z = rounds.navigator.goal
+            for dx, dy, dz in ((0.4, 0, 0), (-0.4, 0, 0), (0, 0.4, 0), (0, -0.4, 0), (0, 0, 0.4), (0, 0, -0.4)):
+                assert free((x + dx, y + dy, z + dz)), f"seed {seed}: no room beside {(x, y, z)}"
+            places.add((x, y, z))
+            rounds._next_place()
+        assert len(places) == 8
+
+
+def test_the_pid_pilot_works_a_day_and_charges_whenever_its_battery_is_low():
+    run = fly_rounds(PidPilot(DroneEnv()), seed=7, minutes=2.5)
+    assert not run["crashed"] and not run["flat"] and run["seconds"] == pytest.approx(150.0, abs=0.1)
+    assert run["visits"] >= 10
+    assert run["stops"] >= 1 and run["charges"] >= run["stops"] - 1 and run["again"] == 0
+    assert 0.1 < run["lowest"] < 0.3  # it left for the station at 30%, and got there with some to spare
+    assert all(5.0 < seconds < 25.0 for seconds in run["stop_seconds"])
+    assert all(speed < 1.0 for speed in run["touchdowns"]) and all(off < 0.4 for off in run["offs"])
+    assert run["closest"] > 0.1
+
+
+def test_a_drone_that_never_goes_to_charge_falls_out_of_the_air(monkeypatch):
+    """The battery is real: without the trips to the station the same day ends on the floor."""
+    real = evaluate.start_rounds
+
+    def never_charges(env, seed, style="any"):
+        rounds = real(env, seed, style)
+        rounds.low = -1.0
+        return rounds
+
+    monkeypatch.setattr(evaluate, "start_rounds", never_charges)
+    run = fly_rounds(PidPilot(DroneEnv()), seed=7, minutes=2.5)
+    assert run["crashed"] and run["flat"] and run["stops"] == 0
+    assert 60.0 < run["seconds"] < 120.0  # ten times as fast as a real battery: a minute and a half or so
+
+
+def test_the_supplied_network_works_a_day_and_charges_itself():
+    run = fly_rounds(NetworkPilot(SUPPLIED, DroneEnv()), seed=7, minutes=2.5)
+    assert not run["crashed"] and not run["flat"]
+    assert run["visits"] >= 8 and run["charges"] >= 1 and run["charges"] >= run["stops"] - 1
+    assert run["lowest"] > 0.05 and all(speed < 1.0 for speed in run["touchdowns"])
+    assert run["closest"] > 0.05
+
+
+def test_the_working_day_table_has_a_row_for_every_pilot(capsys):
+    score_rounds([PidPilot(DroneEnv())], 1, seed=7, minutes=1.5, style="pillars")
+    shown = capsys.readouterr().out
+    assert "1 working days of 1.5 minutes" in shown and "(pillars)" in shown and "10 times as fast" in shown
+    row = next(line for line in shown.splitlines() if line.startswith("PID")).split()
+    assert row[1] == "0/1" and row[2:4] == ["1.5", "min"] and "1/1" in row  # one trip to the station, and it charged
+
+
+def test_a_working_day_runs_from_the_command_line(capsys, monkeypatch):
+    monkeypatch.setattr(
+        "sys.argv", ["evaluate.py", "--pid", "--charging", "--episodes", "1", "--minutes", "0.5", "--seed", "7", "--drain", "20"]
+    )
+    evaluate.main()
+    shown = capsys.readouterr().out
+    assert "1 working days of 0.5 minutes" in shown and "20 times as fast" in shown
+
+
 # ---------------------------------------------------------------- the tables
 def test_the_hover_table_has_a_row_for_every_pilot(capsys):
     env = DroneEnv()
@@ -290,6 +485,17 @@ def test_a_dropped_pillar_misses_the_drone_and_its_target():
             gap = np.linalg.norm(np.array(centre) - np.clip(centre, box[:3], box[3:]))
             assert gap >= 0.7
     assert len(env.world.obstacles) == 20
+
+
+def test_the_viewer_shows_a_landing_and_a_working_day_without_a_window(tmp_path, capsys):
+    os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+    pilots = [PidPilot(DroneEnv())]
+    shot = tmp_path / "landing.png"
+    watch(pilots, seed=3000, max_frames=420, screenshot=str(shot), land=True)  # 7 s: sent to land at 5 s
+    assert shot.stat().st_size > 5000 and "420 frames" in capsys.readouterr().out
+    shot = tmp_path / "working.png"
+    watch(pilots, seed=7, max_frames=150, screenshot=str(shot), charging=True, style="pillars")
+    assert shot.stat().st_size > 5000 and "150 frames" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("mission,explore", [("", False), ("walls", False), ("walls", True)])

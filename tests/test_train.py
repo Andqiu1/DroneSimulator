@@ -10,7 +10,7 @@ from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
 from env import TELEMETRY_FIELDS
 from env.factory import make_env
 from models import DroneFeatureExtractor
-from train import load_reward_stats, load_to_resume, lowest_charge, reward_stats_file, sliding_rate
+from train import env_factory, landing_env_factory, load_reward_stats, load_to_resume, lowest_charge, reward_stats_file, sliding_rate  # fmt: skip
 
 OLD = 23  # telemetry numbers before "which way to face" was added
 
@@ -135,3 +135,15 @@ def test_the_battery_curriculum_starts_full_and_reaches_the_lowest_charge_halfwa
     # A network that has been taught to fly on any battery (teach.py) skips the slide: --battery-ramp 0.
     assert all(lowest_charge(0.05, p, end=0.0) == 0.05 for p in (0.0, 0.01, 0.5, 1.0))
     assert lowest_charge(1.0, 0.0, end=0.0) == 1.0
+
+
+def test_landing_practice_gets_a_room_with_a_floor_to_stand_on():
+    flying, landing = env_factory(), landing_env_factory()
+    assert not flying.unwrapped.config.landing and landing.unwrapped.config.landing
+    assert flying.observation_space == landing.observation_space and flying.action_space == landing.action_space
+    landing.unwrapped.set_landing_practice(1.0)
+    landing.reset(seed=0)
+    assert landing.unwrapped._landing_now  # and there the practice happens
+    flying.unwrapped.set_landing_practice(1.0)
+    flying.reset(seed=0)
+    assert not flying.unwrapped._landing_now  # where the floor is a crash, it does not

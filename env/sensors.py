@@ -70,6 +70,7 @@ class SensorReadings:
     battery: float  # 0..1, charge remaining
     voltage: float  # V, battery voltage right now (dips when the motors work hard)
     camera: np.ndarray  # (32, 32, 3) uint8
+    feet: int = 0  # how many of the four feet are pressed against the floor (a switch in each foot)
 
     @property
     def euler(self) -> Vec3:
@@ -186,4 +187,5 @@ class SensorSuite:
             battery=max(0.0, dyn.charge),
             voltage=dyn.voltage,
             camera=self._image,
+            feet=dyn.feet_on_ground,
         )
