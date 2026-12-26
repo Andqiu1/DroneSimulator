@@ -34,8 +34,13 @@ def main() -> None:
     folder = Path("logs") / args.run_name[0]
     rows, starts = [], []  # starts: (millions of steps, name) where each run begins
     for name in args.run_name:
-        with open(Path("logs") / name / "progress.csv", newline="") as f:
-            run = list(csv.DictReader(f))
+        log = Path("logs") / name / "progress.csv"
+        if not log.is_file():
+            parser.error(f"there is no run called {name}: {log} is not there (train.py --run-name {name} writes it)")
+        with open(log, newline="") as f:
+            run = [row for row in csv.DictReader(f) if row.get("time/total_timesteps")]
+        if not run:  # (the file is made when training starts, and filled in at the end of its first round)
+            parser.error(f"{log} has nothing in it yet: the run has only just started. Try again in a minute")
         starts.append((float(run[0]["time/total_timesteps"]) / 1e6, name))
         rows += run
 

@@ -47,6 +47,19 @@
     </span>
   </p>
 </main>
+<script>
+  // The page's own script (play.js) reports its problems once it is running. This says so when it cannot even
+  // start: a library that will not load (no internet, or the file server is blocked), or a browser too old
+  // for it. Without this the list above would simply stay as it is for ever.
+  window.addEventListener("error", function (event) {
+    var loading = document.getElementById("loading"), box = document.getElementById("problem");
+    if (!loading || !box || !box.hidden || loading.style.display === "none") return;
+    var from = event.target && (event.target.src || event.target.href);
+    box.hidden = false;
+    box.textContent = "Something went wrong:\n" + (from ? "could not load " + from : event.message || "the page's script stopped") +
+      "\nThe page needs the internet for two libraries (three.js and Pyodide), and a browser from the last few years.";
+  }, true);
+</script>
 <script type="module" src="play.js"></script>
 </body>
 </html>

@@ -19,7 +19,7 @@ import pygame
 import pytest
 
 from env import palette, terrain
-from game import AWARE, DRAIN, EASY, FLYING, LANDED, OWN_MAP, SENSORS, SPORT, Controls, Game
+from game import AWARE, CRASHED, DRAIN, EASY, FLYING, GAME_OVER, KNOWS_NOTES, LANDED, OWN_MAP, SENSORS, SPORT, TOLD_FOR, Controls, Game  # fmt: skip
 import play_manual
 from play_manual import App
 import web_game
@@ -28,6 +28,7 @@ from web_game import WebGame
 ROOT = Path(__file__).resolve().parent.parent
 PAGE = ROOT / "play"
 SCRIPT = (PAGE / "play.js").read_text(encoding="utf-8")
+LOGIC = (PAGE / "logic.js").read_text(encoding="utf-8")  # (the page's own decisions: run for real in tests/test_page.py)
 
 #: The window's name for each key the page knows by the browser's name.
 KEYS = {
@@ -78,8 +79,8 @@ sys.path.insert(0, sys.argv[1])  # the stand-in for Gymnasium, as the page suppl
 sys.path.insert(1, sys.argv[2])  # the project
 import gymnasium, web_game
 assert gymnasium.__file__.replace("\\", "/").endswith("play/gymnasium.py"), gymnasium.__file__
-game = web_game.WebGame(seed=301, demo=True)
-states = [json.loads(game.frame(1)) for _ in range(240)]
+game = web_game.WebGame(seed=301, demo=True, knows=sys.argv[3])
+states = [json.loads(game.frame(1)) for _ in range(int(sys.argv[4]))]
 root = sys.argv[2].replace("\\", "/").rstrip("/") + "/"
 own = sorted(
     m.__file__.replace("\\", "/")[len(root):] for m in list(sys.modules.values())
@@ -89,14 +90,19 @@ print(json.dumps({"loaded": own, "room": json.loads(game.room()), "last": states
 """
 
 
-@pytest.fixture(scope="module")
-def in_the_browser() -> dict:
-    """The game loaded the way the page loads it: no pygame, no Gymnasium (the stand-in), no window. 240 ticks flown."""
+def loaded_alone(knows: str = "everything", ticks: int = 240) -> dict:
+    """The game loaded the way the page loads it: no pygame, no Gymnasium (the stand-in), no window. Then flown."""
     run = subprocess.run(
-        [sys.executable, "-c", LOADS_ALONE, str(PAGE), str(ROOT)], capture_output=True, text=True, cwd=str(ROOT), timeout=600
-    )
+        [sys.executable, "-c", LOADS_ALONE, str(PAGE), str(ROOT), knows, str(ticks)],
+        capture_output=True, text=True, cwd=str(ROOT), timeout=600,
+    )  # fmt: skip
     assert run.returncode == 0, run.stderr[-2000:]
     return json.loads(run.stdout.strip().splitlines()[-1])
+
+
+@pytest.fixture(scope="module")
+def in_the_browser() -> dict:
+    return loaded_alone()
 
 
 def test_the_page_fetches_exactly_the_files_the_game_loads(in_the_browser):
@@ -106,6 +112,16 @@ def test_the_page_fetches_exactly_the_files_the_game_loads(in_the_browser):
     assert len(set(listed)) == len(listed)
     for name in listed:
         assert (ROOT / name).is_file(), name
+
+
+@pytest.mark.parametrize("knows", ["map", "sensors"])
+def test_an_autopilot_that_has_to_look_loads_in_the_browser_too(knows):
+    """Mapping the room and feeling the way use code the fully aware autopilot never touches: it must be on the list."""
+    alone = loaded_alone(knows, 150)
+    assert set(alone["loaded"]) <= set(sources()), set(alone["loaded"]) - set(sources())
+    here = WebGame(seed=301, demo=True, knows=knows)
+    states = [json.loads(here.frame(1)) for _ in range(150)]
+    assert alone["last"] == states[-1]  # and it flies there what it flies here
 
 
 def test_the_game_in_the_browser_is_the_game_on_a_computer(in_the_browser):
@@ -152,8 +168,8 @@ def test_the_site_serves_the_files_the_page_needs():
     config = (ROOT / "_config.yml").read_text(encoding="utf-8")
     assert re.search(r'^include:\s*\[\s*"__init__\.py"\s*\]', config, re.M)
     page = (PAGE / "index.html").read_text(encoding="utf-8")
-    assert 'src="play.js"' in page and 'href="play.css"' in page
-    for name in ("play.js", "play.css", "gymnasium.py", "index.html"):
+    assert 'src="play.js"' in page and 'href="play.css"' in page and 'from "./logic.js"' in SCRIPT
+    for name in ("play.js", "logic.js", "play.css", "gymnasium.py", "index.html"):
         assert (PAGE / name).is_file()
     for name in ("assets/quadcopter.obj", "assets/quadcopter.mtl"):
         assert (ROOT / name).is_file()
@@ -229,6 +245,8 @@ def test_the_page_flies_the_same_game_as_the_window():
             press(app, page, code, down)
         app.frame(1)
         state = json.loads(page.frame(1))
+        assert page.game.env.dyn.position == app.game.env.dyn.position, tick  # the same to the last decimal
+        assert page.game.env.dyn.quat == app.game.env.dyn.quat and page.game.env.dyn.charge == app.game.env.dyn.charge, tick
         assert state["position"] == [round(float(v), 4) for v in app.game.env.dyn.position], tick
         assert state["hud"] == shown["hud"] and state["status"] == list(shown["status"]), tick
         assert state["banner"] == shown["banner"] and state["note"] == shown["note"], tick
@@ -428,9 +446,9 @@ def test_the_address_chooses_the_game():
     state, room = json.loads(page.frame(1)), json.loads(page.room())
     assert room["course"] == 7 and room["terrain"] == "hills" and room["size"][0] == 8.0
     assert state["view"] == "fpv" and state["auto"] and page.game.knows == OWN_MAP and page.game.mode == SPORT
-    asked = re.search(r"function options\(\) \{(.*?)\n\}", SCRIPT, re.S).group(1)
+    asked = re.search(r"export function options\(search\) \{(.*?)\n\}", LOGIC, re.S).group(1)
     for name in ("seed", "room", "knows", "view", "mode", "terrain", "demo"):
-        assert f'"{name}"' in asked
+        assert f'"{name}"' in asked  # (what the page makes of an address is run for real in tests/test_page.py)
 
 
 def test_the_map_an_exploring_autopilot_draws_reaches_the_page():
@@ -468,3 +486,179 @@ def test_the_drones_own_picture_reaches_the_page_when_asked_for():
     page.key("KeyC", True)
     corners = json.loads(page.frame(1))["frustum"]
     assert len(corners) == 4 and all(len(corner) == 3 for corner in corners)
+
+
+# ---------------------------------------------------------------- found by the second audit
+def test_a_demonstration_carries_on_by_itself_when_a_drone_is_lost():
+    """Nobody is at the keys of a demonstration, and a phone has none: it must not wait for R for ever."""
+    page = WebGame(seed=5, demo=True, drones=2)
+    course = page.game.course
+    for _ in range(120):
+        state = json.loads(page.frame(1))
+    assert page.game.state == FLYING
+    page.game.env.dyn.charge = 0.002  # the battery gives out in mid-air
+    for _ in range(600):
+        state = json.loads(page.frame(1))
+        if page.game.state == CRASHED:
+            break
+    assert page.game.state == CRASHED and page.game.drones == 1
+    assert state["banner"].startswith("CRASHED") and state["note"] == "the next drone is on its way"
+    trail, waited = state["trail"], 0
+    while page.game.state == CRASHED:
+        state = json.loads(page.frame(1))
+        waited += 1
+        assert waited < 600
+    assert waited == pytest.approx(web_game.DEMO_WAIT * 60, abs=2)  # long enough to read what happened
+    assert page.game.drones == 1 and state["trail"] == trail + 1 and page.game.env.dyn.charge == 1.0
+    for _ in range(120):
+        page.frame(1)
+    assert page.game.state == FLYING  # and it is flying again
+    page.game.env.dyn.charge = 0.002  # the last drone
+    for _ in range(600):
+        state = json.loads(page.frame(1))
+        if page.game.state == GAME_OVER:
+            break
+    assert page.game.state == GAME_OVER and state["note"] == "the next course is coming up"
+    for _ in range(int(web_game.DEMO_WAIT * 60) + 2):
+        state = json.loads(page.frame(1))
+    assert page.game.course == course + 1 and page.game.drones == 2 and page.game.state != GAME_OVER
+    # A pilot at the keys is left to press R in their own time.
+    mine = WebGame(seed=5, drones=2)
+    mine.key("Space", True)
+    for _ in range(90):
+        mine.frame(1)
+    mine.game.env.dyn.charge = 0.002
+    for _ in range(900):
+        state = json.loads(mine.frame(1))
+    assert mine.game.state == CRASHED and state["note"].startswith("press R")
+
+
+def test_the_big_message_keeps_clear_of_the_lines_above_it_on_the_page_too():
+    from env import rendering
+
+    assert web_game.BANNER_CLEAR == rendering.BANNER_CLEAR  # (the window's number: the page cannot load that file)
+    page = WebGame(seed=5, demo=True, knows="sensors")
+    lowered = set()
+    for _ in range(200):
+        state = json.loads(page.frame(1))
+        assert state["banner_lower"] == max(0, len(state["hud"]) - web_game.BANNER_CLEAR)
+        lowered.add(state["banner_lower"])
+    assert max(lowered) >= 1  # (an autopilot feeling its way writes more lines than the message clears as it is)
+    assert re.search(r"fillText\(state\.banner, cx, 110 \+ 19 \* state\.banner_lower\)", SCRIPT)
+    assert re.search(r"fillText\(state\.note, cx, 142 \+ 19 \* state\.banner_lower\)", SCRIPT)
+
+
+@pytest.mark.parametrize("knows", ["everything", "map", "sensors"])
+def test_whatever_is_pressed_the_page_is_sent_text_a_browser_can_read(knows):
+    """A browser's JSON.parse refuses NaN and Infinity, which Python's json writes without a murmur."""
+    def strict(text: str) -> dict:
+        return json.loads(text, parse_constant=lambda word: pytest.fail(f"{word} in what the page is sent"))
+
+    rng = np.random.default_rng(7)
+    page = WebGame(seed=9, room="small", knows=knows, drones=1, drain=40.0)
+    codes = [*KEYS, "ControlLeft", "Enter"]
+    over = False
+    for frame in range(900):
+        for _ in range(int(rng.integers(0, 3))):
+            page.key(str(rng.choice(codes)), bool(rng.integers(0, 2)))
+        if frame % 7 == 0:
+            page.pointer(bool(rng.integers(0, 2)))
+            page.mouse(float(rng.choice([3.0, -40.0, 1e30, float("nan"), float("inf")])))
+        state = strict(page.frame(int(rng.integers(1, 5))))
+        over = over or state["state"] == GAME_OVER
+        if frame == 450:
+            page.game.env.dyn.charge = 0.0005  # (so that the game is certainly lost once on the way)
+    assert over  # it was lost, R or N was pressed among the rest, and nothing went wrong
+    strict(page.room()), strict(page.setup())
+
+
+def test_i_says_what_it_has_been_set_to_on_the_page_as_in_the_window():
+    """With the autopilot off and no path shown: the line comes up for a few seconds, the same in both."""
+    app, page = window(11), WebGame(seed=11)
+    page.pointer(True)  # (the window catches the mouse as it opens; a page has to be clicked first)
+    shown = {}
+    app.renderer.draw = lambda **said: shown.update(said)
+    app.frame(1)
+    notes = tuple(KNOWS_NOTES.values())
+    assert not any(line.startswith(notes) for line in json.loads(page.frame(1))["hud"])
+    press(app, page, "KeyI")
+    press(app, page, "KeyI", False)
+    for tick in range(int(60 * TOLD_FOR) + 10):
+        app.frame(1)
+        state = json.loads(page.frame(1))
+        assert state["hud"] == shown["hud"], tick
+        if tick < 60 * TOLD_FOR - 10:
+            assert KNOWS_NOTES[OWN_MAP] + "  (I)" in state["hud"], tick
+    assert not any(line.startswith(notes) for line in state["hud"])
+    assert not page.auto and not page.show_path and page.game.knows == app.game.knows == OWN_MAP
+    app.close()
+
+
+def test_one_jerk_of_the_mouse_is_no_more_than_150_pixels_and_letting_go_lets_go_of_the_drag_too():
+    page = WebGame(seed=3)
+    page.pointer(True)
+    page.mouse(1e9)  # (a browser can report a wild jump when the pointer is caught or let go)
+    assert page.mouse_dx == 150.0
+    page.mouse(-1e9)
+    page.mouse(-40.0)
+    assert page.mouse_dx == -40.0
+    page.pointer(False)
+    assert page.mouse_dx == 0.0
+    page.drag(True)  # the right button is down, and then the page loses the keyboard: no button-up will come
+    page.key("KeyW", True)
+    page.let_go()
+    page.mouse(60.0)
+    assert not page.held and not page.dragging and page.mouse_dx == 0.0
+
+
+def test_either_shift_key_comes_down():
+    page = WebGame(seed=3)
+    for code in ("ShiftLeft", "ShiftRight"):
+        page.key(code, True)
+        assert page.controls().up == -1
+        page.key(code, False)
+        assert page.controls().up == 0
+    page.key("Space", True)
+    page.key("ShiftRight", True)  # both at once cancel out, as in the window
+    assert page.controls().up == 0
+
+
+def test_a_slow_browser_turns_the_drone_no_further_for_the_same_move_of_the_mouse():
+    """The mouse's movement is shared out between the ticks of a frame. Handed to every tick whole, a browser
+    flying four ticks a frame would have turned four times as far."""
+    def turned(ticks: int) -> float:
+        page = WebGame(seed=3, noise=False)
+        page.key("Space", True)
+        for _ in range(13):
+            page.frame(8)
+        page.key("Space", False)
+        page.pointer(True)
+        before = json.loads(page.frame(1))["panel"]["euler"][2]
+        page.mouse(100.0)
+        page.frame(ticks)
+        for _ in range(90):
+            after = json.loads(page.frame(1))["panel"]["euler"][2]
+        return math.degrees(after - before)
+
+    one, four = turned(1), turned(4)
+    assert one == pytest.approx(-15.0, abs=1.5)  # 100 pixels at 0.15 degrees a pixel, to the right
+    assert four == pytest.approx(one, abs=0.5)
+
+
+def test_the_page_is_told_when_the_autopilot_only_knows_which_way_the_pad_is():
+    """Kept to its senses the autopilot is not told how far the pad is, and the page's panel must not show it."""
+    feeling = WebGame(seed=5, demo=True, knows="sensors")
+    assert json.loads(feeling.frame(1))["panel"]["direction_only"] is True
+    assert json.loads(WebGame(seed=5, demo=True, knows="map").frame(1))["panel"]["direction_only"] is False
+    mine = WebGame(seed=5, knows="sensors")  # flown by hand, the panel shows the pilot everything
+    assert json.loads(mine.frame(1))["panel"]["direction_only"] is False
+
+
+def test_the_page_is_told_when_the_room_has_changed_and_not_only_when_the_course_has():
+    page = WebGame(seed=5)
+    room = page.room_id()
+    assert page.room_id() == room  # (asking does not change it)
+    page.game.env.world.add_obstacle(1.0, 1.0, 0.0, 1.4, 1.4, 1.0)  # something new in the same course
+    changed = page.room_id()
+    assert changed != room and page.game.course == 5
+    assert len(json.loads(page.room())["boxes"]) == len(page.game.env.world.obstacles)

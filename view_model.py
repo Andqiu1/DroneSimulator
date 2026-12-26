@@ -32,6 +32,7 @@ import pygame
 
 from env.model import QUADCOPTER, Model
 from env.rendering import _UNIT_CIRCLE, BACKGROUND, DIM, TEXT, DronePainter, _Projection, system_scale
+from options import picture, whole
 
 STAND, STAND_EDGE = (27, 35, 52), (52, 64, 92)  # the disc the model stands over
 START = (35.0, 22.0, 2.5)  # where the viewer starts: degrees round, degrees up, and how far off (in model sizes)
@@ -107,8 +108,8 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("model", nargs="?", default=str(QUADCOPTER), help="a Wavefront .obj file (default: the game's drone)")
     parser.add_argument("--sheet", default="", help="save four views of the model to this file, and open no window")
-    parser.add_argument("--max-frames", type=int, default=0, help="quit after this many frames (for testing)")
-    parser.add_argument("--screenshot", default="", help="save the last frame to this file")
+    parser.add_argument("--max-frames", type=whole(0), default=0, help="quit after this many frames (for testing)")
+    parser.add_argument("--screenshot", type=picture, default=None, help="save the last frame to this file")
     args = parser.parse_args()
 
     try:
@@ -174,7 +175,10 @@ def main() -> None:
         if args.max_frames and frames >= args.max_frames:
             running = False
     if args.screenshot:
-        pygame.image.save(screen, args.screenshot)
+        try:
+            pygame.image.save(screen, args.screenshot)
+        except (OSError, pygame.error) as problem:  # a kind of picture pygame cannot write, or a disk that is full
+            print(f"could not save {args.screenshot}: {problem}")
     pygame.quit()
 
 

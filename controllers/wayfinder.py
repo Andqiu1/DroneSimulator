@@ -32,9 +32,9 @@ ringing phone. It works like this:
    where it is.
 
 2. **Only fly where it has looked.** A move is allowed only through air it
-   has seen to be empty, and not within half a metre of anything it has seen
-   to be solid. It flies nose-first, so its camera sees a place before it gets
-   there. To go up it uses the rangefinder on its back, because the camera
+   has seen to be empty, and no nearer than 45 cm to anything it has seen to
+   be solid (40 cm above and below it). It flies nose-first, so its camera
+   sees a place before it gets there. To go up it uses the rangefinder on its back, because the camera
    cannot look up. Whatever that rangefinder touches goes into the sketch as
    well: it is the only way the drone learns what it has flown under.
 
@@ -49,9 +49,11 @@ ringing phone. It works like this:
 
    and takes the best. There is no path: just the next stretch.
 
-4. **Go round things with one hand on the wall.** When the way to the pad is
-   blocked it turns aside, left or right, and from then on it keeps the thing
-   that is in the way on the same hand: at every step it takes the first open
+4. **Go round things with one hand on the wall.** If it can see an opening a
+   little to one side (no more than 60 degrees, and a way that gets it a metre
+   further on than straight ahead does), it simply flies through. Otherwise,
+   when the way to the pad is blocked, it turns aside, left or right, and from
+   then on it keeps the thing that is in the way on the same hand: at every step it takes the first open
    direction it finds, starting from the side the thing is on. So it slides
    along a wall, round its corners and in and out of its dead ends, however
    far from the pad's direction that takes it. (This is how you get out of a
@@ -64,18 +66,25 @@ ringing phone. It works like this:
    would let go too soon: back away from a wall, see open air towards the
    pad, and fly straight back into the same wall, for ever.
 
-   Three more things keep that from taking all day:
+   Five more things keep that from taking all day:
 
    - *A dead end.* If the wall leads it into a corner, it turns back and
      tries the other end of the wall, instead of following the next wall all
      the way round the room. (Once for each pad. If the other end is a dead
      end too, it does go all the way round.)
-   - *Doors are near the floor.* When it is feeling its way along a wall high
-     up, and it has seen that lower down the wall opens sooner, it comes down
-     to its travelling height and carries on from there.
+   - *Doors and windows.* Feeling along a wall, it also feels the wall a
+     metre higher and a metre lower. If it has seen that the wall opens
+     sooner there (a doorway under it, a window over it), it changes height
+     and carries on from there.
+   - *A hand on nothing.* If it has turned right round without getting a
+     metre and a half from where it began, its hand was never on anything.
+     It lets go and looks again, instead of writing that height off.
    - *It remembers where it got past.* Each place where it let go of a wall
      is noted. The next time something is in the way near one of those
      places, that is the way round it tries first.
+   - *It remembers the way back.* Sent back to somewhere it has been (the
+     charging station), it follows its own trail there, cutting the corners
+     it can see across, instead of finding the way all over again.
 
    If it comes right round to where it began, there is no way through at
    that height, and it tries again higher or lower: a wall may have a doorway
@@ -89,7 +98,10 @@ ringing phone. It works like this:
 
 6. **Notice a mistake.** If it lands and the pad is still straight below, the
    pad is *underneath* what it landed on. It takes off again, flies clear,
-   comes down beside it and goes in underneath. And the other way up: if the
+   comes down beside it and goes in underneath. (It works the same thing out
+   without touching down: over the edge of a roof, or kept from going down
+   for three seconds by something just under its propellers, such as a beam
+   beside the pad.) And the other way up: if the
    pad is well above it and something is over its head, the pad is *on top*
    of that thing. It flies straight on until there is open sky over it,
    climbs, and comes back in over the top.
@@ -486,6 +498,7 @@ class Wayfinder:
     OPEN_SKY = 1.5  # ...and there is "open sky" over the drone when there is this much air (m) over it
     W_SHORT = 0.5  # no clear air at all that way (nothing for LONG metres or more)
     LONG = 3.0
+    HELD_UP = 3.0  # s: kept off a pad that is straight below, by something just under it, for this long (all told): the pad is underneath that
     W_TRAIL = 0.35  # ground it has been over already (it adds up: several times over costs more)
     W_NOSE = 0.1  # behind it (it would have to turn right round)
     W_UNSEEN = 0.15  # somewhere it would have to go and look at first
@@ -535,6 +548,9 @@ class Wayfinder:
         self._beneath_since = 0.0
         self._sky_from: np.ndarray | None = None  # where the sky opened over it (None: something is overhead)
         self._adrift = False  # nothing tells it which way to go: straight on, then
+        self._held = False  # the last move asked to go down, and something just below stopped it
+        self._held_for = 0.0  # s: how long that has kept it off the pad (for this goal)
+        self._dt = 0.0  # s: the length of this tick
         self._trail: list[np.ndarray] = []  # the way it has come since it stood somewhere it will want to get back to
         self._retrace = False  # it is following that trail back
         self._aim: int | None = None  # the point of the trail it is making for...
@@ -566,6 +582,7 @@ class Wayfinder:
         self._dead.clear()
         self._shaft = None
         self._no_landing_until = 0.0
+        self._held_for = 0.0
         self._flipped = self.beneath = self._fresh = False
         self._rung_from = self._edge_since = None
         # ``back``: the new goal is the place its trail starts from. It may follow the trail there.
@@ -634,6 +651,7 @@ class Wayfinder:
     # ------------------------------------------------------------------ every tick
     def step(self, s: Senses, dt: float) -> Steer:
         self.time += dt
+        self._dt = dt
         standing = s.feet >= 3
         if not standing:  # (standing still, the flow sensor's jitter is not movement)
             self.position = self.position + np.asarray(s.velocity) * dt
@@ -782,6 +800,17 @@ class Wayfinder:
                     break
         if shut and not wall:
             steer = self._safely(Steer((0.0, 0.0, -0.4), bearing), s)  # lower, then: in underneath
+        # The pad is straight down and it may not go down, for something just under its propellers (a
+        # beam beside the pad, the edge of a roof): the pad is underneath that. Its feet will never get
+        # there to find out, so after a few seconds of this it takes it that they have.
+        if self._held and math.atan2(gz, flat) < -self.OVER:
+            self._held_for += self._dt
+            if self._held_for > self.HELD_UP:
+                self.under, self._under_since, self._held_for = True, self.time, 0.0
+                self._not_here = float(here[2]) - self.drop - 0.2
+                self.landing = False
+                memory.forget_the_trail()
+                return self._say(Steer((0.0, 0.0, 0.0), bearing), "flying")
         # And if it is getting nowhere at all, it gives up coming down for a while and goes round instead.
         # (Sooner, and for longer, in front of a wall: a pad just the other side of one, seen from
         # high up, looks "almost straight below" as well.)
@@ -1165,6 +1194,7 @@ class Wayfinder:
         memory, here = self.memory, self.position
         v = np.asarray(steer.velocity, dtype=float)
         flat = math.hypot(v[0], v[1])
+        self._held = False
         if flat > 0.05:
             # Sideways: never nearer to a seen surface than ``tight`` (and never into air it has not looked at).
             # (Where it likes to fly is for ``_choose`` to say. Were this to stop it for being nearer to
@@ -1187,6 +1217,7 @@ class Wayfinder:
             feet = (here[0], here[1], here[2] - self.drop - 0.2)
             if memory.state(feet)[2]:
                 v[2], steer.land = 0.0, False
+                self._held = True
         # And if it is already drifting towards something, stop.
         moving = np.asarray(s.velocity, dtype=float)
         moving[2] = 0.0

@@ -206,8 +206,18 @@ def test_a_taught_network_is_saved_ready_to_practise(tmp_path, monkeypatch, caps
          "--epochs", "1", "--n-envs", "1"],
     )  # fmt: skip
     teach.main()
-    assert "round 1: the student flew 160 steps" in capsys.readouterr().out and (tmp_path / "more_latest.zip").exists()
+    out = capsys.readouterr().out
+    assert "round 1: the student flew 160 steps" in out and (tmp_path / "more_latest.zip").exists()
+    assert "already there" not in out
     assert reward_stats_file(str(tmp_path / "more_latest.zip")).exists()
+
+    # A name that has been used before: the run says what it is about to replace.
+    monkeypatch.setattr(
+        "sys.argv",
+        ["teach.py", "--student", LESSON_5, "--run-name", "more", "--rounds", "1", "--steps", "160", "--epochs", "1", "--n-envs", "1"],
+    )
+    teach.main()
+    assert "more_latest.zip is already there. This run will replace it" in capsys.readouterr().out
 
 
 def test_the_hover_throttle_the_teacher_works_from_is_the_networks_own():
@@ -373,3 +383,33 @@ def test_the_landing_teacher_can_be_scored_without_teaching_anything(monkeypatch
 def test_each_lesson_saves_under_a_name_of_its_own_unless_told_otherwise():
     """Both used to be saved as "taught": teaching landing without a --run-name wrote over lesson 6's network."""
     assert teach.default_run_name("battery") == "taught" and teach.default_run_name("landing") == "land"
+
+
+@pytest.mark.parametrize(
+    "arguments, says",
+    [
+        (["--rounds", "-1"], "1 or more"), (["--rounds", "0"], "1 or more"), (["--steps", "0"], "1 or more"),
+        (["--epochs", "0"], "1 or more"), (["--n-envs", "0"], "1 or more"), (["--lr", "-1"], "more than 0"),
+        (["--seed", "-1"], "0 or more"), (["--try-teacher", "-1"], "0 or more"), (["--turning", "7"], "1 or less"),
+        (["--landing", "1.5"], "1 or less"), (["--low-battery", "0"], "more than 0"),
+        (["--teacher", "no_such_teacher.zip"], "no file called"), (["--run-name", "a/b"], "will not do as a name"),
+    ],
+)  # fmt: skip
+def test_teaching_turns_down_options_that_make_no_sense(arguments, says, tmp_path, monkeypatch, capsys):
+    """--rounds -1 used to save the student untaught, as if it had been taught; --steps 0 and --n-envs 0 ended in
+    errors from deep inside; --try-teacher -1 printed the headings of a table and nothing under them."""
+    student = tmp_path / "student.zip"
+    student.write_bytes(b"")  # (it only has to be there: nothing gets as far as opening it)
+    monkeypatch.setattr(teach, "CHECKPOINTS", tmp_path / "checkpoints")
+    monkeypatch.setattr("sys.argv", ["teach.py", "--student", str(student), *arguments])
+    with pytest.raises(SystemExit) as stopped:
+        teach.main()
+    assert stopped.value.code == 2 and says in capsys.readouterr().err
+    assert not (tmp_path / "checkpoints").exists()
+
+
+def test_teaching_needs_a_student_that_is_there(monkeypatch, capsys):
+    monkeypatch.setattr("sys.argv", ["teach.py", "--student", "checkpoints/no_such_student"])
+    with pytest.raises(SystemExit) as stopped:
+        teach.main()
+    assert stopped.value.code == 2 and "there is no file called checkpoints/no_such_student" in capsys.readouterr().err

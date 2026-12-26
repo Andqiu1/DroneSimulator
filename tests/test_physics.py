@@ -276,6 +276,17 @@ def test_dead_battery_means_no_thrust():
     assert sum(dyn.thrust) == pytest.approx(0.0, abs=1e-3)
 
 
+def test_the_charge_never_reads_less_than_empty():
+    """In the step that used the last of it, it used to read a hair under zero."""
+    dyn = DroneDynamics(battery=BatteryParams(drain_scale=700.0))
+    dyn.reset(START)
+    lowest = 1.0
+    for _ in range(600):
+        dyn.step((1.0,) * 4, 1.0 / 240.0)
+        lowest = min(lowest, dyn.charge)
+    assert lowest == 0.0 and dyn.charge == 0.0
+
+
 def test_simulation_is_deterministic():
     a, b = DroneDynamics(), DroneDynamics()
     for dyn in (a, b):

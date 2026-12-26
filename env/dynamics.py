@@ -364,7 +364,8 @@ class DroneDynamics:
             return
         self.power = self._power_coeff * sum(t**1.5 for t in self.thrust) + b.avionics_power
         self.current = self.power / max(self.voltage, 1.0)
-        self.charge -= b.drain_scale * self.current * dt / 3600.0 / b.capacity_ah
+        # (Never below empty, not even for the one step in which the last of it is used.)
+        self.charge = max(0.0, self.charge - b.drain_scale * self.current * dt / 3600.0 / b.capacity_ah)
         self.voltage = self._open_circuit_voltage() - self.current * b.internal_resistance
 
     def _find_the_ground(self) -> None:

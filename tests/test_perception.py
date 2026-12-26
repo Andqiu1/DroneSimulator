@@ -284,6 +284,7 @@ def explore(env, goal, seconds=25.0):
     navigator = Navigator(env, mapper=Mapper(env), lookahead=1.0)
     navigator.mapper.look(env.readings)
     navigator.go_to(goal)
+    navigator.flown = []  # (for the tests: where the drone has been)
     pilot = PidPilot(env)
     closest = math.inf
     for _ in range(int(seconds * 60)):
@@ -294,6 +295,7 @@ def explore(env, goal, seconds=25.0):
         _, _, terminated, _, info = env.step(pilot.act(env.observe(), env))
         assert not terminated, f"crashed: {info['crash']}"
         closest = min(closest, clearance(env))
+        navigator.flown.append(tuple(env.dyn.position))
         if (navigator.arrived or navigator.gave_up) and np.linalg.norm(env.dyn.velocity) < 0.1:
             break
     return navigator, closest
@@ -319,7 +321,10 @@ def test_an_exploring_drone_finds_the_wall_and_the_way_round_it():
     assert navigator.arrived and math.dist(env.dyn.position, goal) < 0.2
     assert navigator.plans >= 2  # the first plan had to be thrown away
     assert closest > 0.15  # it never came close to hitting anything
-    assert max(p[1] for p in navigator.path) > 4.5 or env.dyn.y < 2.0  # the final path came through the gap
+    # It went round by the gap at the far side of the room, and nowhere through the wall. (This used to be
+    # "... or the drone is at the goal", which the line above had already made sure of.)
+    crossing = [p for p in navigator.flown if WALL[0] - 0.3 <= p[0] <= WALL[3] + 0.3]
+    assert crossing and min(p[1] for p in crossing) > WALL[4] + 0.2
     assert distance_to_box(cube_centres(navigator.mapper), WALL).max() < 0.3  # and the wall is on its map
 
 

@@ -414,14 +414,18 @@ def test_the_helper_does_not_outlive_a_game_that_is_killed(tmp_path):
         "import sys, time\n"
         "from env.rendering import Helper\n"
         "helper = Helper((0.0, 0.0, 0.0))\n"
-        "while not helper.ready: time.sleep(0.02)\n"
+        "began = time.time()\n"
+        "while not helper.ready and time.time() - began < 60.0: time.sleep(0.02)\n"
+        "if not helper.ready: sys.exit(3)\n"  # (it used to wait for ever, and this test with it)
         "print(helper._process.pid, flush=True)\n"
         "time.sleep(600)\n"
     )
     quiet = dict(os.environ, PYGAME_HIDE_SUPPORT_PROMPT="1", SDL_VIDEODRIVER="dummy")
     parent = subprocess.Popen([sys.executable, "-c", code], cwd=str(Path(play_manual.__file__).resolve().parent), env=quiet, stdout=subprocess.PIPE, text=True)  # fmt: skip
     try:
-        pid = int(parent.stdout.readline())
+        line = parent.stdout.readline()
+        assert line.strip(), "the helper never started"
+        pid = int(line)
         assert _is_running(pid)
     finally:
         parent.kill()

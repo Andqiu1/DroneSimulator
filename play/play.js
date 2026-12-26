@@ -15,6 +15,7 @@ import { MTLLoader } from "three/addons/loaders/MTLLoader.js";
 import { Line2 } from "three/addons/lines/Line2.js";
 import { LineGeometry } from "three/addons/lines/LineGeometry.js";
 import { LineMaterial } from "three/addons/lines/LineMaterial.js";
+import { BUILT, FLOOR, Pace, asks, options, square } from "./logic.js"; // (what can be checked without a browser)
 
 const PYODIDE = "https://cdn.jsdelivr.net/pyodide/v0.27.8/full/";
 const ROOT = new URL("../", import.meta.url); // the top of the repository, as the web server serves it
@@ -99,9 +100,14 @@ function step(name) {
 function problem(error) {
   failed = true;
   console.error(error);
-  const text = String(error && error.message ? error.message : error);
+  const lines = String(error && error.message ? error.message : error).trim().split("\n");
+  // Python's complaint ends with the line that says what was wrong ("room must be one of ..."); the lines
+  // before it say where in the code, which is for the console.
+  const text = lines[0].startsWith("Traceback")
+    ? lines[lines.length - 1].replace(/^ValueError: /, "")
+    : lines.slice(-6).join("\n");
   $("problem").hidden = false;
-  $("problem").textContent = "Something went wrong:\n" + text.split("\n").slice(-6).join("\n");
+  $("problem").textContent = "Something went wrong:\n" + text;
   $("loading").hidden = false;
   $("loading").style.display = "";
   $("start").hidden = true;
@@ -111,16 +117,6 @@ async function fetchText(url) {
   const response = await fetch(url, { cache: "no-cache" });
   if (!response.ok) throw new Error(`could not load ${url} (${response.status})`);
   return response.text();
-}
-
-/** What the address asks for: ?seed=7&room=small&knows=map&view=first&mode=sport&terrain=hills&demo=1 */
-function options() {
-  const asked = new URLSearchParams(location.search), out = {};
-  if (asked.has("seed") && /^\d{1,9}$/.test(asked.get("seed"))) out.seed = Number(asked.get("seed"));
-  for (const name of ["room", "knows", "view", "mode"]) if (asked.has(name)) out[name] = asked.get(name);
-  if (asked.has("terrain")) out.terrain_kind = asked.get("terrain");
-  if (["1", "true", "yes"].includes(asked.get("demo"))) out.demo = true;
-  return out;
 }
 
 /** ?bench=1 in the address: how long this computer takes to fly one tick, measured over 300 of them, nothing drawn. */
@@ -134,6 +130,13 @@ function measure() {
 }
 
 async function boot() {
+  if (!renderer) {
+    throw new Error(
+      "this browser could not start WebGL, which draws the room. 3D graphics may be switched off in its settings, " +
+      "or the browser or the graphics driver may be too old.\n(" + String(noGraphics && noGraphics.message || noGraphics) + ")",
+    );
+  }
+  const wanted = options(location.search); // (a mistake in the address is said before anything is fetched)
   fit();
   step("python");
   const sources = Promise.all(SOURCES.map((path) => fetchText(new URL(path, ROOT))));
@@ -155,25 +158,32 @@ async function boot() {
   step("start");
   await new Promise((done) => setTimeout(done, 0)); // (let the page show the step before Python takes over)
   pyodide.runPython('import sys\nsys.path.insert(0, "/sim")\nimport web_game');
-  const game = pyodide.pyimport("web_game").WebGame.callKwargs(options());
+  const game = pyodide.pyimport("web_game").WebGame.callKwargs(wanted);
   py = {
     frame: game.frame, key: game.key, mouse: game.mouse, pointer: game.pointer, drag: game.drag,
     letGo: game.let_go, room: game.room, demo: game.demo,
   };
   setup = JSON.parse(game.setup());
   C = setup.colours;
-  if (new URLSearchParams(location.search).has("bench")) measure();
+  if (asks(location.search, "bench")) measure();
   buildScene(loaded);
   listen();
+  step("flying"); // (every step done)
   $("loading").style.display = "none";
   $("start").hidden = py.demo;
+  pace = new Pace(setup.tick, performance.now());
   requestAnimationFrame(loop);
 }
 
 // ---------------------------------------------------------------------------------------------- the scene
 THREE.Object3D.DEFAULT_UP.set(0, 0, 1); // the simulator's axes: x east, y north, z up
-const renderer = new THREE.WebGLRenderer({ canvas: sceneCanvas, antialias: true, powerPreference: "high-performance" });
-renderer.autoClear = false;
+let renderer = null, noGraphics = null;
+try {
+  renderer = new THREE.WebGLRenderer({ canvas: sceneCanvas, antialias: true, powerPreference: "high-performance" });
+  renderer.autoClear = false;
+} catch (error) {
+  noGraphics = error; // (boot() says so, where the page's problems are shown)
+}
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(60, VIEW_W / VIEW_H, 0.04, 200);
 const lensCamera = new THREE.PerspectiveCamera(100, 1, 0.03, 200);
@@ -706,20 +716,25 @@ function drawVisor(state) {
   const top = state.view === "room" ? 210 : 10; // in the room view the close-up sits in this corner
   state.status.forEach((line, i) => words(hud, line, VIEW_W - 14, top + 24 * i, TEXT, 19, true, "right"));
   const last = state.footer.length - 1;
+  // A dark strip behind the list of keys: it is often in front of a brightly lit box, and could not be read.
+  hud.font = `13px ${FONT}`;
+  const widest = Math.max(0, ...state.footer.map((line) => hud.measureText(line).width));
+  hud.fillStyle = "rgba(13, 17, 26, 0.62)";
+  hud.fillRect(6, VIEW_H - 25 - 16 * last, widest + 12, 16 * (last + 1) + 8);
   state.footer.forEach((line, i) => words(hud, line, 12, VIEW_H - 20 - 16 * (last - i), css(C.DIM), 13));
   if (state.banner) {
     hud.textBaseline = "middle";
     hud.font = `bold 30px ${FONT}`;
     hud.fillStyle = css(state.banner_colour);
     hud.textAlign = "center";
-    hud.fillText(state.banner, cx, 110);
+    hud.fillText(state.banner, cx, 110 + 19 * state.banner_lower);
   }
   if (state.note) {
     hud.textBaseline = "middle";
     hud.font = `15px ${FONT}`;
     hud.fillStyle = css(state.note_colour);
     hud.textAlign = "center";
-    hud.fillText(state.note, cx, 142);
+    hud.fillText(state.note, cx, 142 + 19 * state.banner_lower);
   }
 }
 
@@ -785,10 +800,10 @@ function drawMap(x, y, width, height, state) {
     const heights = mapDrawn.heights_bytes, seen = mapDrawn.seen_bytes, side = cell * k + 1;
     for (let i = 0; i < nx; i++) {
       for (let j = 0; j < ny; j++) {
-        const at = i * ny + j;
-        if (!seen[at] && !heights[at]) continue; // (seen, and nothing there: the floor)
+        const at = i * ny + j, kind = square(seen[at], heights[at]);
+        if (kind === FLOOR) continue; // (looked at, and nothing there)
         // Fog: the parts of the room the camera has not looked at yet. Orange: what it has found, by height.
-        panel.fillStyle = heights[at] ? orange(heights[at] / 255) : css(C.FOG);
+        panel.fillStyle = kind === BUILT ? orange(heights[at] / 255) : css(C.FOG);
         const [sx, sy] = spot(i * cell, (j + 1) * cell);
         panel.fillRect(sx, sy, side, side);
       }
@@ -1003,47 +1018,51 @@ const GAME_KEYS = new Set([
   "KeyC", "KeyX", "KeyH", "KeyM", "BracketLeft", "BracketRight",
 ]);
 
+/** What the page does when something happens (a key, the mouse). Python runs in here too (N builds a room), so
+ *  a problem is shown to the player like one in a frame, not left in a console nobody is looking at. */
+function when(target, name, act) {
+  target.addEventListener(name, (event) => {
+    if (failed) return;
+    try {
+      act(event);
+    } catch (error) {
+      problem(error);
+    }
+  });
+}
+
 function listen() {
   window.addEventListener("resize", fit);
-  window.addEventListener("keydown", (event) => {
-    if (failed || event.ctrlKey || event.metaKey || event.altKey || !GAME_KEYS.has(event.code)) return;
+  when(window, "keydown", (event) => {
+    if (event.ctrlKey || event.metaKey || event.altKey || !GAME_KEYS.has(event.code)) return;
     event.preventDefault(); // (SPACE and the arrows would scroll the page)
     $("start").hidden = true;
     if (event.repeat) return;
     if (event.code === "KeyM") catchMouse(document.pointerLockElement !== stage);
     else py.key(event.code, true);
   });
-  window.addEventListener("keyup", (event) => { if (!failed && GAME_KEYS.has(event.code)) py.key(event.code, false); });
-  window.addEventListener("blur", () => { if (!failed) py.letGo(); });
-  document.addEventListener("visibilitychange", () => { if (!failed && document.hidden) py.letGo(); });
-  document.addEventListener("pointerlockchange", () => { if (!failed) py.pointer(document.pointerLockElement === stage); });
+  when(window, "keyup", (event) => { if (GAME_KEYS.has(event.code)) py.key(event.code, false); });
+  when(window, "blur", () => py.letGo());
+  when(document, "visibilitychange", () => { if (document.hidden) py.letGo(); });
+  when(document, "pointerlockchange", () => py.pointer(document.pointerLockElement === stage));
   stage.addEventListener("contextmenu", (event) => event.preventDefault());
-  stage.addEventListener("mousedown", (event) => {
-    if (failed) return;
+  when(stage, "mousedown", (event) => {
     $("start").hidden = true;
     if (event.button === 0) catchMouse(true);
     else if (event.button === 2) py.drag(true);
   });
-  window.addEventListener("mouseup", (event) => { if (!failed && event.button === 2) py.drag(false); });
-  window.addEventListener("mousemove", (event) => { if (!failed && event.movementX) py.mouse(event.movementX); });
+  when(window, "mouseup", (event) => { if (event.button === 2) py.drag(false); });
+  when(window, "mousemove", (event) => { if (event.movementX) py.mouse(event.movementX); });
 }
 
-let last = performance.now(), owed = 0, panelDue = true;
-let spentPython = 0, spentDrawing = 0, counted = 0, flownTicks = 0, since = performance.now();
+let pace = null, panelDue = true; // (pace: how many ticks each frame flies, and how the page is keeping up)
 
 function loop(now) {
   if (failed) return;
   requestAnimationFrame(loop);
   if (fitted !== sized()) fit(); // (a window can change size without saying so: a phone turned, a page zoomed)
-  // Normally one tick of the game per frame. On a screen that shows more than 60 frames a second some frames
-  // have nothing new to show; on a computer that cannot keep up, a frame flies two to four ticks, so that the
-  // drone still flies at its real speed instead of in slow motion.
-  const tick = setup.tick;
-  owed = Math.min(0.1, owed + (now - last) / 1000);
-  last = now;
-  const ticks = Math.min(4, Math.floor(owed / tick + 0.5));
+  const ticks = pace.due(now); // one as a rule; none on a fast screen's spare frames; up to four on a slow computer
   if (ticks < 1) return;
-  owed = Math.max(-tick, owed - ticks * tick);
   try {
     const began = performance.now();
     const state = JSON.parse(py.frame(ticks));
@@ -1070,19 +1089,8 @@ function loop(now) {
       drawPanel(state);
       panelDue = false;
     }
-    spentPython += (flown - began) / ticks;
-    spentDrawing += performance.now() - flown;
-    flownTicks += ticks;
-    if (++counted === 60) {
-      // How the page is keeping up. The game's clock only moves when Python flies a tick, so a computer that
-      // cannot fly sixty of them a second shows the game in slow motion: say so, instead of leaving it a puzzle.
-      const seconds = (now - since) / 1000, fps = counted / seconds;
-      const pace = Math.min(1, (flownTicks * setup.tick) / seconds);
-      const slow = pace < 0.93 ? ` · the game is running at ${Math.round(100 * pace)}% of its real speed on this computer` : "";
-      $("speed").textContent = `Python ${(spentPython / counted).toFixed(1)} ms a tick · drawing ${(spentDrawing / counted).toFixed(1)} ms · ${fps.toFixed(0)} frames a second${slow}${measured}`;
-      spentPython = spentDrawing = counted = flownTicks = 0;
-      since = now;
-    }
+    const keepingUp = pace.spent(now, ticks, flown - began, performance.now() - flown);
+    if (keepingUp) $("speed").textContent = keepingUp + measured;
   } catch (error) {
     problem(error);
   }

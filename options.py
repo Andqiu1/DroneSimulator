@@ -9,10 +9,11 @@ from __future__ import annotations
 
 import argparse
 import math
+import os
 
 
-def whole(least: int = 0):
-    """A whole number, ``least`` or more."""
+def whole(least: int = 0, most: int | None = None):
+    """A whole number, ``least`` or more (and ``most`` or less, if that is given)."""
 
     def read(text: str) -> int:
         try:
@@ -21,9 +22,28 @@ def whole(least: int = 0):
             raise argparse.ArgumentTypeError(f"{text!r} is not a whole number") from None
         if value < least:
             raise argparse.ArgumentTypeError(f"{value} will not do: it has to be {least} or more")
+        if most is not None and value > most:
+            raise argparse.ArgumentTypeError(f"{value} will not do: it has to be {most} or less")
         return value
 
     return read
+
+
+SEED = whole(0, 2**32 - 1)  # what the random number generators will take as a seed
+
+
+def run_name(text: str) -> str:
+    """A name for a run: it becomes part of a file's name, so it must be a plain word, not a path."""
+    if not text or not all(c.isalnum() or c in "_-." for c in text) or text.startswith("."):
+        raise argparse.ArgumentTypeError(f"{text!r} will not do as a name: letters, digits, _ and - only")
+    return text
+
+
+def saved_network(text: str) -> str:
+    """The path of a saved network (.zip, with or without the ending). It has to be there."""
+    if not text or not any(os.path.isfile(text + ending) for ending in ("", ".zip")):
+        raise argparse.ArgumentTypeError(f"there is no file called {text}")
+    return text
 
 
 def number(least: float | None = None, most: float | None = None, above: float | None = None):
@@ -45,3 +65,16 @@ def number(least: float | None = None, most: float | None = None, above: float |
         return value
 
     return read
+
+
+SCALE = number(least=0.5, most=4.0)  # how big a window is drawn: 1 = 1240 x 680, 4 = 4960 x 2720
+
+
+def picture(text: str) -> str:
+    """A file to save a picture to. Its folder has to be there: found out now, not after the whole flight."""
+    folder = os.path.dirname(os.path.abspath(text))
+    if not text or os.path.isdir(text):
+        raise argparse.ArgumentTypeError(f"{text!r} is not the name of a file")
+    if not os.path.isdir(folder):
+        raise argparse.ArgumentTypeError(f"there is no folder called {folder}")
+    return text

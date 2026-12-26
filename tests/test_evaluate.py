@@ -671,6 +671,12 @@ def test_a_whole_battery_flight_too_short_to_measure_says_so(capsys):
         (["--pid", "--charging", "--land"], "choose one of --charging, --land"),
         (["--pid", "--mission", "--turn", "--knock", "--episodes", "1"], "choose one of"),
         (["--pid", "--knock", "--wind", "4", "--episodes", "1"], "still air"),
+        (["--pid", "--whole-battery", "--wind", "4"], "still air"),
+        (["--pid", "--land", "--episodes", "1", "--spawn-radius", "1"], "are for scoring a hover, not for --land"),
+        (["--pid", "--mission", "--episodes", "1", "--spawn-speed", "2"], "are for scoring a hover, not for --mission"),
+        (["--pid", "--spawn-speed", "2"], "add --episodes"),
+        (["--pid", "--scale", "50"], "4 or less"),
+        (["--pid", "--screenshot", "no/such/folder/shot.png"], "no folder called"),
         (["--pid", "--turn"], "--episodes"),
         (["--pid", "--episodes", "-1"], "0 or more"),
         (["--pid", "--episodes", "1", "--seed", "-1"], "0 or more"),
@@ -754,9 +760,19 @@ def test_a_working_day_with_nowhere_left_to_go_waits_and_the_station_is_kept_cle
         if terminated:
             break
     assert dropped > 40
-    assert not rounds._next_place() or rounds.navigator.follower is not None  # with nowhere to go, it says so
+    # With nowhere left to go it waits where it is, and looks again in a while. (This used to assert something
+    # that could not be false.) Nowhere at all: no place in the room has room to stop in.
+    rounds._roomy = lambda place: False
+    rounds.state = "working"
     rounds._set_off()
+    now = env.steps * env.dt
+    assert rounds._waiting_since == now and not rounds._next_place()
+    visits = rounds.visits
+    assert rounds.update() == "working" and rounds._waiting_since == now and rounds.visits == visits  # still waiting
+    del rounds._roomy  # room again (the real test of a place is back)
+    rounds._waiting_since = now - rounds.LOOK_AGAIN - 0.1  # ...and it has waited long enough to look again
     rounds.update()
+    assert rounds._waiting_since is None or rounds._waiting_since == now  # it looked: somewhere to go, or nowhere still
 
 
 def test_n_while_it_says_arrived_is_the_next_course_and_not_the_one_after(monkeypatch, capsys):
@@ -789,3 +805,23 @@ def test_n_while_it_says_arrived_is_the_next_course_and_not_the_one_after(monkey
     capsys.readouterr()
     assert pressed and flown == [7, 8]  # (it used to go from 7 to 9)
 
+
+def test_a_watched_landing_and_a_watched_hover_start_with_the_charge_that_was_asked_for(monkeypatch):
+    """--charge used to be dropped unless --episodes was given: asked for 90%, a watched landing started at 30%."""
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    rooms = []
+
+    class Kept(DroneEnv):  # (every simulator that is made, so that the one that was flown can be looked at afterwards)
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            rooms.append(self)
+
+    monkeypatch.setattr(evaluate, "DroneEnv", Kept)
+    for arguments, charge in (
+        (["--land", "--charge", "0.9"], 0.9), (["--land"], 0.3), (["--charge", "0.5"], 0.5), ([], 1.0),
+    ):  # fmt: skip
+        del rooms[:]
+        monkeypatch.setattr("sys.argv", ["evaluate.py", "--pid", "--seed", "3", "--max-frames", "2", *arguments])
+        evaluate.main()
+        flown = max(rooms, key=lambda env: env.dyn.time)
+        assert flown.dyn.time > 0.0 and flown.dyn.charge == pytest.approx(charge, abs=0.005), arguments

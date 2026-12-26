@@ -1,7 +1,8 @@
 """The arena: a room with box-shaped obstacles, collision tests and ray casting.
 
-Coordinates are metres. The room spans x 0..8 (east), y 0..6 (north) and
-z 0..4 (up); the floor is z = 0.
+Coordinates are metres. Left to itself the room spans x 0..8 (east), y 0..6
+(north) and z 0..4 (up), which is the room the networks practise in; the
+game's big room is 16 x 12 x 5 (``World(size)``). The floor is z = 0.
 """
 
 from __future__ import annotations

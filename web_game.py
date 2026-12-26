@@ -25,7 +25,10 @@ import numpy as np
 
 from env import palette, terrain
 from env.drone_env import CHARGE_SECONDS, CHARGER_RADIUS, ROOMS
-from game import AWARE, DRAIN, EASY, FLYING, HOME_PAD, KNOWS, KNOWS_NOTES, KNOWS_WORDS, MODE_NOTES, MOUSE_TURN, PAD_RADIUS, SPORT, Controls, Game  # fmt: skip
+from game import (
+    AWARE, CRASHED, DRAIN, EASY, FLYING, GAME_OVER, HOME_PAD, KNOWS, KNOWS_NOTES, KNOWS_WORDS, MODE_NOTES, MOUSE_TURN,
+    PAD_RADIUS, SPORT, TOLD_FOR, Controls, Game,
+)  # fmt: skip
 
 CHASE, FPV, ROOM = "chase", "fpv", "room"  # (the same words as env/rendering.py, which needs pygame and is not loaded here)
 VIEW_NAMES = {ROOM: "room view", CHASE: "third person", FPV: "first person"}
@@ -38,10 +41,12 @@ FLIGHT_KEYS = (
 )  # fmt: skip
 HELP = (
     "MOUSE turn   W/S forward/back   A/D left/right   SPACE up   SHIFT down   Q/E turn   M free the mouse",
-    "V first/third person   B room view   1 easy  2 sport   R back to pad   N next course   K knock",
+    "V first/third person   B room view ([ ] walk round)   1 easy  2 sport   R back to pad   N next course   K knock",
     "F autopilot   I what it knows (everything / own map / sensors only)   P show the path   H hide these lines",
     f"C what the camera sees   X the camera's own 32 x 32 picture   yellow pad: recharge in {CHARGE_SECONDS:.0f} s",
 )
+BANNER_CLEAR = 4  # lines at the top left that the big message clears as it is (env/rendering.py has the same number)
+DEMO_WAIT = 4.0  # seconds a demonstration leaves a crash on the screen before it carries on by itself
 PANEL_EVERY = 3  # the drone's own camera picture is sent with every third frame (20 times a second)
 MAP_EVERY = 12  # the map an exploring autopilot has drawn is sent five times a second
 
@@ -85,6 +90,7 @@ class WebGame:
         self.demo = demo  # the computer flies, and cannot be interrupted
         self.auto = demo  # the autopilot is flying (F)
         self.show_path = demo  # draw the planned path to the pad (P)
+        self.told = 0.0  # s: how much longer the line saying what the autopilot may know stays up after I
         self.view = VIEW_WORDS[view]
         self.show_frustum = False  # C: lines from the lens to the corners of what the camera sees
         self.sharp_camera = True  # X: the panel shows the view from the lens, or the drone's own 32 x 32 picture
@@ -97,6 +103,7 @@ class WebGame:
         self.held: set[str] = set()  # the keys that are down right now
         self.frames = 0
         self.trail = 0  # goes up when the drone is put back on its pad: the page forgets the trail it has drawn
+        self.waited = 0.0  # a demonstration: seconds since the drone was lost (see _carry_on)
 
     # ------------------------------------------------------------------ what the pilot does
     def key(self, code: str, down: bool) -> None:
@@ -128,6 +135,7 @@ class WebGame:
             self.show_path = self.show_path or self.auto
         elif code == "KeyI":
             game.set_knows(KNOWS[(KNOWS.index(game.knows) + 1) % len(KNOWS)])
+            self.told = TOLD_FOR  # (with the autopilot off and no path shown, nothing else would say so)
         elif code == "KeyP":
             self.show_path = not self.show_path
         elif code == "KeyC":
@@ -188,9 +196,29 @@ class WebGame:
                     game.autopilot.refresh()  # keep the yellow line leading from the drone to the pad
             game.update(pilot)
         self.mouse_dx = 0.0  # the mouse only steers for as long as it keeps moving
+        self.told = max(0.0, self.told - ticks * game.env.dt)
+        if self.demo:
+            self._carry_on(ticks * game.env.dt)
         state = self.state()
         self.frames += 1
         return json.dumps(state, separators=(",", ":"))
+
+    def _carry_on(self, seconds: float) -> None:
+        """A demonstration has nobody at the keys, and on a phone there are none to press.
+
+        So it does not wait for R after a crash: a few seconds later it brings
+        out the next drone by itself, and after the last drone it starts a
+        new game on the next course.
+        """
+        game = self.game
+        if game.state not in (CRASHED, GAME_OVER):
+            self.waited = 0.0
+            return
+        self.waited += seconds
+        if self.waited >= DEMO_WAIT:
+            self.waited = 0.0
+            game.new_game() if game.state == GAME_OVER else game.respawn()
+            self.trail += 1
 
     def wants_pictures(self) -> bool:
         """Is anything looking at the drone's own camera pictures?
@@ -214,8 +242,9 @@ class WebGame:
             hud.append("AUTOPILOT" + ("" if self.demo else " (any flight key takes over)"))
         elif not self.demo:
             hud.append("mouse steers (M frees it)" if self.mouse_look else "click to steer with the mouse")
-        if self.auto or self.show_path:
+        if self.auto or self.show_path or self.told > 0.0:
             hud.append(KNOWS_NOTES[game.knows] + ("" if self.demo else "  (I)"))
+        if self.auto or self.show_path:
             if game.autopilot.lost:
                 hud.append("no way found yet: looking again")
             if self.auto and game.autopilot.feeling and game.autopilot.finder and game.state == FLYING:
@@ -227,6 +256,9 @@ class WebGame:
         game, env = self.game, self.game.env
         dyn, world = env.dyn, env.world
         headline, note, colour = game.banner()
+        if self.demo and game.state in (CRASHED, GAME_OVER):  # (nobody is there to press R: see _carry_on)
+            note = "the next course is coming up" if game.state == GAME_OVER else "the next drone is on its way"
+        hud = self.hud()
         lens, basis = env.sensors.camera_pose(dyn)
         state = {
             "frame": self.frames,
@@ -245,13 +277,14 @@ class WebGame:
             "state": game.state,
             "mode": game.mode,
             "auto": self.auto,
-            "hud": self.hud(),
+            "hud": hud,
             "status": [
                 f"SCORE {game.score}", f"DRONES {game.drones}",
                 f"BATTERY {round(100 * max(0.0, dyn.charge))}%", f"BEST {game.best}",
             ],  # fmt: skip
             "footer": list(HELP) if self.show_help else ["H  show the keys"],
             "banner": headline or None,
+            "banner_lower": max(0, len(hud) - BANNER_CLEAR),  # lines the big message moves down, to clear the ones above it
             "banner_colour": list(colour),
             "note": note or None,
             "note_colour": list(palette.TEXT if headline else colour),  # a note with no headline over it takes the colour

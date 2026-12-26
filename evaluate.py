@@ -19,7 +19,8 @@ Harder tests, for the later lessons (add them to the scoring line):
     --turn                                 told to face a new heading, then to look right round: does it turn on the spot?
     --knock                                knocked hard in mid-hover: how soon is it back on its target?
     --charge 0.5                           the battery starts half used: the same throttle lifts less
-                                           (scoring a hover; and with --land, the charge it lands with: 0.3 if left out)
+                                           (a hover, scored or watched; and with --land, the charge it lands with:
+                                           0.3 if left out)
     --land                                 sent to land on a charging station, stand on it until the battery is full,
                                            and take off again. Without --episodes: watch it (L = land / take off)
     --charging                             a working day: fly from place to place round a seeded course, and go and
@@ -30,7 +31,8 @@ Harder tests, for the later lessons (add them to the scoring line):
     --blind                                one more row in the table: the same network with its camera picture
                                            blacked out (nothing in its lessons needs the picture)
     One test at a time: of --mission, --land, --charging, --turn, --knock and --whole-battery, choose one.
-    --turn and --knock are scored (--episodes) and flown in still air; --charge goes with a hover or --land.
+    --turn and --knock are scored (--episodes); they and --whole-battery are flown in still air. --charge goes
+    with a hover or --land; --spawn-radius and --spawn-speed with scoring a hover.
 
 What the pilot is allowed to know (hovering and missions):
     --aware                                fully aware: perfect instruments (no noise, no bias, no drift), and on a
@@ -46,7 +48,8 @@ Keys while watching:
     SPACE  knock the drone (a shove and a spin)     G  gust of wind
     O      drop a surprise obstacle into the room   R  new episode
     P      swap pilots: neural network <-> PID      C  show what the camera can see
-    N      (missions) the next course               L  (--land) land / take off again
+    N      the next course (missions, --land,       L  (--land) land / take off again
+           --charging)                              X  the camera picture: sharp, or its own 32 x 32
     V      next view: room, third person, first     Q / E  walk around the room
     ESC    quit
 """
@@ -66,7 +69,7 @@ from env.drone_env import CHARGER_RADIUS, LOOK_ROUND, ROOMS
 from env.dynamics import BatteryParams
 from env.factory import hover_throttle, to_throttle
 from env.sensors import SensorNoise
-from options import number, whole
+from options import SCALE, number, picture, whole
 
 FACE = TELEMETRY_FIELDS.index("face_x")  # where "which way to face" sits in the telemetry
 LAND = TELEMETRY_FIELDS.index("land")  # and where "land" does
@@ -756,9 +759,11 @@ def score_missions(
 def watch(
     pilots, seed: int | None, max_frames: int, screenshot: str, mission: str = "", explore: bool = False, wind: float = 0.0,
     land: bool = False, charging: bool = False, style: str = "any", drain: float = ROUNDS_DRAIN, aware: bool = False,
-    room: str = "small", anywhere: bool = False, scale: float | None = None,
+    room: str = "small", anywhere: bool = False, scale: float | None = None, charge: float | None = None,
 ) -> None:  # fmt: skip
     """Watch the pilots fly. ``mission``: a kind of course to cross. ``land``: landings on a charging station.
+
+    ``charge``: how full the battery starts, hovering or landing (left out: full, and 0.3 for a landing).
 
     ``room`` and ``anywhere``: missions in the big room, and with the start and the goal anywhere in it.
 
@@ -784,12 +789,14 @@ def watch(
     navigator = new_mission(env, course, mission, explore, anywhere=anywhere) if mission else None
     rounds = start_rounds(env, course, style) if charging else None  # the working day, if that is what this is
     target = station = approach = None  # a landing: where it hovers, where it lands, and how far it has got
+    lands_with = 0.3 if charge is None else charge  # the battery at the start of a landing...
+    hovers_with = None if charge is None else {"charge": charge}  # ...and of a hover
     on_schedule = True  # landings: sent down at 5 s and up again 10 s later, until L is pressed
     if rounds:
         navigator = rounds.navigator
     elif land:
-        target, station = start_landing(env, course)
-    observation, _ = (env.observe(), None) if mission or rounds or land else env.reset(seed=seed)
+        target, station = start_landing(env, course, lands_with)
+    observation, _ = (env.observe(), None) if mission or rounds or land else env.reset(seed=seed, options=hovers_with)
     renderer = Renderer(env, title="Quadcopter simulator - evaluation", scale=scale)
     if navigator:
         renderer.path, renderer.mapper = navigator.path, navigator.mapper
@@ -860,11 +867,11 @@ def watch(
             elif land:
                 if ended_at is not None and env.crash is None and not chosen:
                     course += 1  # that landing is done: on to the next
-                target, station = start_landing(env, course)
+                target, station = start_landing(env, course, lands_with)
                 approach, on_schedule = None, True
                 observation = env.observe()
             else:
-                observation, _ = env.reset()
+                observation, _ = env.reset(options=hovers_with)
             pilots[current].reset()
             renderer.clear_trail()
             episode_reward, ended_at, arrived_at = 0.0, None, None
@@ -958,9 +965,12 @@ def watch(
         if max_frames and frames >= max_frames:
             running = False
 
-    if screenshot:
-        pygame.image.save(renderer.screen, screenshot)
     print(f"{frames} frames, {1000 * work / max(1, frames):.1f} ms of work per frame (60 fps allows 16.7 ms)")
+    if screenshot:
+        try:
+            pygame.image.save(renderer.screen, screenshot)
+        except (OSError, pygame.error) as problem:  # a kind of picture pygame cannot write, or a disk that is full
+            print(f"could not save {screenshot}: {problem}")
     renderer.close()
 
 
@@ -995,7 +1005,7 @@ def main() -> None:
     parser.add_argument("--wind", type=number(least=0.0), default=0.0, help="wind of up to this speed (m/s), new every episode")
     parser.add_argument(
         "--charge", type=number(above=0.0, most=1.0), default=None,
-        help="scoring a hover or --land: how full the battery starts (0.5 = half; left out: full, and 0.3 for --land)",
+        help="a hover or --land: how full the battery starts (0.5 = half; left out: full, and 0.3 for --land)",
     )  # fmt: skip
     parser.add_argument("--whole-battery", action="store_true", help="scoring: one hover until the battery is flat")
     parser.add_argument(
@@ -1026,10 +1036,10 @@ def main() -> None:
         help="fully aware: perfect instruments, and a mission's course is known in advance (hovering and missions)",
     )  # fmt: skip
     parser.add_argument("--max-frames", type=whole(0), default=0, help="quit after this many frames (for testing)")
-    parser.add_argument("--screenshot", default="", help="save the last frame to this file")
+    parser.add_argument("--screenshot", type=picture, default=None, help="save the last frame to this file")
     parser.add_argument(
-        "--scale", type=float, default=None,
-        help="how big to draw the window: pixels per layout unit (1 is 1240 x 680). Left out: the display's own scale",
+        "--scale", type=SCALE, default=None,
+        help="how big to draw the window, 0.5 to 4: pixels per layout unit (1 is 1240 x 680). Left out: the display's own scale",
     )  # fmt: skip
     args = parser.parse_args()
     if not args.model and not args.pid:
@@ -1040,10 +1050,15 @@ def main() -> None:
         parser.error("choose one of " + ", ".join("--" + name.replace("_", "-") for name in tests))
     if (args.turn or args.knock) and not args.episodes:
         parser.error("--turn and --knock are scored, not watched: add --episodes 20")
-    if (args.turn or args.knock) and args.wind > 0.0:
-        parser.error("--turn and --knock are flown in still air: leave --wind out")
+    if (args.turn or args.knock or args.whole_battery) and args.wind > 0.0:
+        parser.error("--turn, --knock and --whole-battery are flown in still air: leave --wind out")
+    if args.spawn_radius is not None or args.spawn_speed is not None:  # (they used to be dropped without a word)
+        if tests:
+            parser.error(f"--spawn-radius and --spawn-speed are for scoring a hover, not for --{tests[0].replace('_', '-')}")
+        if not args.episodes:
+            parser.error("--spawn-radius and --spawn-speed are for scoring a hover: add --episodes 30")
     if (args.turn or args.knock or args.whole_battery or args.charging or args.mission) and args.charge is not None:
-        parser.error("--charge is for scoring a hover, and for --land")
+        parser.error("--charge is for a hover, and for --land")
     if args.blind and (args.pid or not args.model):
         parser.error("--blind blacks out a network's camera picture: give a trained model (.zip), and no --pid")
     if args.model and not args.pid and not any(os.path.isfile(args.model + ending) for ending in ("", ".zip")):
@@ -1096,7 +1111,7 @@ def main() -> None:
         watch(
             pilots, args.seed, args.max_frames, args.screenshot, args.terrain if args.mission else "", args.explore, args.wind,
             land=args.land, charging=args.charging, style=args.terrain, drain=drain, aware=args.aware,
-            room=args.room, anywhere=args.anywhere, scale=args.scale,
+            room=args.room, anywhere=args.anywhere, scale=args.scale, charge=args.charge,
         )  # fmt: skip
 
 

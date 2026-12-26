@@ -87,14 +87,14 @@ from env.rendering import CHASE, FPV, ROOM, TARGET, TEXT, VIEW_NAMES, Renderer
 from game import (  # noqa: F401  (the rules; the tests reach some of these through here)
     AWARE, AutoPilot, CRASHED, Controls, DRAIN, EASY, FLYING, GAME_OVER, Game, HOME_PAD, KNOWS, KNOWS_NOTES,
     KNOWS_WORDS, LANDED, MANUAL, MAX_LEAD, MODE_NOTES, MOUSE_TURN, OWN_MAP, PAD_RADIUS, RED, SENSORS, SPORT,
-    TURN_RATE, demo_pilot, Senses,
+    TOLD_FOR, TURN_RATE, demo_pilot, Senses,
 )
-from options import number, whole
+from options import SCALE, number, picture, whole
 
 MODE_KEYS = {pygame.K_1: EASY, pygame.K_2: SPORT}  # manual is deliberately not on a key: see above
 HELP = (
     "MOUSE turn   W/S forward/back   A/D left/right   SPACE up   SHIFT down   Q/E turn   M free the mouse",
-    "V first/third person   B room view   1 easy  2 sport   R back to pad   N next course   K knock",
+    "V first/third person   B room view ([ ] walk round)   1 easy  2 sport   R back to pad   N next course   K knock",
     "F autopilot   I what it knows (everything / own map / sensors only)   P show the path   H hide these lines",
     f"C what the camera sees   X the camera's own 32 x 32 picture   yellow pad: recharge in {CHARGE_SECONDS:.0f} s",
 )
@@ -135,6 +135,7 @@ class App:
         self.demo = demo  # the computer flies, and cannot be interrupted
         self.auto = demo  # the autopilot is flying (F)
         self.show_path = demo  # draw the planned path to the pad (P)
+        self.told = 0.0  # s: how much longer the line saying what the autopilot may know stays up after I
         self.renderer = Renderer(game.env, window=window, title="Quadcopter simulator - fly it yourself", scale=scale)
         self.renderer.view_mode = view
         self.renderer.show_hud = True
@@ -210,6 +211,7 @@ class App:
                 self.show_path = self.show_path or self.auto
             elif event.key == pygame.K_i:
                 game.set_knows(KNOWS[(KNOWS.index(game.knows) + 1) % len(KNOWS)])
+                self.told = TOLD_FOR  # (with the autopilot off and no path shown, nothing else would say so)
             elif event.key == pygame.K_p:
                 self.show_path = not self.show_path
             elif event.key == pygame.K_c:
@@ -239,6 +241,7 @@ class App:
                     game.autopilot.refresh()  # keep the yellow line leading from the drone to the pad
             game.update(pilot)
         self.mouse_dx = 0.0  # the mouse only steers for as long as it keeps moving
+        self.told = max(0.0, self.told - ticks * game.env.dt)
 
         headline, note, colour = game.banner()
         hud = [MODE_NOTES[game.mode], f"{game.state}   {VIEW_NAMES[renderer.view_mode]}"]
@@ -248,8 +251,9 @@ class App:
             hud.append("AUTOPILOT" + ("" if self.demo else " (any flight key takes over)"))
         elif not self.demo:
             hud.append("mouse steers (M frees it)" if self.mouse_look else "click to steer with the mouse")
-        if self.auto or self.show_path:
+        if self.auto or self.show_path or self.told > 0.0:
             hud.append(KNOWS_NOTES[game.knows] + ("" if self.demo else "  (I)"))
+        if self.auto or self.show_path:
             if game.autopilot.lost:
                 hud.append("no way found yet: looking again")
             if self.auto and game.autopilot.feeling and game.autopilot.finder and game.state == FLYING:
@@ -289,7 +293,7 @@ def main() -> None:
         help="manual = no flight controller at all; it can only be chosen here, not from the keyboard",
     )  # fmt: skip
     parser.add_argument("--view", choices=["third", "first", "room"], default="third")
-    parser.add_argument("--obstacles", type=whole(0), default=4, help="how much to build (0 = an empty room)")
+    parser.add_argument("--obstacles", type=whole(0, 40), default=4, help="how much to build, 0 to 40 (0 = an empty room)")
     parser.add_argument(
         "--terrain", choices=terrain.ALL_STYLES + ("any",), default="any",
         help="what the course is made of; with --seed, the same course every time",
@@ -305,10 +309,13 @@ def main() -> None:
         "(6 = about two and a half minutes of flying, 1 = a real one: about a quarter of an hour)",
     )  # fmt: skip
     parser.add_argument("--no-noise", action="store_true", help="perfect sensors")
-    parser.add_argument("--mouse", type=float, default=MOUSE_TURN, help="degrees of turn per pixel of mouse movement")
     parser.add_argument(
-        "--scale", type=float, default=None,
-        help="how big to draw: 1 = a 1240 x 680 window, 2 = twice that each way (default: the display's own scale)",
+        "--mouse", type=number(least=-10.0, most=10.0), default=MOUSE_TURN,
+        help="degrees of turn per pixel of mouse movement (0 = the mouse does not steer; less than 0 = the other way)",
+    )  # fmt: skip
+    parser.add_argument(
+        "--scale", type=SCALE, default=None,
+        help="how big to draw, 0.5 to 4: 1 = a 1240 x 680 window, 2 = twice that each way (default: the display's own scale)",
     )  # fmt: skip
     parser.add_argument("--demo", action="store_true", help="the computer flies: it plans a path and follows it")
     parser.add_argument(
@@ -318,7 +325,7 @@ def main() -> None:
         "sensors = no map and no planner, only which way the pad is",
     )  # fmt: skip
     parser.add_argument("--max-frames", type=whole(0), default=0, help="quit after this many frames (for testing)")
-    parser.add_argument("--screenshot", default="", help="save the last frame to this file")
+    parser.add_argument("--screenshot", type=picture, default=None, help="save the last frame to this file")
     args = parser.parse_args()
 
     game = Game(
@@ -354,11 +361,14 @@ def main() -> None:
             app.running = False
 
     seconds = time.perf_counter() - began
-    if args.screenshot:
-        pygame.image.save(app.renderer.screen, args.screenshot)
     print(f"{frames} frames in {seconds:.1f} s; {1000 * work / max(1, frames):.1f} ms of work per frame "
           f"(60 fps allows 16.7 ms); {slow} frames had to catch up")  # fmt: skip
     print(f"score {game.score}, deliveries {game.deliveries}, drones left {game.drones}")
+    if args.screenshot:
+        try:
+            pygame.image.save(app.renderer.screen, args.screenshot)
+        except (OSError, pygame.error) as problem:  # a kind of picture pygame cannot write, or a disk that is full
+            print(f"could not save {args.screenshot}: {problem}")
     app.close()
 
 

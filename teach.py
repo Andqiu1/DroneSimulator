@@ -38,10 +38,11 @@ every round, the first included.)
 The landing lesson (``--lesson landing``) works the same way with another
 teacher. The network can already fly down to a spot on the floor and touch it
 gently. What it will not do is let go: it hovers there with its feet brushing
-the floor. Its teacher is itself with one rule added: told to land, and a foot
-is on the floor, so let the throttles go to idle (``LandingTeacher``). The
-student gets two new inputs to do it with: the order to land, and the touch
-switches in its feet.
+the floor. Its teacher is itself with two bits of help (``LandingTeacher``):
+told to land, it is shown the waypoint 4 cm lower than it is, so that it keeps
+coming down until its feet meet the floor; and told to land with a foot on the
+floor, its throttles are let go to idle. The student gets two new inputs to do
+it with: the order to land, and the touch switches in its feet.
 """
 
 from __future__ import annotations
@@ -59,6 +60,7 @@ from env import TELEMETRY_FIELDS
 from env.drone_env import DISTANCE_SCALE
 from env.factory import battery_boost, to_action, to_throttle
 from evaluate import FACE, LAND, NetworkPilot, score, score_landings
+from options import SEED, number, run_name, saved_network, whole
 from train import CHECKPOINTS, TERRAINS, env_factory, landing_env_factory, load_to_resume, reward_stats_file
 
 BATTERY = TELEMETRY_FIELDS.index("battery")
@@ -298,38 +300,44 @@ def default_run_name(lesson: str) -> str:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--student", required=True, help="the network to teach (.zip); the teacher is made from it too")
+    share = number(least=0.0, most=1.0)
     parser.add_argument(
-        "--teacher", default="",
+        "--student", type=saved_network, required=True, help="the network to teach (.zip); the teacher is made from it too"
+    )
+    parser.add_argument(
+        "--teacher", type=saved_network, default=None,
         help="the network the teacher is made from (.zip), when that is not the student: "
         "to carry on teaching a student that has had this lesson before",
     )  # fmt: skip
     parser.add_argument("--lesson", default="battery", choices=["battery", "landing"], help="what the teacher shows")
     parser.add_argument(
-        "--landing", type=float, default=0.5, metavar="SHARE",
+        "--landing", type=share, default=0.5, metavar="SHARE",
         help="--lesson landing: the share of episodes that practise landing and taking off (the rest fly as before)",
     )  # fmt: skip
     parser.add_argument(
-        "--run-name", default=None,
+        "--run-name", type=run_name, default=None,
         help="the taught network is saved as checkpoints/<run-name>_latest.zip (default: taught; land for --lesson landing)",
     )  # fmt: skip
     parser.add_argument(
-        "--rounds", type=int, default=3,
+        "--rounds", type=whole(1), default=3,
         help="rounds of flying and learning; the teacher flies the first (with --teacher, the student flies them all)",
     )  # fmt: skip
-    parser.add_argument("--steps", type=int, default=120_000, help="steps flown in each round")
-    parser.add_argument("--epochs", type=int, default=4, help="times all the lessons so far are gone through in each round")
-    parser.add_argument("--lr", type=float, default=1e-4, help="learning rate")
-    parser.add_argument("--n-envs", type=int, default=12, help="simulators running in parallel")
-    parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--low-battery", type=float, default=0.05, metavar="LOWEST", help="episodes start between this charge and full")
-    parser.add_argument("--turning", type=float, default=0.5, metavar="SHARE", help="the share of episodes with turning practice")
-    parser.add_argument("--spawn-radius", type=float, default=1.5, help="m; the drone is thrown in from up to this far")
-    parser.add_argument("--spawn-speed", type=float, default=2.0, help="m/s; and up to this fast")
-    parser.add_argument("--max-wind", type=float, default=4.0, help="m/s; wind of up to this strength")
+    parser.add_argument("--steps", type=whole(1), default=120_000, help="steps flown in each round")
+    parser.add_argument("--epochs", type=whole(1), default=4, help="times all the lessons so far are gone through in each round")
+    parser.add_argument("--lr", type=number(above=0.0), default=1e-4, help="learning rate")
+    parser.add_argument("--n-envs", type=whole(1), default=12, help="simulators running in parallel")
+    parser.add_argument("--seed", type=SEED, default=0)
+    parser.add_argument(
+        "--low-battery", type=number(above=0.0, most=1.0), default=0.05, metavar="LOWEST",
+        help="episodes start between this charge and full",
+    )  # fmt: skip
+    parser.add_argument("--turning", type=share, default=0.5, metavar="SHARE", help="the share of episodes with turning practice")
+    parser.add_argument("--spawn-radius", type=number(least=0.0), default=1.5, help="m; the drone is thrown in from up to this far")
+    parser.add_argument("--spawn-speed", type=number(least=0.0), default=2.0, help="m/s; and up to this fast")
+    parser.add_argument("--max-wind", type=number(least=0.0), default=4.0, help="m/s; wind of up to this strength")
     parser.add_argument("--terrain", default="any", choices=TERRAINS, help="what the courses are made of")
     parser.add_argument(
-        "--try-teacher", type=int, default=0, metavar="EPISODES",
+        "--try-teacher", type=whole(0), default=0, metavar="EPISODES",
         help="teach nothing: score the teacher over this many episodes "
         "(battery: hovering at four battery levels; landing: the landing test, in still air and in wind)",
     )  # fmt: skip
@@ -370,6 +378,8 @@ def main() -> None:
     CHECKPOINTS.mkdir(exist_ok=True)
     latest = CHECKPOINTS / f"{args.run_name}_latest"
     rounds = CHECKPOINTS / f"{args.run_name}_rounds"  # the student after each round, to look at while it carries on
+    if latest.with_suffix(".zip").exists():
+        print(f"Note: {latest}.zip is already there. This run will replace it when it ends.\n")
 
     def save_round(number: int) -> None:
         rounds.mkdir(exist_ok=True)

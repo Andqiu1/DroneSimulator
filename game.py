@@ -38,6 +38,7 @@ LANDED, FLYING, CRASHED, GAME_OVER = "LANDED", "FLYING", "CRASHED", "GAME OVER"
 # What the autopilot is allowed to know (the I key).
 AWARE, OWN_MAP, SENSORS = "AWARE", "OWN MAP", "SENSORS"
 KNOWS = (AWARE, OWN_MAP, SENSORS)  # the order the I key goes round them in
+TOLD_FOR = 4.0  # s: how long the line saying what the autopilot may know stays up after I is pressed
 KNOWS_NOTES = {
     AWARE: "FULLY AWARE: has the whole map, and the exact state",
     OWN_MAP: "OWN MAP: maps the room with its camera, and plans on that",
@@ -95,6 +96,8 @@ class Controls:
 
 
 class Game:
+    SHUT_IN = 12  # levelled sites that may turn out to have no way to them, before one is taken as it is
+
     def __init__(
         self,
         seed: int | None = None,
@@ -607,16 +610,25 @@ class Game:
                 return max(been, key=lambda site: math.hypot(site[0] - self.home[0], site[1] - self.home[1]))
             # While the room is being built (or if nowhere a pad has been is clear any more, which takes
             # something being built in the middle of a game): level a site for the pad.
-            # Only low ground is cleared; walls and columns are left standing.
-            for _ in range(200):
-                x, y = rng.uniform(edge, width - edge), rng.uniform(edge, depth - edge)
-                if (
-                    math.hypot(x - self.home[0], y - self.home[1]) >= 1.2
-                    and not self._blocked(x, y, tall_only=True)
-                    and self._off_the_charger(x, y)
-                ):
-                    spot = (float(x), float(y))
-                    break
+            # At first only low ground is cleared, and walls and columns are left standing. If no such
+            # site has a way to it (a room built full of walls), one is cleared of whatever stands on it.
+            standing, shut_in = world.obstacles.tolist(), 0
+            for anything in (False, True):
+                for _ in range(200):
+                    x, y = rng.uniform(edge, width - edge), rng.uniform(edge, depth - edge)
+                    if (
+                        math.hypot(x - self.home[0], y - self.home[1]) >= 1.2
+                        and (not self._blocked(x, y, tall_only=True) or (anything and not self._holds_a_pad(x, y, False)))
+                        and self._off_the_charger(x, y)
+                    ):
+                        spot = (float(x), float(y))
+                        self._level(spot)
+                        if shut_in >= self.SHUT_IN or self._can_get_to(*spot):
+                            return spot
+                        # Walls stand all round this one: no path could bring a drone to a pad here.
+                        # What stood there goes back, and somewhere else is looked for.
+                        shut_in += 1
+                        self._put_back(standing)
             self._level(spot)
         return spot
 
@@ -643,19 +655,27 @@ class Game:
             )
 
         # First on clear floor. If nowhere is clear (hills everywhere): level a site, as for a pad. And if that
-        # finds nowhere either (a room built full of walls): clear a site of whatever stands on it. Each time,
-        # somewhere the planner can find a way to is looked for first, and anywhere at all only after that.
-        tries = [(600, False, False, True), (200, True, False, True), (200, True, False, False), (200, True, True, True), (200, True, True, False)]
-        spot = None
+        # finds nowhere either (a room built full of walls): clear a site of whatever stands on it. Somewhere
+        # the planner can find a way to comes before anywhere it cannot: a station no path leads to charges
+        # nobody, so walls are cleared for one that can be reached before low ground is levelled for one that cannot.
+        tries = [(600, False, False, True), (200, True, False, True), (200, True, True, True), (200, True, False, False), (200, True, True, False)]
+        spot, standing, shut_in = None, world.obstacles.tolist(), 0
         for count, levelling, anything, with_a_way in tries:
             for _ in range(count):
                 x, y = rng.uniform(edge, width - edge), rng.uniform(edge, depth - edge)
-                if free(x, y, levelling, anything, with_a_way):
-                    spot = (float(x), float(y))
-                    break
-            if spot is not None:
+                if not free(x, y, levelling, anything, with_a_way):
+                    continue
+                spot = (float(x), float(y))
                 if levelling:
                     self._level(spot)
+                    # (Whether there is a way was asked of the room as it stood. Asked again of the room as it is now.)
+                    if with_a_way and shut_in < self.SHUT_IN and not self._can_get_to(*spot):
+                        shut_in += 1
+                        self._put_back(standing)
+                        spot = None
+                        continue
+                break
+            if spot is not None:
                 break
         self.charger = spot  # None only in a room with no floor to spare at all
         self.env.set_charger(spot)
@@ -677,17 +697,25 @@ class Game:
 
     def _level(self, spot: tuple[float, float]) -> None:
         """Clear away whatever stands on, or low over, this bit of floor."""
-        world = self.env.world
-        keep = [box for box in world.obstacles.tolist() if not self._over(spot[0], spot[1], box)]
-        world.clear()
-        for box in keep:
-            world.add_obstacle(*box)
+        self._put_back([box for box in self.env.world.obstacles.tolist() if not self._over(spot[0], spot[1], box)])
 
-    def _holds_a_pad(self, x: float, y: float) -> bool:
-        """Would levelling this bit of floor take away something that a pad is standing on?"""
+    def _put_back(self, boxes: list) -> None:
+        """Make the room's obstacles these ones (the ones that stood before a site was levelled, say)."""
+        world = self.env.world
+        world.clear()
+        for box in boxes:
+            world.add_obstacle(*box)
+        self._ways_for = None  # where the planner can get to has to be worked out again
+
+    def _holds_a_pad(self, x: float, y: float, next_pad: bool = True) -> bool:
+        """Would levelling this bit of floor take away something that a pad is standing on?
+
+        ``next_pad``: the green pad counts too, not only the one the drone is on. (Not while a new place for it is being chosen.)
+        """
+        pads = [(self.home, self.home_height)] + ([(self.pad, self.pad_height)] if next_pad else [])
         for box in self.env.world.obstacles.tolist():
             if self._over(x, y, box):
-                for (px, py), height in ((self.home, self.home_height), (self.pad, self.pad_height)):
+                for (px, py), height in pads:
                     if height > 0.0 and box[0] <= px <= box[3] and box[1] <= py <= box[4] and abs(box[5] - height) < 0.05:
                         return True
         return False
@@ -827,8 +855,16 @@ class AutoPilot:
 
     @property
     def lost(self) -> bool:
-        """Mapping the room for itself, it has looked everywhere it safely can and found no way to go."""
-        return self.game.knows == OWN_MAP and self.navigator is not None and self.navigator.gave_up
+        """It has found no way to go.
+
+        Mapping the room for itself: it has looked everywhere it safely can.
+        Knowing the whole room: the planner, which keeps half a metre from
+        everything, has no route from where the drone is (flown by hand through
+        a gap too narrow for it, say).
+        """
+        if self.game.knows == OWN_MAP:
+            return self.navigator is not None and self.navigator.gave_up
+        return self.aware and self.follower is None and self._planned_for is not None
 
     @property
     def goal(self) -> tuple[float, float]:
@@ -883,19 +919,26 @@ class AutoPilot:
         self.follower = self.navigator.follower
         return whole
 
-    def refresh(self) -> None:
-        """Keep the path up to date: plan again for a new pad, after landing, or when knocked far off it."""
+    def refresh(self, flying: bool = False) -> None:
+        """Keep the path up to date: plan again for a new pad, after landing, or when knocked far off it.
+
+        ``flying``: the autopilot has the controls. (When it has not, this
+        only keeps the yellow line leading from the drone to the pad.)
+        """
         game = self.game
         self._mind_the_battery()
         if self.feeling:
             self.follower = None  # no path to keep: it decides as it goes
             return
+        if not flying:
+            self.landing = False  # the pilot took over on the way down: nobody is leaving the path on purpose now
         self._since_plan += game.env.dt
         landed = game.state == LANDED
         strayed = (  # (coming down on the pad is leaving the path on purpose)
             self.follower is not None and not self.landing and self.follower.off_path > 0.8 and self._since_plan > 1.0
         )
-        self._lost_for = self._lost_for + game.env.dt if self.lost and not landed else 0.0
+        # (Knowing the whole room it asks again on the ground too: it is not waiting to see more, only for a way.)
+        self._lost_for = self._lost_for + game.env.dt if self.lost and (self.aware or not landed) else 0.0
         if self._wanted() != self._planned_for or (landed and not self._on_floor) or self._lost_for > self.TRY_AGAIN:
             self.plan()
         elif strayed and self.aware:
@@ -920,7 +963,7 @@ class AutoPilot:
         game, c = self.game, Controls(auto=True)
         if game.state in (CRASHED, GAME_OVER):
             return c
-        self.refresh()
+        self.refresh(flying=True)
         if self.feeling:
             return self._feel_the_way(c)
         f = self.follower

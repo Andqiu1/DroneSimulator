@@ -10,6 +10,8 @@ from stable_baselines3.common.vec_env import DummyVecEnv, VecNormalize
 from env import TELEMETRY_FIELDS
 from env.factory import make_env
 from models import DroneFeatureExtractor
+import plot_training
+import train
 from train import env_factory, landing_env_factory, load_reward_stats, load_to_resume, lowest_charge, reward_stats_file, sliding_rate  # fmt: skip
 
 OLD = 23  # telemetry numbers before "which way to face" was added
@@ -165,3 +167,66 @@ def test_the_seed_of_this_run_is_used_and_not_the_one_the_network_was_saved_with
         assert np.array_equal(*starts[11])  # the same seed: the same first episode
         assert not np.array_equal(starts[11][0], starts[12][0])  # another seed: another
         assert not np.array_equal(starts[11][0], starts[None][0])
+
+
+@pytest.mark.parametrize(
+    "arguments, says",
+    [
+        (["--timesteps", "0"], "1 or more"), (["--timesteps", "-100", "--run-name", "neg"], "1 or more"),
+        (["--n-envs", "0"], "1 or more"), (["--checkpoint-every", "0"], "1 or more"),
+        (["--lr", "-1"], "more than 0"), (["--final-lr", "0"], "more than 0"), (["--seed", "-1"], "0 or more"),
+        (["--turning", "7"], "1 or less"), (["--landing", "-0.5"], "0 or more"), (["--battery-ramp", "2"], "1 or less"),
+        (["--low-battery", "0"], "more than 0"), (["--max-wind", "nan"], "not a number"), (["--spawn-speed", "-1"], "0 or more"),
+        (["--resume", "checkpoints/no_such_network.zip"], "no file called"),
+        (["--run-name", "../elsewhere"], "will not do as a name"),
+    ],
+)  # fmt: skip
+def test_training_turns_down_options_that_make_no_sense(arguments, says, tmp_path, monkeypatch, capsys):
+    """--timesteps 0 used to save a network that had learned nothing over the one called hover, and say "Saved".
+    The others ended in errors from deep inside."""
+    monkeypatch.setattr(train, "CHECKPOINTS", tmp_path / "checkpoints")
+    monkeypatch.setattr("sys.argv", ["train.py", *arguments])
+    with pytest.raises(SystemExit) as stopped:
+        train.main()
+    assert stopped.value.code == 2 and says in capsys.readouterr().err
+    assert not (tmp_path / "checkpoints").exists()  # nothing was made, let alone saved over
+
+
+def test_a_run_saves_its_network_and_says_so_before_it_replaces_one(tmp_path, monkeypatch, capsys):
+    """The shortest run there is, from the command line, and then the same name again, carrying on from the first."""
+    monkeypatch.setattr(train, "CHECKPOINTS", tmp_path / "checkpoints")
+    monkeypatch.setattr(train, "LOGS", tmp_path / "logs")
+    saved = tmp_path / "checkpoints" / "tiny_latest.zip"
+    monkeypatch.setattr("sys.argv", ["train.py", "--run-name", "tiny", "--timesteps", "1", "--n-envs", "1", "--seed", "3"])
+    train.main()
+    out = capsys.readouterr().out
+    assert saved.exists() and reward_stats_file(str(saved)).exists()
+    assert f"Saved {saved}" in out and "already there" not in out
+    first = PPO.load(str(saved), device="cpu").num_timesteps
+    assert first == 1024  # (one round of flying: PPO never stops half way through one)
+
+    monkeypatch.setattr("sys.argv", ["train.py", "--run-name", "tiny", "--timesteps", "1", "--n-envs", "1", "--resume", str(saved)])
+    train.main()
+    out = capsys.readouterr().out
+    assert "tiny_latest.zip is already there. This run will replace it" in out and f"Saved {saved}" in out
+    assert PPO.load(str(saved), device="cpu").num_timesteps == 2 * first  # it carried on, and was not started again
+    assert (tmp_path / "logs" / "tiny" / "progress.csv").exists()
+
+    # ...and the graphs of it can be drawn (two rounds: two points on each).
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr("sys.argv", ["plot_training.py", "--run-name", "tiny"])
+    plot_training.main()
+    assert (tmp_path / "logs" / "tiny" / "training.png").stat().st_size > 5000
+
+
+def test_plotting_says_what_is_missing_when_there_is_nothing_to_plot(tmp_path, monkeypatch, capsys):
+    """A run that does not exist, or one that has only just started, used to end in an error from deep inside."""
+    monkeypatch.chdir(tmp_path)
+    for name, text in (("started", ""), ("headed", "time/total_timesteps,rollout/ep_rew_mean\n")):
+        (tmp_path / "logs" / name).mkdir(parents=True)
+        (tmp_path / "logs" / name / "progress.csv").write_text(text)
+    for name, says in (("nosuch", "there is no run called nosuch"), ("started", "nothing in it yet"), ("headed", "nothing in it yet")):
+        monkeypatch.setattr("sys.argv", ["plot_training.py", "--run-name", name])
+        with pytest.raises(SystemExit) as stopped:
+            plot_training.main()
+        assert stopped.value.code == 2 and says in capsys.readouterr().err

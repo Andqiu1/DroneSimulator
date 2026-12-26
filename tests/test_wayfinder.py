@@ -574,3 +574,14 @@ def test_for_drone_measures_the_drone_it_is_given():
     assert finder.drop == pytest.approx(env.dyn.foot_drop) and finder.body == pytest.approx(env.dyn.airframe.radius)
     assert finder.memory.camera is env.sensors.camera
     env.close()
+
+
+def test_held_off_the_pad_by_a_beam_beside_it_it_goes_in_from_the_side():
+    """A pad on the floor, 7 cm beside a beam two metres up, and the drone arrives from above (found by the
+    second round of reviewers on course 112, where the charging station is beside such a beam). The pad is
+    straight below and the beam is just under one propeller: it may not go down. It used to give up, fly off
+    and come back the same way, again and again. Now three seconds of that are enough: the pad is underneath."""
+    world = room((0.6, 2.6, 0.0, 1.4, 3.4, 2.6), (3.0, 3.07, 2.07, 7.5, 3.37, 2.37))
+    drone = Ghost(world, (1.0, 3.0), (5.0, 3.0, 0.0))  # it sets off from the top of a block 2.6 m high
+    assert drone.fly(25.0), f"not down after {drone.time:.0f} s"  # (it took 32 s)
+    assert drone.finder.under and drone.closest > 0.1 and not drone.blind

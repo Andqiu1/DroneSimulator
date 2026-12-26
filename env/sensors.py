@@ -268,7 +268,7 @@ class SensorSuite:
         """What perfect instruments would read right now: the simulator's own numbers, with nothing added.
 
         No noise, no bias, no drift, and an attitude that is simply the true
-        one. This is what a "fully aware" pilot flies on (see play_manual.py).
+        one. This is what a "fully aware" pilot flies on (see game.py).
         Nothing is drawn from the random numbers and nothing is remembered, so
         asking for it changes nothing about the flight. The picture is the
         camera's latest (the camera is the one instrument with no exact twin).

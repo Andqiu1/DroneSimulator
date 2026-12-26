@@ -742,7 +742,8 @@ def test_turning_practice_can_be_kept_to_a_share_of_the_episodes():
             for _ in range(12 * 60):
                 env.step(np.array(controller.hold_position(env.readings, env.dt), dtype=np.float32))
                 asked = asked or env.heading is not None
-            assert asked == env._turning_now or not asked  # a plain episode never asks, however long it lasts
+            # A practice episode asks at some point in its twelve seconds; a plain one never does, however long it lasts.
+            assert asked == env._turning_now
             if not env._turning_now:
                 assert not asked and env._turn_kind == "none"
         practised += env._turning_now

@@ -16,9 +16,12 @@
                     --spawn-radius 1.5 --spawn-speed 2.0 --terrain any --max-wind 4 --timesteps 2500000
     python teach.py --student checkpoints/steady_latest.zip --run-name taught
     python teach.py --lesson landing --student checkpoints/taught2_latest.zip --run-name land --rounds 6
-    (each of those two was followed by more runs of teach.py: the README's "Teaching" section has every command)
+    (each of those two was followed by more runs of teach.py: the README's section "Training the neural
+     network" has every command)
 
-Without --run-name the run is called "hover", and overwrites checkpoints/hover_latest.zip.
+Without --run-name the run is called "hover", and overwrites checkpoints/hover_latest.zip, the supplied network
+(a copy of that one is kept as checkpoints/lessons/7_land.zip). A run always replaces an earlier run of the
+same name: it says so before it starts.
 
 The network starts out knowing nothing: it sends random throttles and crashes
 within a second. Every crash and every good moment nudges it, and over a few
@@ -51,6 +54,7 @@ from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv, VecMoni
 from env import EnvConfig
 from env.factory import make_env
 from models import DroneFeatureExtractor
+from options import SEED, number, run_name, saved_network, whole
 
 TERRAINS = ("scatter", "pillars", "walls", "hills", "mixed", "any")
 CHECKPOINTS = Path("checkpoints")
@@ -313,31 +317,32 @@ def reward_stats_file(model_path: str) -> Path:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--timesteps", type=int, default=2_000_000)
-    parser.add_argument("--n-envs", type=int, default=12, help="simulators running in parallel")
-    parser.add_argument("--run-name", default="hover")
-    parser.add_argument("--seed", type=int, default=0)
-    parser.add_argument("--lr", type=float, default=3e-4, help="learning rate at the start of the run")
-    parser.add_argument("--final-lr", type=float, default=3e-5, help="learning rate at the end of the run")
-    parser.add_argument("--max-wind", type=float, default=0.0, help="m/s reached by the end of the wind curriculum")
-    parser.add_argument("--spawn-radius", type=float, default=None, help="m; throw the drone in from this far by the end")
-    parser.add_argument("--spawn-speed", type=float, default=None, help="m/s; throw it in this fast by the end")
-    parser.add_argument("--start-noise", type=float, default=0.0, help="exploration noise to start with (see below)")
+    share = number(least=0.0, most=1.0)
+    parser.add_argument("--timesteps", type=whole(1), default=2_000_000)
+    parser.add_argument("--n-envs", type=whole(1), default=12, help="simulators running in parallel")
+    parser.add_argument("--run-name", type=run_name, default="hover")
+    parser.add_argument("--seed", type=SEED, default=0)
+    parser.add_argument("--lr", type=number(above=0.0), default=3e-4, help="learning rate at the start of the run")
+    parser.add_argument("--final-lr", type=number(above=0.0), default=3e-5, help="learning rate at the end of the run")
+    parser.add_argument("--max-wind", type=number(least=0.0), default=0.0, help="m/s reached by the end of the wind curriculum")
+    parser.add_argument("--spawn-radius", type=number(least=0.0), default=None, help="m; throw the drone in from this far by the end")
+    parser.add_argument("--spawn-speed", type=number(least=0.0), default=None, help="m/s; throw it in this fast by the end")
+    parser.add_argument("--start-noise", type=number(least=0.0), default=0.0, help="exploration noise to start with (see below)")
     parser.add_argument(
-        "--turning", type=float, nargs="?", const=1.0, default=0.0, metavar="SHARE",
+        "--turning", type=share, nargs="?", const=1.0, default=0.0, metavar="SHARE",
         help="practise pointing the nose where it is told to; --turning 0.5 = in half of the episodes only",
     )  # fmt: skip
     parser.add_argument(
-        "--low-battery", type=float, default=1.0, metavar="LOWEST",
+        "--low-battery", type=number(above=0.0, most=1.0), default=1.0, metavar="LOWEST",
         help="practise on a part-used battery: episodes start anywhere between this charge and full (0.05 = from 5%%)",
     )  # fmt: skip
     parser.add_argument(
-        "--battery-ramp", type=float, default=0.5, metavar="SHARE",
+        "--battery-ramp", type=share, default=0.5, metavar="SHARE",
         help="with --low-battery: the share of the run over which the lowest charge slides down from full "
         "(0.5 = it gets there halfway through; 0 = every level from the first step)",
     )  # fmt: skip
     parser.add_argument(
-        "--landing", type=float, nargs="?", const=0.5, default=0.0, metavar="SHARE",
+        "--landing", type=share, nargs="?", const=0.5, default=0.0, metavar="SHARE",
         help="practise landing and taking off in this share of the episodes (--landing alone = half of them). "
         "The room then has a floor the drone can stand on.",
     )  # fmt: skip
@@ -345,12 +350,14 @@ def main() -> None:
         "--terrain", default="scatter", choices=TERRAINS,
         help="what the practice courses are made of (see env/terrain.py); any = a different kind every episode",
     )  # fmt: skip
-    parser.add_argument("--final-noise", type=float, default=0.03, help="exploration noise left at the end of training")
-    parser.add_argument("--checkpoint-every", type=int, default=250_000, help="timesteps between checkpoints")
-    parser.add_argument("--resume", default="", help="continue training from this .zip")
+    parser.add_argument("--final-noise", type=number(above=0.0), default=0.03, help="exploration noise left at the end of training")
+    parser.add_argument("--checkpoint-every", type=whole(1), default=250_000, help="timesteps between checkpoints")
+    parser.add_argument("--resume", type=saved_network, default=None, help="continue training from this .zip")
     args = parser.parse_args()
 
     CHECKPOINTS.mkdir(exist_ok=True)
+    if (CHECKPOINTS / f"{args.run_name}_latest.zip").exists():
+        print(f"Note: {CHECKPOINTS / args.run_name}_latest.zip is already there. This run will replace it when it ends.\n")
     torch.set_num_threads(4)  # the simulators need the other CPU cores
 
     make_vec = SubprocVecEnv if args.n_envs > 1 else DummyVecEnv

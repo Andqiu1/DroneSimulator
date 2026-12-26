@@ -130,7 +130,9 @@ up whenever you like):
 Train a network from scratch (lesson 1 takes about 80 minutes on a laptop CPU;
 see [Training](#training-the-neural-network) for the lessons after it).
 `--run-name` keeps it from overwriting the supplied
-`checkpoints/hover_latest.zip`:
+`checkpoints/hover_latest.zip` (a run that is about to replace a network of
+the same name says so as it starts; a copy of the supplied one is kept as
+`checkpoints/lessons/7_land.zip`):
 
 ```powershell
 .\.venv\Scripts\python.exe train.py --run-name mine --timesteps 3000000
@@ -172,7 +174,7 @@ moves on to the next one.
 | `B` | Room view: stand outside and look in. `[` and `]` walk around the room |
 | `1` / `2` | Easy / Sport flying (see below) |
 | `F` | Autopilot: the computer plans a path, flies it and lands, and goes to charge when the battery is low. Any flight key takes over again, in the mode you had chosen |
-| `I` | What the autopilot is allowed to know: everything, only a map it draws for itself, or no map at all and just the direction of the pad (see below) |
+| `I` | What the autopilot is allowed to know: everything, only a map it draws for itself, or no map at all and just the direction of the pad (see below). The screen says which for a few seconds, also when the autopilot is off |
 | `P` | Show or hide the planned path to the pad (the yellow line) |
 | `R` | Put the drone back on its pad, with the battery as it is. After a crash: bring out the next drone, with a full one |
 | `N` | New game on the next course |
@@ -180,6 +182,7 @@ moves on to the next one.
 | `C` | Show what the camera can see |
 | `X` | The camera picture on the panel: sharp, or the drone's own 32 x 32 pixels |
 | `H` | Hide or show the key list |
+| `Esc` | Quit |
 
 **The flight controller always does the stabilising.** You never have to
 balance the drone yourself.
@@ -279,8 +282,8 @@ height and climb rate.
 - The drone is a real 3D model, read from a file: see [The drone](#the-drone).
   The room view has a close-up of it in the corner.
 
-There is no graphics card behind any of this. Every pixel is worked out by the
-processor, in Python, which is why three more things are there to keep it at
+In the window there is no graphics card behind any of this. Every pixel is
+worked out by the processor, in Python, which is why three more things are there to keep it at
 60 pictures a second: a second Python process paints the drone and takes the
 sharp camera picture on another core while the game carries on; in the room
 view the room and its boxes are painted once and kept; and if frames still
@@ -354,35 +357,39 @@ Over 20 four-minute games in the big room, on courses of every kind (courses
 | --- | --- | --- | --- | --- | --- |
 | Fully aware | 562 | 61 | 40 | 20% | 0 |
 | Own map | 490 | 54 | 40 | 22% | 0 |
-| Sensors only | 297 | 35 | 40 | 6% | 0 |
+| Sensors only | 299 | 36 | 40 | 29% | 0 |
 
 Drawing its own map costs it 13% of its deliveries. Having no map and no
 planner, and not knowing how far away the pad is, costs it 47%: it
 makes 53% of the deliveries the fully aware autopilot makes. Each of them
-went to charge twice in every game. The 6% is one game, course 112, where the
-sensors-only autopilot took a long time to find the station; in the other
-nineteen its battery never fell below 37%. Its longest wait for one delivery
-was on course 117, a room of walls: nearly three minutes.
+went to charge twice in every game. The 29% is one game, course 112, where a
+beam right beside the charging station holds the sensors-only autopilot up; in
+the other nineteen its battery never fell below 37%. Its longest wait for one
+delivery was on course 117, a room of walls: nearly three minutes.
 
-Options: `--view first`, `--mode sport`, `--mouse 0.3` (mouse sensitivity),
+Options: `--view first`, `--mode sport`, `--mouse 0.3` (mouse sensitivity: degrees of turn per pixel, 0 for a mouse that does not steer),
 `--seed 7` (start on course 7), `--terrain hills` (what the courses are made
 of: any of the ten kinds listed under [Courses from a seed](#courses-from-a-seed),
-or `any`, the default), `--room small` (the practice room), `--obstacles 8` (how much to build; 0 is an empty room), `--drones 5`,
+or `any`, the default), `--room small` (the practice room), `--obstacles 8` (how much to build, from 0, an empty room, to 40), `--drones 5`,
 `--drain 3` (how many times faster than a real battery the game's runs down:
 6 unless told otherwise, 1 for a real one), `--no-noise` (perfect sensors),
 `--demo` (the autopilot flies from the start), `--knows map` or
 `--knows sensors` (the autopilot starts out on its own map, or kept to its
-sensors and the pad's direction), `--scale 2` (how big to draw the window: 1
-is 1240 x 680; left out, the display's own scale).
+sensors and the pad's direction), `--scale 2` (how big to draw the window,
+from 0.5 to 4: 1 is 1240 x 680; left out, the display's own scale). An option
+that makes no sense (`--drones 0`, `--mouse nan`, a `--screenshot` in a folder
+that is not there) is turned down in one line before anything starts, and so
+it is by `evaluate.py`, `train.py`, `teach.py` and `plot_training.py`.
 
 On Windows, pressing `Shift` five times in a row brings up the "Sticky Keys"
 offer. Say no and switch that shortcut off (Settings, Accessibility, Keyboard),
 or descend with `Left Ctrl` instead.
 
 `evaluate.py` has its own keys: `Space` knock, `R` new episode, `N` next
-course, `V` next view, `Q` / `E` walk around the room, `C` camera, `X` the
-camera's own 32 x 32 picture, `P` swap pilot, `G` gust of wind, `O` drop a
-surprise obstacle. It takes `--scale` too.
+course, `L` land or take off again (with `--land`), `V` next view, `Q` / `E`
+walk around the room, `C` camera, `X` the camera's own 32 x 32 picture, `P`
+swap pilot, `G` gust of wind, `O` drop a surprise obstacle, `Esc` quit. It
+takes `--scale` too.
 
 ## Play it in your browser
 
@@ -412,7 +419,7 @@ mode. The address chooses the game:
 | Address ends with | What you get |
 | --- | --- |
 | `play/` | a new course every time, you fly |
-| `play/?demo=1` | the autopilot flies, and cannot be interrupted |
+| `play/?demo=1` | the autopilot flies, and cannot be interrupted. If it loses a drone it brings out the next by itself a few seconds later, and after the last one it starts the next course |
 | `play/?seed=7` | course 7 |
 | `play/?room=small` | the 8 x 6 m practice room |
 | `play/?terrain=city` | one kind of course (the names are under [Courses from a seed](#courses-from-a-seed)) |
@@ -421,7 +428,9 @@ mode. The address chooses the game:
 | `play/?mode=sport` | sport mode |
 | `play/?bench=1` | measures how fast this computer flies a tick, and says so under the picture |
 
-They can be joined with `&`: `play/?seed=7&demo=1&knows=map`.
+They can be joined with `&`: `play/?seed=7&demo=1&knows=map`. An address the
+game cannot make sense of (`?seed=abc`, `?room=moon`) gets a line saying what
+is wrong with it, not some other game.
 
 **How fast it is.** The game needs 60 ticks a second, so Python has 16.7 ms
 for each. On the laptop this was written on (integrated graphics, no graphics
@@ -480,7 +489,7 @@ two pilots fairly.
 | `platforms` | tables, slabs floating in mid-air, shelves sticking out of the walls, steps, pyramids, slabs hung on rods |
 | `gates` | gates and windows to fly through, beams to go over, under or between, tunnels |
 | `cave` | spikes and curtains hanging from the ceiling, columns, floating slabs |
-| `everything` | a wall or two, some hills, and as many of the pieces above as there is room for (two or three in the small room, seven or so in the big one) |
+| `everything` | a wall or two, some hills, and as many of the pieces above as there is room for (about three in the small room, about nine in the big one) |
 | `any` | one of them, picked by the seed |
 
 Everything is built from boxes, because boxes are what the rest of the
@@ -666,7 +675,9 @@ way you would cross a dark room towards a ringing phone.
    pad is *underneath* what it landed on: it takes off, flies clear, comes
    down beside the thing and goes in underneath. It works the same thing out
    without touching down if it finds itself over the edge of a roof with the
-   pad straight below: an edge is no place to put four feet. And if the pad is
+   pad straight below: an edge is no place to put four feet. Or if something
+   just under its propellers (a beam beside the pad) has kept it from going
+   down for three seconds. And if the pad is
    well above it with something over its head, the pad is *on top* of that
    thing: it flies straight on until there is open sky over it, climbs, and
    comes back in over the top.
@@ -680,8 +691,10 @@ long wall costs it twenty or thirty seconds. A room cut up by several
 ceiling-high walls with one door in each is the hardest thing for it: it
 nearly always gets there, but slowly, and now and then very slowly. (On
 course 117, a room of walls, it was once seen to take nearly five minutes over
-a single pad; on course 112 it reached the charging station with 6% left in
-the battery. Neither has been put right.) Its own trials, on courses it had
+a single pad, and that has not been put right. On course 112 it used to
+reach the charging station with 6% left in the battery, kept off it by a beam
+beside the station. Now it takes the station to be underneath the beam and
+goes in from the side, with 29% left.) Its own trials, on courses it had
 never flown:
 
 | Room | Courses | Deliveries | Drones lost |
@@ -726,14 +739,15 @@ assets/
 game.py            the game's rules: pads, score, battery, crashes, and the autopilot (no window)
 play_manual.py     fly it yourself: the game's window, keys and mouse
 web_game.py        the same game for a web page: keys in, what to draw out
-play/              the web page: index.html, play.js (draws it with three.js), play.css,
-                   and gymnasium.py (a stand-in for Gymnasium, which a browser's Python has not got)
+play/              the web page: index.html, play.js (draws it with three.js), logic.js (its own small
+                   decisions: the address, its clock, the map's fog), play.css, and gymnasium.py (a
+                   stand-in for Gymnasium, which a browser's Python has not got)
 _config.yml        tells GitHub Pages to serve the Python files the page fetches
 view_model.py      look at the 3D model by itself, or at one of your own
 train.py           train a network by practice (PPO, reinforcement learning)
 teach.py           teach a network by showing it what a teacher does (imitation learning)
 evaluate.py        watch or score a pilot: hovering, missions, exploring, landing, working days
-options.py         checks on what is typed on the command line (a negative seed, no drones), shared by those two
+options.py         checks on what is typed on the command line (a negative seed, no drones), shared by all the programs
 plot_training.py   draw the learning curves from a training run
 checkpoints/       the supplied network (hover_latest.zip), and lessons/ with the network after each lesson
 tests/             checks on the physics, sensors, controller, game, terrain, planner, mapper, model, picture and web page
@@ -793,7 +807,7 @@ back, so you can tell which way it is facing).
 ```
 
 shows it by itself: drag to turn it, roll the wheel to come closer, `Space`
-stops the propellers.
+stops the propellers, `T` stops it turning by itself, `R` puts the view back.
 
 The model is only what the drone looks like. What it weighs, where its motors
 are and how it flies all come from `env/airframe.py`, and the tests check that
@@ -2185,7 +2199,7 @@ explores (the mapper and the planner run too). Training draws nothing at all.
 
 ## Tests
 
-`pytest` runs 939 checks (twenty to thirty-five minutes on a laptop, depending on
+`pytest` runs 1064 checks (twenty to thirty-five minutes on a laptop, depending on
 what else it is doing). Some of what they pin down:
 
 - Free fall matches the textbook; a tumbling drone conserves angular momentum.
@@ -2365,6 +2379,70 @@ file; what they found is fixed, and each fix has a check):
   paint order in one go.
 - The tests find the saved networks whichever folder pytest is started from.
 
+Checks added after the second audit (seven more reviewers: the documents
+against the code, the web page, training, the first audit's fixes, random
+keys and long games, the sensors-only autopilot, and these tests
+themselves):
+
+- In a crowded room a path still leads to the pad and to the charging
+  station. A place that was cleared for one and then given up is put back as
+  it was.
+- The yellow path follows a pilot who takes the controls on the way down.
+- An autopilot that knows the whole room and finds no way says so, and asks
+  again every few seconds, instead of hovering until the battery is flat.
+- `I` says what it has been set to, even with the autopilot off.
+- The battery never reads less than empty.
+- All the programs turn down what makes no sense in one line: a seed too
+  big, a run called `../x`, a network that is not there, `--scale 50`,
+  `--mouse nan`, `--obstacles 41`, a `--screenshot` with no folder to go in.
+  A training run says so before it replaces a saved network, and plotting a
+  run that has not started says that it has not.
+- A watched landing, and a watched hover, start with the charge asked for.
+- A delivery's three extra scores (soft, on target, quick) are each worth
+  exactly what [Fly it yourself](#fly-it-yourself) says. `R` on a drone standing on its
+  pad does not fill the battery. The autopilot goes to charge at 30% (50%
+  when it has to feel its way), and stays until the battery is full.
+- Kept to its senses, a drone held off the pad by a beam beside it takes the
+  pad to be underneath after three seconds, and goes in from the side. (On
+  course 112 the charging station is 7 cm from such a beam. The drone used
+  to hang over it for forty seconds and touch down with 6% left. In thirty
+  four-minute games, twenty in the big room and ten in the small, the change
+  left 28 exactly as they were and one changed by a hair. On course 112 the
+  lowest battery is now 29%, with 14 deliveries instead of 12.)
+- On the page: one jerk of the mouse counts for no more than 150 pixels, a
+  browser flying four ticks a frame turns no further for the same move, either
+  Shift key comes down, and the page is told when the room has changed and
+  when the autopilot only knows which way the pad is.
+
+The reviewer of the tests planted small bugs in the code, one at a time, to
+see whether any check noticed: 80 of them were tried, and 42 went unnoticed.
+One of those turned out to change nothing at all. Each of the other 41 now
+makes a check fail. Most of those checks are in `tests/test_limits_physics.py`
+and `tests/test_limits_controllers.py`:
+
+- The ceiling is a wall like the others. On a flat battery the motors are
+  told nothing and run down. Ground effect never adds more than 30%. The
+  floor can push a foot but never pull it. A box overhead is not ground.
+- Speeding a rotor up twists the body the other way, and a tumbling drone
+  with its rotors spinning keeps its angular momentum. A fast spin is braked
+  much harder than a slow one.
+- The accelerometer has an offset that is new each power-up. The rangefinder
+  never reads less than nothing. How far the gyro drifts in five seconds does
+  not depend on how often it is read. Out of the camera's range is pure
+  black however grainy the picture, and the floor is a checkerboard.
+- The flight controller's limits: how much it can learn about a steady push,
+  nothing learned while it is already leaning flat out, no more lean against
+  a wind than a strong wind needs, the short way round to a heading, and full
+  forward with full sideways still within the tilt limit.
+- A working day goes to charge at 30%, stays until the battery is full, and
+  tries a landing again that never reached the charger. An explorer gives up
+  waiting to see into space it never looks at. A blockage one cube thick
+  across the path means planning again, and what the planner reckons each
+  cube costs is worked out afresh when something new is seen.
+- Kept to its senses, the drone does not come down again until it is well
+  below what it landed on by mistake, forgets that after a minute, only comes
+  down once it is nearly straight above the pad, and keeps air over its head.
+
 The game in the browser (`tests/test_web.py`; no browser is run, but the
 game is loaded the way the page loads it):
 
@@ -2395,6 +2473,28 @@ game is loaded the way the page loads it):
   reach the page whole.
 - The site serves the files whose names begin with an underscore, and the two
   libraries are asked for at fixed versions.
+- A demonstration carries on by itself: a lost drone is followed by the next
+  a few seconds later, and the last one by the next course.
+- Whatever keys are pressed, at all three levels of knowing, what the page is
+  sent is text a browser can read (strict JSON: no NaN, no infinity).
+- Pressing `I` with the autopilot off puts the same line on the page as in
+  the window, for the same few seconds.
+
+The page's own script (`tests/test_page.py`; these need Node.js and are
+skipped without it):
+
+- `play.js` and `logic.js` are valid JavaScript, and the page asks `logic.js`
+  only for things it has.
+- The address is read as this README says: names in any case, a course that
+  is not a whole number or a `demo` that is neither yes nor no is turned down
+  in words, and names it does not know are ignored.
+- The page's clock flies sixty ticks a second whatever the screen's refresh
+  rate, never more than four ticks in a frame, and nothing at all after a
+  pause (a tab left in the background). Its "running slow" line only appears
+  when the game really is behind.
+- The fog on the page's map is where the drone has not looked: `play.js`'s own
+  map-drawing code is run on a real map from the game.
+- A page that cannot start (no WebGL, a library that would not load) says so.
 
 ## Changes from the original brief
 
@@ -2467,10 +2567,13 @@ What could come next (there is no fixed schedule):
    to be checked on every other test first: so far only hovering has been
    flown blind.
 8. **Moving obstacles**, and a mapper that can forget.
-9. **A graphics card for the picture.** Every pixel is worked out by the
-   processor, in Python. That is why each face of the drone is one flat
-   colour, why shadows only ever fall straight down, and why the window is no
-   bigger. A 3D engine could be handed the same model file and the same
-   room, and be sent the drone's position 60 times a second by the simulator,
-   which would stay exactly as it is: the physics, the sensors and the
-   training do not depend on how the picture is made.
+9. **A graphics card for the window's picture.** In the window every pixel is
+   worked out by the processor, in Python. That is why each face of the drone
+   is one flat colour, why shadows only ever fall straight down, and why the
+   window is no bigger. The [browser version](#play-it-in-your-browser)
+   already does it the other way: the page is handed the same model file and
+   the same room, and is sent the drone's position 60 times a second by the
+   simulator, which stays exactly as it is. The same could be done for the
+   window, or with a full 3D engine for real lighting and textures: the
+   physics, the sensors and the training do not depend on how the picture is
+   made.
