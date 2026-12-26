@@ -30,7 +30,8 @@ at all.
     gates       things to fly through: gates, walls with a window, tunnels, beams to go over or under
     cave        things hanging from the ceiling (spikes, curtains, hung slabs) over columns
                 and floating slabs
-    everything  a wall, low hills, and some of every piece there is
+    everything  a wall or two, low hills, and a handful of the sixteen other pieces (about three of them
+                in the small room, about nine in the big one)
 
 The first five are what the networks were taught and measured on, so "any"
 still means one of those five unless ``kinds`` says otherwise: adding a kind

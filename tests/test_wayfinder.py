@@ -585,3 +585,22 @@ def test_held_off_the_pad_by_a_beam_beside_it_it_goes_in_from_the_side():
     drone = Ghost(world, (1.0, 3.0), (5.0, 3.0, 0.0))  # it sets off from the top of a block 2.6 m high
     assert drone.fly(25.0), f"not down after {drone.time:.0f} s"  # (it took 32 s)
     assert drone.finder.under and drone.closest > 0.1 and not drone.blind
+
+
+def test_standing_on_the_charging_station_again_it_puts_its_height_right():
+    """Found in a 30-minute game with no map: the height it adds up from the flow sensor crept half a metre in
+    twenty minutes. The floor it remembered from before then seemed to be "something just below" it over the
+    charging station, it was kept off, and the battery ran out. The station does not move: standing on it
+    again, it takes its height to be what it was the first time."""
+    finder = Wayfinder(Camera(), LENS, TILT, drop=DROP, reach=BODY)
+    finder.position = np.array([1.0, 2.0, 0.3])
+    finder.mark_home()  # the first time it stands there: this is how high the station is, by its reckoning
+    assert finder.position.tolist() == [1.0, 2.0, 0.3]
+    finder.position = np.array([1.2, 1.9, -0.15])  # back after twenty minutes: nearly half a metre out
+    finder.mark_home()
+    assert finder.position.tolist() == [1.2, 1.9, 0.3]  # the height is put right, and nothing else is touched
+    assert [point.tolist() for point in finder._trail] == [[1.2, 1.9, 0.3]]  # and its trail starts from there
+    finder.new_goal()
+    finder.position = np.array([1.1, 2.1, 0.6])
+    finder.mark_home()  # (it is the same station whatever it has been sent to do since)
+    assert finder.position[2] == 0.3

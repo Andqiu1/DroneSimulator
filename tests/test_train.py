@@ -176,16 +176,20 @@ def test_the_seed_of_this_run_is_used_and_not_the_one_the_network_was_saved_with
         (["--n-envs", "0"], "1 or more"), (["--checkpoint-every", "0"], "1 or more"),
         (["--lr", "-1"], "more than 0"), (["--final-lr", "0"], "more than 0"), (["--seed", "-1"], "0 or more"),
         (["--turning", "7"], "1 or less"), (["--landing", "-0.5"], "0 or more"), (["--battery-ramp", "2"], "1 or less"),
-        (["--low-battery", "0"], "more than 0"), (["--max-wind", "nan"], "not a number"), (["--spawn-speed", "-1"], "0 or more"),
+        (["--low-battery", "0"], "more than 0"), (["--max-wind", "nan"], "not a number"), (["--max-wind", "1e9"], "30 or less"), (["--spawn-speed", "-1"], "0 or more"),
         (["--resume", "checkpoints/no_such_network.zip"], "no file called"),
-        (["--run-name", "../elsewhere"], "will not do as a name"),
+        (["--run-name", "../elsewhere"], "will not do as a name"), (["--run-name", "v1.5"], "will not do as a name"),
+        (["--resume", "README.md"], "is not a network saved by"),
     ],
 )  # fmt: skip
 def test_training_turns_down_options_that_make_no_sense(arguments, says, tmp_path, monkeypatch, capsys):
     """--timesteps 0 used to save a network that had learned nothing over the one called hover, and say "Saved".
     The others ended in errors from deep inside."""
     monkeypatch.setattr(train, "CHECKPOINTS", tmp_path / "checkpoints")
-    monkeypatch.setattr("sys.argv", ["train.py", *arguments])
+    monkeypatch.setattr(train, "LOGS", tmp_path / "logs", raising=False)
+    # (The shortest run there is, in case an option is let through one day: the check then fails in
+    # seconds. It used to start a whole training run, and "fail" by never ending.)
+    monkeypatch.setattr("sys.argv", ["train.py", "--timesteps", "1", "--n-envs", "1", *arguments])
     with pytest.raises(SystemExit) as stopped:
         train.main()
     assert stopped.value.code == 2 and says in capsys.readouterr().err

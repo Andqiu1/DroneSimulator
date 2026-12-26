@@ -1005,9 +1005,11 @@ function fit() {
 function catchMouse(on) {
   if (!py || py.demo) return;
   if (on && document.pointerLockElement !== stage) {
+    // (A phone or a tablet has no mouse to catch, and its browser no way of catching one: a tap does nothing.)
+    if (!stage.requestPointerLock) return;
     const asked = stage.requestPointerLock();
     if (asked && asked.catch) asked.catch(() => {});
-  } else if (!on && document.pointerLockElement === stage) {
+  } else if (!on && document.pointerLockElement === stage && document.exitPointerLock) {
     document.exitPointerLock();
   }
 }
@@ -1043,7 +1045,11 @@ function listen() {
   });
   when(window, "keyup", (event) => { if (GAME_KEYS.has(event.code)) py.key(event.code, false); });
   when(window, "blur", () => py.letGo());
-  when(document, "visibilitychange", () => { if (document.hidden) py.letGo(); });
+  when(document, "visibilitychange", () => {
+    if (!document.hidden) return;
+    py.letGo();
+    if (pace) pace.away(); // (the time behind another tab is not the game's, and not this computer being slow)
+  });
   when(document, "pointerlockchange", () => py.pointer(document.pointerLockElement === stage));
   stage.addEventListener("contextmenu", (event) => event.preventDefault());
   when(stage, "mousedown", (event) => {

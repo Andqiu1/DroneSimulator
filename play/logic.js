@@ -56,7 +56,14 @@ export class Pace {
     this.tick = tick; // seconds of the game's time in one tick
     this.last = now; // when the last frame was asked for (milliseconds)
     this.owed = 0; // seconds of the game's time not yet flown
+    this.hidden = false; // the page has been behind another tab since the last frame
+    this.slow = false; // the last frame came more than half a second after the one before
     this.restart(now);
+  }
+
+  /** The page says it has gone out of sight: the time until the next frame is a pause, however long or short. */
+  away() {
+    this.hidden = true;
   }
 
   restart(now) {
@@ -69,13 +76,19 @@ export class Pace {
   due(now) {
     let gap = now - this.last;
     this.last = now;
-    if (gap > 500) {
-      // The page was still loading, or was hidden behind another tab. That time is not owed to the game, and
-      // it says nothing about how fast this computer is: start counting afresh.
+    const long = gap > 500;
+    if (this.hidden || (long && !this.slow)) {
+      // A pause: the page was still loading, or was hidden behind another tab (it says so with away(), and a
+      // single long gap out of nowhere is taken for the same). That time is not owed to the game, and it says
+      // nothing about how fast this computer is: start counting afresh.
       this.restart(now);
       this.owed = 0;
       gap = 0;
     }
+    // Two long gaps running are no pause: this computer takes that long over every frame. That time counts,
+    // or the game would never fly at all and the line under the picture would never say why.
+    this.slow = long && !this.hidden;
+    this.hidden = false;
     // Normally one tick per frame. On a screen that shows more than 60 frames a second some frames have
     // nothing new to show; on a computer that cannot keep up, a frame flies two to four ticks, so that the
     // drone still flies at its real speed instead of in slow motion.

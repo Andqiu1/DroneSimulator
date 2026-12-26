@@ -1,6 +1,7 @@
 """Are options that make no sense turned down when they are typed, in plain words?"""
 
 import argparse
+import zipfile
 
 import pytest
 
@@ -60,18 +61,24 @@ def test_a_whole_number_can_have_a_most_and_a_seed_has_one():
 
 
 def test_the_name_of_a_run_is_a_plain_word_and_never_a_path():
-    assert run_name("land2") == "land2" and run_name("my-run_3.b") == "my-run_3.b"
-    for text in ("", "../elsewhere", "a/b", "a\\b", ".hidden", "two words", "c:name"):
+    assert run_name("land2") == "land2" and run_name("my-run_3-b") == "my-run_3-b"
+    # ("v1.5": its network was saved as "v1.5_latest", with no ".zip", and not found again under the name printed.)
+    for text in ("", "../elsewhere", "a/b", "a\\b", ".hidden", "two words", "c:name", "v1.5", "my-run_3.b"):
         with pytest.raises(argparse.ArgumentTypeError):
             run_name(text)
 
 
 def test_a_saved_network_has_to_be_there(tmp_path):
-    (tmp_path / "net.zip").write_bytes(b"")
+    zipfile.ZipFile(tmp_path / "net.zip", "w").close()
     assert saved_network(str(tmp_path / "net.zip")) == str(tmp_path / "net.zip")
     assert saved_network(str(tmp_path / "net")) == str(tmp_path / "net")  # (the ending may be left off, as it may be when loading)
     for text in ("", str(tmp_path / "other"), str(tmp_path / "other.zip"), str(tmp_path)):
-        with pytest.raises(argparse.ArgumentTypeError):
+        with pytest.raises(argparse.ArgumentTypeError, match="no file called"):
+            saved_network(text)
+    # A file that is there and is no zip file at all: said in one line, not found out deep inside the loading of it.
+    (tmp_path / "notes.zip").write_text("not a network")
+    for text in (str(tmp_path / "notes.zip"), str(tmp_path / "notes")):
+        with pytest.raises(argparse.ArgumentTypeError, match="is not a network saved by"):
             saved_network(text)
 
 
@@ -84,6 +91,6 @@ def test_a_picture_is_saved_in_a_folder_that_is_there(tmp_path):
 
 def test_a_window_is_drawn_no_smaller_than_half_size_and_no_bigger_than_four_times():
     assert SCALE("0.5") == 0.5 and SCALE("1.25") == 1.25 and SCALE("4") == 4.0
-    for text in ("0.1", "0", "-1", "50", "1e9", "inf", "nan", "big"):
+    for text in ("0.1", "0.49", "0", "-1", "4.01", "50", "1e9", "inf", "nan", "big"):
         with pytest.raises(argparse.ArgumentTypeError):
             SCALE(text)

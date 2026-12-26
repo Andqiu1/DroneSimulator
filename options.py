@@ -10,6 +10,7 @@ from __future__ import annotations
 import argparse
 import math
 import os
+import zipfile
 
 
 def whole(least: int = 0, most: int | None = None):
@@ -34,15 +35,20 @@ SEED = whole(0, 2**32 - 1)  # what the random number generators will take as a s
 
 def run_name(text: str) -> str:
     """A name for a run: it becomes part of a file's name, so it must be a plain word, not a path."""
-    if not text or not all(c.isalnum() or c in "_-." for c in text) or text.startswith("."):
+    # (No full stops either: a network called "v1.5_latest" is saved without its ".zip", since what follows the
+    # stop is taken for an ending already, and then it is not found under the name the program printed.)
+    if not text or not all(c.isalnum() or c in "_-" for c in text):
         raise argparse.ArgumentTypeError(f"{text!r} will not do as a name: letters, digits, _ and - only")
     return text
 
 
 def saved_network(text: str) -> str:
-    """The path of a saved network (.zip, with or without the ending). It has to be there."""
-    if not text or not any(os.path.isfile(text + ending) for ending in ("", ".zip")):
+    """The path of a saved network (.zip, with or without the ending). It has to be there, and to be a zip file."""
+    found = [text + ending for ending in ("", ".zip") if text and os.path.isfile(text + ending)]
+    if not found:
         raise argparse.ArgumentTypeError(f"there is no file called {text}")
+    if not zipfile.is_zipfile(found[0]):  # (the one that would be opened: the name as given comes first)
+        raise argparse.ArgumentTypeError(f"{text} is not a network saved by train.py or teach.py")
     return text
 
 

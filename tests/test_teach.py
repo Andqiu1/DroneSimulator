@@ -1,6 +1,7 @@
 """Do the teachers fly on any battery and land, and does a student learn to give their answers?"""
 
 import os
+import zipfile
 
 import numpy as np
 import pytest
@@ -391,15 +392,16 @@ def test_each_lesson_saves_under_a_name_of_its_own_unless_told_otherwise():
         (["--rounds", "-1"], "1 or more"), (["--rounds", "0"], "1 or more"), (["--steps", "0"], "1 or more"),
         (["--epochs", "0"], "1 or more"), (["--n-envs", "0"], "1 or more"), (["--lr", "-1"], "more than 0"),
         (["--seed", "-1"], "0 or more"), (["--try-teacher", "-1"], "0 or more"), (["--turning", "7"], "1 or less"),
-        (["--landing", "1.5"], "1 or less"), (["--low-battery", "0"], "more than 0"),
+        (["--landing", "1.5"], "1 or less"), (["--low-battery", "0"], "more than 0"), (["--max-wind", "1e9"], "30 or less"),
         (["--teacher", "no_such_teacher.zip"], "no file called"), (["--run-name", "a/b"], "will not do as a name"),
+        (["--run-name", "v1.5"], "will not do as a name"), (["--teacher", "README.md"], "is not a network saved by"),
     ],
 )  # fmt: skip
 def test_teaching_turns_down_options_that_make_no_sense(arguments, says, tmp_path, monkeypatch, capsys):
     """--rounds -1 used to save the student untaught, as if it had been taught; --steps 0 and --n-envs 0 ended in
     errors from deep inside; --try-teacher -1 printed the headings of a table and nothing under them."""
     student = tmp_path / "student.zip"
-    student.write_bytes(b"")  # (it only has to be there: nothing gets as far as opening it)
+    zipfile.ZipFile(student, "w").close()  # (it only has to be there, and a zip file: nothing gets as far as opening it)
     monkeypatch.setattr(teach, "CHECKPOINTS", tmp_path / "checkpoints")
     monkeypatch.setattr("sys.argv", ["teach.py", "--student", str(student), *arguments])
     with pytest.raises(SystemExit) as stopped:
@@ -413,3 +415,14 @@ def test_teaching_needs_a_student_that_is_there(monkeypatch, capsys):
     with pytest.raises(SystemExit) as stopped:
         teach.main()
     assert stopped.value.code == 2 and "there is no file called checkpoints/no_such_student" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("count", [1, 2, 3, 9, 10, 11, 19, 20, 21, 200])
+def test_however_short_the_round_something_is_kept_back_to_check_with(count):
+    """A round of ten steps or fewer kept nothing back, and "how far from the teacher" then divided by nought:
+    ``teach.py --steps 1 --n-envs 1`` ended in a ZeroDivisionError."""
+    lessons = {"action": np.zeros((count, 4), dtype=np.float32), "value": np.arange(count, dtype=np.float32)}
+    to_learn, to_check = hold_back(lessons)
+    assert len(to_check["action"]) >= 1 and len(to_learn["action"]) + len(to_check["action"]) == count
+    assert len(to_learn["action"]) >= min(count - 1, 1)  # (and, of two steps or more, something to learn from)
+    assert to_check["value"][-1] == count - 1  # the last of the round, as before

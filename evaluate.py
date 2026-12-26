@@ -1002,7 +1002,9 @@ def main() -> None:
     parser.add_argument("--seed", type=whole(0), default=None)
     parser.add_argument("--spawn-radius", type=number(least=0.0), default=None, help="scoring: throw it in from up to this far (m)")
     parser.add_argument("--spawn-speed", type=number(least=0.0), default=None, help="scoring: throw it in at up to this speed (m/s)")
-    parser.add_argument("--wind", type=number(least=0.0), default=0.0, help="wind of up to this speed (m/s), new every episode")
+    parser.add_argument(
+        "--wind", type=number(least=0.0, most=30.0), default=0.0, help="wind of up to this speed (m/s, 30 at most), new every episode"
+    )  # fmt: skip
     parser.add_argument(
         "--charge", type=number(above=0.0, most=1.0), default=None,
         help="a hover or --land: how full the battery starts (0.5 = half; left out: full, and 0.3 for --land)",
@@ -1013,14 +1015,17 @@ def main() -> None:
         help="--whole-battery, --charging: use the battery up this many times as fast (as it comes: 1, and 10)",
     )  # fmt: skip
     parser.add_argument("--charging", action="store_true", help="a working day round a course, charging when the battery is low")
-    parser.add_argument("--minutes", type=number(above=0.0), default=ROUNDS_MINUTES, help="--charging: how long each working day is")
+    parser.add_argument(
+        "--minutes", type=number(above=0.0), default=None,
+        help=f"--charging with --episodes: how long each working day is (as it comes: {ROUNDS_MINUTES:g})",
+    )  # fmt: skip
     parser.add_argument("--turn", action="store_true", help="scoring: face a new heading, then look right round")
     parser.add_argument("--knock", action="store_true", help="scoring: knocked hard in mid-hover, how soon is it back?")
     parser.add_argument("--land", action="store_true", help="land on a charging station, charge, and take off again")
     parser.add_argument("--mission", action="store_true", help="cross a seeded obstacle course on a planned path")
     parser.add_argument(
-        "--terrain", default="any", choices=terrain.ALL_STYLES + ("any",),
-        help="missions: the kind of course (any: one of the five kinds the network practised on)",
+        "--terrain", default=None, choices=terrain.ALL_STYLES + ("any",),
+        help="--mission, --charging: the kind of course (as it comes: any, one of the five kinds the network practised on)",
     )  # fmt: skip
     parser.add_argument("--room", default="small", choices=sorted(ROOMS), help="missions: which room (big: 16 x 12 x 5 m)")
     parser.add_argument(
@@ -1069,6 +1074,18 @@ def main() -> None:
         parser.error("--aware is for hovering and for --mission")
     if (args.room != "small" or args.anywhere) and not args.mission:
         parser.error("--room and --anywhere are for --mission")
+    # An option that belongs to one test, given without it, used to be dropped without a word: the hover that was
+    # flown instead looked like an answer. (--explore even left the network out of the table.)
+    if args.explore and not args.mission:
+        parser.error("--explore is for --mission")
+    if args.terrain is not None and not (args.mission or args.charging):
+        parser.error("--terrain is for --mission and --charging")
+    if args.drain is not None and not (args.whole_battery or args.charging):
+        parser.error("--drain is for --whole-battery and --charging")
+    if args.minutes is not None and not (args.charging and args.episodes):
+        parser.error("--minutes is how long a scored working day is: it goes with --charging --episodes 1")
+    args.terrain = "any" if args.terrain is None else args.terrain
+    args.minutes = ROUNDS_MINUTES if args.minutes is None else args.minutes
 
     probe = DroneEnv()  # only used to read the drone's spec sheet
     try:

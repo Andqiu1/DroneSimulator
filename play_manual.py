@@ -254,8 +254,12 @@ class App:
         if self.auto or self.show_path or self.told > 0.0:
             hud.append(KNOWS_NOTES[game.knows] + ("" if self.demo else "  (I)"))
         if self.auto or self.show_path:
-            if game.autopilot.lost:
+            if game.autopilot.set_down:
+                hud.append("no way found: down to save the battery, and still looking")
+            elif game.autopilot.lost:
                 hud.append("no way found yet: looking again")
+            elif game.autopilot.tight and self.auto:
+                hud.append("a tight way: taking it slowly")
             if self.auto and game.autopilot.feeling and game.autopilot.finder and game.state == FLYING:
                 hud.append(f"feeling its way: {game.autopilot.finder.doing}")
         renderer.path = game.autopilot.path if self.show_path else []

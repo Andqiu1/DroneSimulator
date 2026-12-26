@@ -250,7 +250,10 @@ def learn(policy, lessons: dict, epochs: int = 4, lr: float = 1e-4, batch: int =
 
 def hold_back(lessons: dict, share: float = HELD_BACK) -> tuple[dict, dict]:
     """Split a round's lessons into those to learn from and a last part to check with."""
-    cut = int(round(len(lessons["action"]) * (1.0 - share)))
+    count = len(lessons["action"])
+    # (The last step is always kept back. A round of a handful of steps used to keep none, and then
+    # "how far from the teacher, on average" divided by nought.)
+    cut = max(0, min(int(round(count * (1.0 - share))), count - 1))
     return {key: rows[:cut] for key, rows in lessons.items()}, {key: rows[cut:] for key, rows in lessons.items()}
 
 
@@ -334,7 +337,7 @@ def main() -> None:
     parser.add_argument("--turning", type=share, default=0.5, metavar="SHARE", help="the share of episodes with turning practice")
     parser.add_argument("--spawn-radius", type=number(least=0.0), default=1.5, help="m; the drone is thrown in from up to this far")
     parser.add_argument("--spawn-speed", type=number(least=0.0), default=2.0, help="m/s; and up to this fast")
-    parser.add_argument("--max-wind", type=number(least=0.0), default=4.0, help="m/s; wind of up to this strength")
+    parser.add_argument("--max-wind", type=number(least=0.0, most=30.0), default=4.0, help="m/s; wind of up to this strength (30 at most)")
     parser.add_argument("--terrain", default="any", choices=TERRAINS, help="what the courses are made of")
     parser.add_argument(
         "--try-teacher", type=whole(0), default=0, metavar="EPISODES",

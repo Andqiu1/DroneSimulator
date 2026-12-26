@@ -551,6 +551,7 @@ class Wayfinder:
         self._held = False  # the last move asked to go down, and something just below stopped it
         self._held_for = 0.0  # s: how long that has kept it off the pad (for this goal)
         self._dt = 0.0  # s: the length of this tick
+        self._station_height: float | None = None  # how high, by its own reckoning, the charging station is
         self._trail: list[np.ndarray] = []  # the way it has come since it stood somewhere it will want to get back to
         self._retrace = False  # it is following that trail back
         self._aim: int | None = None  # the point of the trail it is making for...
@@ -596,6 +597,14 @@ class Wayfinder:
         positions, by dead reckoning. Going back, it can follow that trail
         instead of finding the way all over again.
         """
+        # The station does not move, and its own reckoning of how high it is does: the height is added up from
+        # the flow sensor, and creeps a little with every landing. Standing on the station again, it puts that
+        # right. (Left alone it was half a metre out after twenty minutes. The floor it remembered from before
+        # was then "something just below" it over the station, which kept it off until the battery was flat.)
+        if self._station_height is None:
+            self._station_height = float(self.position[2])
+        else:
+            self.position[2] = self._station_height
         self._trail = [self.position.copy()]
         self._retrace = False
 

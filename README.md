@@ -217,15 +217,18 @@ switch off: you have landed. These are crashes instead:
 a shelf, a bridge: come down on it with the legs and the drone stands there,
 just as it would on the floor, and takes off from it again. What still breaks
 it is what would break it anywhere: coming down too fast, flying into the
-*side* of something, or setting down half over an edge (it tips off). Where
+*side* of something, or setting down half over an edge. All four feet have to
+be over the same ground before the motors switch off. With one foot past the
+edge they stay on and the screen says `a foot is past the edge`: move further
+on and it lands, keep pushing down and it tips off and breaks. Where
 a course has roofs big enough, about two pads in five are **up on one**. The
 screen says so, the column of light stands on the roof, and landing on the
 floor underneath does not count: you are told how far above you the pad is.
 
 **The room** is 16 m long, 12 m wide and 5 m high, and the pads turn up all
 over it. `--room small` plays in the 8 x 6 x 4 m practice room instead: the
-one the network was trained in, and the one every measurement further down
-this page was made in.
+one the network was trained in, and the one most of the measurements further
+down this page were made in (those made in the big room say so).
 
 **Scoring.** Landing on the green pad scores 100, plus up to 50 each for a soft
 touchdown (full marks at 0.3 m/s or slower), for landing in the middle, and for
@@ -319,6 +322,15 @@ breaks off, flies to the charging station, lands there, waits the five seconds
 for a full battery and goes back to work. How it does over twenty games is in
 the table further down.
 
+The planner keeps half a metre from everything, and a pilot can fly through
+a gap narrower than that. Given the controls in a place the planner has no
+way out of, the autopilot looks for a way that keeps 35 cm instead and flies
+it at half speed (`a tight way: taking it slowly`), going back to the roomier
+kind as soon as there is one. With no way at all it says so, asks again
+every four seconds, and after twelve seconds comes down where it is to wait:
+standing uses no battery, and hovering until it was flat would lose the
+drone.
+
 ![The autopilot setting off on course 10. The yellow line is its plan to the pad](docs/game_autopilot.png)
 
 **What the autopilot knows** (`I`). It can be asked to fly at three levels,
@@ -357,15 +369,16 @@ Over 20 four-minute games in the big room, on courses of every kind (courses
 | --- | --- | --- | --- | --- | --- |
 | Fully aware | 562 | 61 | 40 | 20% | 0 |
 | Own map | 490 | 54 | 40 | 22% | 0 |
-| Sensors only | 299 | 36 | 40 | 29% | 0 |
+| Sensors only | 300 | 36 | 40 | 29% | 0 |
 
 Drawing its own map costs it 13% of its deliveries. Having no map and no
 planner, and not knowing how far away the pad is, costs it 47%: it
 makes 53% of the deliveries the fully aware autopilot makes. Each of them
 went to charge twice in every game. The 29% is one game, course 112, where a
 beam right beside the charging station holds the sensors-only autopilot up; in
-the other nineteen its battery never fell below 37%. Its longest wait for one
-delivery was on course 117, a room of walls: nearly three minutes.
+the other nineteen its battery never fell below 37%. On course 117, a room of
+walls, it had been on its way to one pad for nearly three minutes when the
+game ended; the longest wait that did end in a delivery was 75 seconds.
 
 Options: `--view first`, `--mode sport`, `--mouse 0.3` (mouse sensitivity: degrees of turn per pixel, 0 for a mouse that does not steer),
 `--seed 7` (start on course 7), `--terrain hills` (what the courses are made
@@ -1210,8 +1223,10 @@ Useful options:
 | `--low-battery 0.05` | practise on a part-used battery: episodes start somewhere between 5% charge and full. Without it every episode starts full. The lowest charge slides down from full over the first half of the run; `--battery-ramp 0` starts on every level at once |
 | `--run-name windy` | names the log folder and the checkpoints |
 
-While it trains, `python plot_training.py` draws the learning curves into
-`logs/hover/training.png`, and `tensorboard --logdir logs` shows them live.
+While it trains, `.\.venv\Scripts\python.exe plot_training.py --run-name mine`
+draws the learning curves of the run called `mine` into
+`logs/mine/training.png` (left out, `--run-name` is `hover`), and
+`.\.venv\Scripts\tensorboard.exe --logdir logs` shows them live.
 
 ## Results
 
@@ -2199,7 +2214,7 @@ explores (the mapper and the planner run too). Training draws nothing at all.
 
 ## Tests
 
-`pytest` runs 1064 checks (twenty to thirty-five minutes on a laptop, depending on
+`pytest` runs 1185 checks (twenty to thirty-five minutes on a laptop, depending on
 what else it is doing). Some of what they pin down:
 
 - Free fall matches the textbook; a tumbling drone conserves angular momentum.
@@ -2346,8 +2361,11 @@ the autopilot, `evaluate.py`, the physics, the planner, the picture and this
 file; what they found is fixed, and each fix has a check):
 
 - Every pad, and the charging station, is somewhere the planner can find a
-  way to. Nothing is cleared away in the middle of a game. A room built full
-  of walls still has a charging station.
+  way to. In the middle of a game a pad goes back to where one has been
+  before sooner than have anything cleared away for it. (Where there is no
+  such place either, a site is still levelled: the third audit saw it in
+  three crowded small rooms out of 3,880 games.) A room built full of walls
+  still has a charging station.
 - Mapping the room for itself, the autopilot never climbs past space it has
   not looked at: it is wider than a cube of its map.
 - Kept to its sensors, the autopilot still knows where it is after somebody
@@ -2389,11 +2407,13 @@ themselves):
   it was.
 - The yellow path follows a pilot who takes the controls on the way down.
 - An autopilot that knows the whole room and finds no way says so, and asks
-  again every few seconds, instead of hovering until the battery is flat.
+  again every few seconds. (That was not enough: it got the same answer
+  each time and still hovered until the battery was flat. See the third
+  audit, below.)
 - `I` says what it has been set to, even with the autopilot off.
 - The battery never reads less than empty.
-- All the programs turn down what makes no sense in one line: a seed too
-  big, a run called `../x`, a network that is not there, `--scale 50`,
+- The programs turn down what makes no sense in one line: a training seed
+  too big, a run called `../x`, a network that is not there, `--scale 50`,
   `--mouse nan`, `--obstacles 41`, a `--screenshot` with no folder to go in.
   A training run says so before it replaces a saved network, and plotting a
   run that has not started says that it has not.
@@ -2442,6 +2462,80 @@ and `tests/test_limits_controllers.py`:
 - Kept to its senses, the drone does not come down again until it is well
   below what it landed on by mistake, forgets that after a minute, only comes
   down once it is nearly straight above the pad, and keeps air over its head.
+
+Checks added after the third audit (seven reviewers again: what the second
+audit's fixes had broken, the web page, this file and the options against
+the code, every combination of the game's switches, long games, the numbers
+on this page measured again, and more planted bugs), and after a bug report
+from a player:
+
+- **"When you land on an obstacle you clip through it."** Three feet on the
+  top of a wall and one past its edge counted as a landing. The motors were
+  cut, the drone tipped over the edge and hung inside the wall upside down,
+  and the screen went on saying LANDED: nothing looked at a standing drone
+  again. Now a touchdown counts only with all four feet over the same
+  ground, the screen says why it does not, and a standing drone that is
+  knocked over is lost like any other. Flown down onto the top of a wall a
+  quarter of a metre thick, 0 to 12 cm off its middle, the drone is never
+  called landed while it is toppling.
+- A room built as full as it can be (course 76, the big room, 40 obstacles:
+  447 boxes of wall) has a way to every pad and to the charging station.
+  Where the places the dice pick keep turning out to be walled in, the pad
+  goes under a spot the planner is known to reach. In 3,000 rooms, with six
+  pads in each, there was a way to every pad and every station.
+- With no way that keeps half a metre from everything, the fully aware
+  autopilot takes one that keeps 35 cm, slowly, and goes back to the roomier
+  kind as soon as there is one. Walled in on every side it says so, asks
+  again, comes down to wait, and flies on when a wall is taken away.
+- "No way found" is not said of a drone that has crashed, or of an autopilot
+  that has only just been told the whole room again.
+- A trip to the charging station is not carried into a new game, a new
+  drone, or past a full battery.
+- Kept to its sensors, the yellow line goes when the pilot takes the
+  controls.
+- `evaluate.py` turns down `--explore`, `--terrain`, `--drain` and
+  `--minutes` given without the test they belong to (each used to fly a
+  plain hover as if it were not there), and a wind of more than 30 m/s.
+- A run cannot be called `v1.5` (its network was saved without `.zip`, and
+  not found again under the name printed). A file that is not a zip file is
+  not taken for a network. A round of teaching too short to keep anything
+  back to check with keeps its last step.
+- Kept to its sensors, a drone standing on the charging station again takes
+  its height to be what it was the first time it stood there. (It adds its
+  height up from the flow sensor, and the sum crept: in a 30-minute game on
+  course 1 in the big room it was 45 cm out after 23 minutes. The floor it
+  remembered from earlier then seemed to be something just under it, right
+  over the station. It was kept off, and the battery ran out after 24
+  minutes and 98 deliveries. The same game now runs the whole half hour:
+  130 deliveries, and no drone lost. In the twenty four-minute games of the
+  table under [Fly it yourself](#fly-it-yourself), three changed by one
+  delivery each, 300 in all where there were 299, and nothing else moved.)
+- Asking whether a bit of floor is clear looks only at the boxes near it,
+  and answers as it always did: asked about 446,094 spots in 96 rooms the
+  old way and the new, the answer was the same every time. (Every box in
+  the room used to be looked at, a few hundred times for each new pad. In
+  a room built as full as it can be, with over four hundred boxes, the game
+  stood still at every delivery: 0.44 s on this laptop, and now 0.11 s.)
+
+Each of this round's fixes was then taken out again, one at a time, 31
+times in all, to see that a check fails without it. Two checks did not,
+and were made stricter until they did.
+
+The reviewer of the tests planted bugs again: the 43 from the second audit
+that had not been run, and a hundred new ones in files that audit had not
+reached (the window's picture, the reader of the model file, the page's
+own code, the game in the page, the command line, the game's rules, the
+terrain, the planner and the mapper). It found no bug in the game itself.
+73 of the planted bugs now each make a check fail, 72 of them a check in
+`tests/test_limits_game.py`, and every one of the 73 was planted once more
+in the finished code to make sure. Three change nothing that can be seen.
+Two were in a line this round's fixes rewrote. One is left without a
+check: forgetting to plan again when the number of boxes in the room
+changes. That makes no difference in a game, where boxes are only ever
+taken away, and a way planned round a box that has gone is still a way.
+The same reviewer found that the check on `train.py`'s options would have
+started a whole training run, and never finished, had an option ever been
+let through. It now asks for the shortest run there is.
 
 The game in the browser (`tests/test_web.py`; no browser is run, but the
 game is loaded the way the page loads it):
@@ -2495,6 +2589,13 @@ skipped without it):
 - The fog on the page's map is where the drone has not looked: `play.js`'s own
   map-drawing code is run on a real map from the game.
 - A page that cannot start (no WebGL, a library that would not load) says so.
+- The whole of `play.js` is run, on a stand-in for the browser that is fed
+  what the game really sends: it starts, draws frame after frame, passes the
+  keys and the mouse on, and lets go of them all when the tab is left.
+- A tap where the mouse cannot be caught (a phone, a tablet) does not stop
+  the page, and a demonstration leaves the mouse alone.
+- A computer too slow to keep up is not taken for a tab left in the
+  background: the game goes on, slowly, and the page says how slowly.
 
 ## Changes from the original brief
 

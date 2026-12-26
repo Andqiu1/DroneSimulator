@@ -1979,9 +1979,20 @@ def test_the_yellow_path_follows_a_pilot_who_takes_over_on_the_way_down():
     app.close()
 
 
-def test_knowing_the_whole_room_and_finding_no_way_it_says_so_and_asks_again(monkeypatch):
+def put(game, where):
+    """Pick the drone up and set it down somewhere else, standing still (as if the pilot had flown it there)."""
+    dyn = game.env.dyn
+    dyn.x, dyn.y, dyn.z = where
+    dyn.vx = dyn.vy = dyn.vz = 0.0
+    game.env.readings = game.env.exact_readings()
+    game._stay_xy = game._stay_z = game._seen_p = None  # (the place it was holding is not where it is any more)
+
+
+def test_with_no_way_that_keeps_half_a_metre_off_it_takes_a_tighter_one_slowly():
     """Flown by hand to where the planner (which keeps half a metre from everything) has no way out, and then
-    handed to the autopilot: it hovered there until the battery ran out, and the screen said only AUTOPILOT."""
+    handed to the autopilot: it hovered there until the battery ran out, and the screen said only AUTOPILOT.
+    (After the second audit it said "no way found yet", asked again every few seconds, got the same answer, and
+    still hovered there until the battery ran out.)"""
     from env.pathfinder import Map
 
     os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
@@ -1990,35 +2001,136 @@ def test_knowing_the_whole_room_and_finding_no_way_it_says_so_and_asks_again(mon
     shown = {}
     app.renderer.draw = lambda **said: shown.update(said)
     pilot, shut_in = game.autopilot, (13.54, 8.44, 0.95)
-    course = Map.of_world(game.env.world)
-    assert course.find_path(shut_in, (*game.pad, game.pad_height + AutoPilot.CRUISE)) is None  # (this is such a place)
-
-    def put(where):
-        dyn = game.env.dyn
-        dyn.x, dyn.y, dyn.z = where
-        dyn.vx = dyn.vy = dyn.vz = 0.0
-        game.env.readings = game.env.exact_readings()
-        game._stay_xy = game._stay_z = game._seen_p = None  # (the place it was holding is not where it is any more)
+    over_the_pad = (*game.pad, game.pad_height + AutoPilot.CRUISE)
+    assert Map.of_world(game.env.world).find_path(shut_in, over_the_pad) is None  # (this is such a place)
+    assert Map.of_world(game.env.world, margin=AutoPilot.TIGHT).find_path(shut_in, over_the_pad) is not None
 
     press(app, pygame.K_SPACE, frames=40)
     release(app, pygame.K_SPACE)
-    put(shut_in)
-    plans = []
-    real = pilot.plan
-    monkeypatch.setattr(pilot, "plan", lambda: plans.append(game.env.dyn.time) or real())
+    put(game, shut_in)
     press(app, pygame.K_f, frames=2)
     release(app, pygame.K_f)
-    assert app.auto and pilot.lost and pilot.follower is None
+    assert app.auto and pilot.tight and not pilot.lost and pilot.follower is not None
+    assert "a tight way: taking it slowly" in shown["hud"] and "no way found yet: looking again" not in shown["hud"]
+    fastest, nearest, boxes = 0.0, 9.0, game.env.world.obstacles.tolist()
+    for _ in range(60 * 45):
+        still_tight = pilot.tight
+        app.frame()
+        assert game.state not in (CRASHED, GAME_OVER), f"lost the drone: {game.banner()[0]}"
+        dyn = game.env.dyn
+        if pilot.tight:
+            fastest = max(fastest, math.hypot(dyn.vx, dyn.vy))
+        if game.state == FLYING:
+            nearest = min(nearest, min(math.dist(dyn.position, np.clip(dyn.position, box[:3], box[3:])) for box in boxes))
+        if game.deliveries:
+            break
+    assert game.deliveries == 1, "it never got out"
+    assert not still_tight  # as soon as there was a way with room to spare it took that: well before the pad
+    assert 0.2 < fastest < 1.0  # it went along the tight way at half the stick: 0.76 m/s (1.47 at the whole of it)
+    assert nearest > 0.3  # and its middle never came closer than this to anything (its propellers reach 0.2 m)
+    app.close()
+
+
+def test_with_no_way_at_all_it_says_so_asks_again_and_comes_down_to_wait(monkeypatch):
+    """Walled in on every side, from the floor to the ceiling. It used to hover there until the battery was flat,
+    and that was a drone lost. Now it comes down, and standing uses no battery. When a wall goes, so does it."""
+    os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+    game = Game(seed=3, obstacles=0, room="small", noise=False)
+    app = App(game, window=False)
+    shown = {}
+    app.renderer.draw = lambda **said: shown.update(said)
+    pilot, dyn = game.autopilot, game.env.dyn
+    x, y = 6.0, 1.5
+    walls = [
+        [x - 1.0, y - 1.0, 0.0, x - 0.8, y + 1.0, 4.0], [x + 0.8, y - 1.0, 0.0, x + 1.0, y + 1.0, 4.0],
+        [x - 1.0, y - 1.0, 0.0, x + 1.0, y - 0.8, 4.0], [x - 1.0, y + 0.8, 0.0, x + 1.0, y + 1.0, 4.0],
+    ]  # fmt: skip
+    game._put_back(walls)
+    put(game, (x, y, dyn.z))  # standing on the floor in the middle of them
+    press(app, pygame.K_SPACE, frames=60)
+    release(app, pygame.K_SPACE, frames=60)
+    assert game.state == FLYING and dyn.z > 0.8
+    plans = []
+    real = pilot.plan
+    monkeypatch.setattr(pilot, "plan", lambda: plans.append(dyn.time) or real())
+    press(app, pygame.K_f, frames=2)
+    release(app, pygame.K_f)
+    assert app.auto and pilot.lost and pilot.follower is None and not pilot.tight and not pilot.set_down
     assert "no way found yet: looking again" in shown["hud"]
+    hovering = tuple(dyn.position)
     for _ in range(int(60 * (2 * AutoPilot.TRY_AGAIN + 1))):
         app.frame()
     assert game.state == FLYING and pilot.lost and len(plans) >= 3  # it has asked again, twice, and is still where it was
-    assert math.dist(game.env.dyn.position, shut_in) < 0.3
-    put((*game.home, 1.2))  # somewhere there is a way from (as if the pilot had flown it out)
-    for _ in range(int(60 * (AutoPilot.TRY_AGAIN + 1))):
+    assert math.dist(dyn.position, hovering) < 0.3 and not pilot.set_down
+    state = game.state  # (a drone that goes down in there is not looking for a way any more, and the screen does not say so)
+    game.state = CRASHED
+    assert not pilot.lost and not pilot.set_down
+    game.state = state
+    for _ in range(int(60 * (AutoPilot.SET_DOWN + 8))):
         app.frame()
-    assert not pilot.lost and pilot.follower is not None and "no way found yet: looking again" not in shown["hud"]
+    assert game.state == LANDED and pilot.lost and pilot.set_down and game.standing_at == pytest.approx(0.0, abs=0.01)
+    assert "no way found: down to save the battery, and still looking" in shown["hud"]
+    charge, asked = dyn.charge, len(plans)
+    for _ in range(60 * 30):
+        app.frame()
+    assert game.state == LANDED and dyn.charge > charge - 0.02  # (half a minute in the air costs ten times that)
+    assert len(plans) >= asked + 5  # and it has gone on asking
+    game._put_back(walls[:3])  # one of the walls is taken away
+    for _ in range(60 * 40):
+        app.frame()
+        assert game.state not in (CRASHED, GAME_OVER), f"lost the drone: {game.banner()[0]}"
+        if game.deliveries:
+            break
+    assert game.deliveries == 1 and not pilot.lost and not pilot.set_down
+    assert not any("no way found" in line for line in shown["hud"])
     app.close()
+
+
+def test_a_drone_that_has_crashed_is_not_looking_for_a_way():
+    """"no way found yet: looking again" stood on the crash screen, with a way there for the asking: the autopilot
+    had been feeling its way (no path), the drone was lost, and I made it fully aware again. Nothing plans on a
+    crash screen, so the path it had been given before, for another state of affairs, was taken for "none found"."""
+    os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+    app = App(Game(seed=1, noise=False), window=False)
+    shown = {}
+    app.renderer.draw = lambda **said: shown.update(said)
+    game, pilot = app.game, app.game.autopilot
+    press(app, pygame.K_f, frames=60)  # fully aware: a path is planned
+    release(app, pygame.K_f)
+    assert pilot.follower is not None and not pilot.lost
+    for _ in range(2):  # -> its own map -> sensors only
+        press(app, pygame.K_i, frames=1)
+        release(app, pygame.K_i)
+    for _ in range(60):
+        app.frame()
+    assert game.knows == SENSORS and pilot.follower is None and not pilot.lost
+    game._crashed()
+    app.frame()
+    press(app, pygame.K_i, frames=1)  # fully aware again, on the crash screen
+    release(app, pygame.K_i)
+    for _ in range(30):
+        app.frame()
+    assert game.state == CRASHED and game.knows == AWARE and not pilot.lost
+    assert not any("no way found" in line for line in shown["hud"])
+    app.close()
+
+
+def test_told_the_whole_room_again_it_has_not_lost_its_way_before_it_has_looked():
+    """Between I and the next tick, the path it was given before it was kept to its sensors (and has not got any
+    more) was taken for "none found": the line could show for the one frame drawn in between."""
+    game = Game(seed=1, noise=False)
+    pilot = game.autopilot
+    for _ in range(120):
+        game.update(pilot.controls())
+    assert pilot.follower is not None and not pilot.lost
+    game.set_knows(SENSORS)
+    for _ in range(60):
+        game.update(pilot.controls())
+    assert game.state == FLYING and pilot.follower is None and not pilot.lost
+    game.set_knows(AWARE)
+    assert pilot.follower is None and not pilot.lost  # it has not asked yet: that is not "no way"
+    game.update(pilot.controls())
+    assert pilot.follower is not None and not pilot.lost
 
 
 def test_i_says_what_it_has_been_set_to_even_when_nothing_else_would(app):
@@ -2100,3 +2212,222 @@ def test_the_autopilot_goes_to_charge_at_thirty_percent_and_at_fifty_when_it_has
     assert with_battery_at(low - 0.02) and pilot.goal == game.charger and pilot.goal_height == 0.0
     assert with_battery_at(0.9) and with_battery_at(0.99)  # it is not done at 90%, nor at 99%
     assert not with_battery_at(1.0) and pilot.goal == game.pad
+
+
+# ---------------------------------------------------------------- found in the third audit, and by a player
+THIN = [3.875, 1.0, 0.0, 4.125, 5.0, 1.2]  # a wall a quarter of a metre thick: its top is hardly wider than the drone's feet
+
+
+def hand_to(game, x, y, height, heading, seconds, down=False):
+    """A pilot with a steady hand: the sticks towards a place, the nose to a heading (``down``: and SHIFT held)."""
+
+    def stick(amount):
+        return max(-1.0, min(1.0, amount))
+
+    for _ in range(int(seconds * 60)):
+        if game.state != FLYING:
+            return
+        dyn, yaw = game.env.dyn, game.env.exact_readings().euler[2]
+        dx, dy = x - dyn.x, y - dyn.y
+        ahead, left = math.cos(yaw) * dx + math.sin(yaw) * dy, -math.sin(yaw) * dx + math.cos(yaw) * dy
+        turn = math.atan2(math.sin(heading - yaw), math.cos(heading - yaw))
+        up = -1.0 if down else stick((height - dyn.z) / 0.5)
+        game.update(Controls(forward=stick(ahead / 0.8), right=stick(-left / 0.8), up=up, turn=stick(turn / 0.5)))
+
+
+@pytest.mark.parametrize("off, heading", [(0.03, 45), (0.0, 0), (0.06, 45), (0.09, 0), (0.12, 90)])
+def test_a_drone_is_never_called_landed_with_a_foot_past_the_edge_of_what_it_is_on(off, heading):
+    """A player's bug: "when you land on an obstacle you clip through it". Three feet on the top of a wall and one
+    past its edge counted as a landing. The motors were cut, the drone tipped over the edge and hung inside the
+    wall, upside down, and the screen went on saying LANDED (nothing looked at a standing drone again)."""
+    game = Game(seed=3, obstacles=0, room="small", noise=False)
+    game._put_back([THIN])
+    play(game, Controls(up=1), 1.5)
+    x, y, top = 4.0 + off, 3.0, THIN[5]
+    hand_to(game, x, y, top + 0.8, math.radians(heading), 11.0)  # over the wall, that far from the middle of its top
+    assert game.state == FLYING and math.hypot(game.env.dyn.x - x, game.env.dyn.y - y) < 0.05
+    hand_to(game, x, y, 0.0, math.radians(heading), 10.0, down=True)
+    dyn = game.env.dyn
+    for _ in range(8 * 60):  # ...and then eight seconds with the keys let go
+        game.update(HANDS_OFF)
+        if game.state == LANDED:
+            assert dyn.tilt < math.radians(5.0) and game.standing_square, "called landed, and toppling"
+    assert game.state in (LANDED, CRASHED)
+    if game.state == LANDED:  # on top of the wall, or (having slid off it in one piece) on the floor beside it
+        assert game.standing_at == pytest.approx(top, abs=0.01) or game.standing_at == pytest.approx(0.0, abs=0.01)
+    else:
+        assert game.banner()[0] in ("CRASHED: hit an obstacle", "CRASHED: flipped over", "CRASHED: a propeller hit the floor")
+
+
+def test_a_touchdown_counts_only_with_all_four_feet_over_the_same_ground():
+    game = airborne()
+    dyn = game.env.dyn
+    assert game.standing_square and game.banner()[1] is None
+    dyn.support, dyn.feet_on_ground = [1.2, 1.2, 1.2, 0.0], 3  # (as the physics leaves them: one foot is over the floor)
+    assert not game.standing_square
+    assert game.banner() == (None, "a foot is past the edge: it cannot stand here", RED)
+    dyn.support = [1.2, 1.2, 1.2, 1.2]  # all four on the same roof (or on two that are level with each other)
+    assert game.standing_square and game.banner()[1] is None
+
+
+def test_a_standing_drone_that_is_knocked_over_is_lost_and_one_that_is_only_rocked_is_not():
+    """Standing used to be safe whatever happened: nothing asked whether the drone was still in one piece."""
+    game = Game(seed=3, obstacles=0, room="small", noise=False)
+    game.env.dyn.apply_impulse(dv=(1.5, 0.0, 0.6), domega=(8.0, 0.0, 0.0))  # rocked on its legs: 25 degrees, and back
+    play(game, HANDS_OFF, 4.0)
+    assert game.state == LANDED and game.drones == 3 and game.env.dyn.tilt < math.radians(2.0)
+    game.env.dyn.apply_impulse(dv=(0.0, 0.0, 1.0), domega=(14.0, 0.0, 0.0))  # thrown over
+    play(game, HANDS_OFF, 4.0)
+    assert game.state == CRASHED and game.drones == 2
+    assert game.banner()[0] in ("CRASHED: a propeller hit the floor", "CRASHED: flipped over")
+
+
+def test_a_room_built_as_full_as_it_can_be_still_has_a_way_to_every_pad_and_to_the_station():
+    """Course 76, big room, 40 obstacles: 447 boxes of wall. The first pad was put where no path led. (Sites
+    levelled for a pad were asked about twelve times in all, and those twelve were used up on low ground: the
+    first site among the walls was then taken without asking.)"""
+    from env.pathfinder import Map
+
+    game = Game(seed=76, room="big", obstacles=40, terrain="any", kinds=terrain.ALL_STYLES)
+    assert game.env.terrain_built == "walls" and len(game.env.world.obstacles) > 400
+    for _ in range(4):
+        course = Map.of_world(game.env.world)
+        here = (*game.home, game.home_height + game.env.dyn.rest_height)
+        assert course.find_path(here, (*game.pad, game.pad_height + AutoPilot.CRUISE)) is not None, f"no way to {game.pad}"
+        assert course.find_path(here, (*game.charger, AutoPilot.CRUISE)) is not None, "no way to the charging station"
+        assert math.dist(game.home, game.pad) >= 1.2
+        game.home, game.home_height = game.pad, game.pad_height
+        game._choose_pad()
+
+
+def test_the_places_within_reach_are_places_the_planner_can_get_to():
+    game = Game(seed=21, obstacles=8, terrain="walls", room="big", noise=False)
+    first, again = game._within_reach(np.random.default_rng(1)), game._within_reach(np.random.default_rng(1))
+    other = game._within_reach(np.random.default_rng(2))
+    assert len(first) > 100 and first == again and first != other and sorted(first) == sorted(other)  # the dice only order them
+    assert all(game._can_get_to(x, y) for x, y in first[:60])
+    width, depth, _ = game.env.world.size
+    assert all(0.0 < x < width and 0.0 < y < depth for x, y in first)
+    shut_in = (13.54, 8.44)  # (where the planner has no way to: see the test of the tight way out)
+    assert not game._can_get_to(*shut_in) and min(math.dist(shut_in, site) for site in first) > 0.2
+
+
+@pytest.mark.parametrize("how", ["a new game", "a new drone", "charged to full by hand"])
+def test_a_trip_to_the_charging_station_is_not_carried_into_another_flight(how):
+    """Taken over on its way to charge, and then N, or a crash and R, or a full charge by hand: the autopilot's
+    first act, given the controls back with a 98% battery, was to fly to the charging station."""
+    game = Game(seed=7, obstacles=4, terrain="any", room="big", noise=False, kinds=terrain.ALL_STYLES)
+    pilot = game.autopilot
+    for _ in range(180):
+        game.update(pilot.controls())
+    game.env.dyn.charge = 0.28  # the battery runs low...
+    for _ in range(30):
+        game.update(pilot.controls())
+    assert pilot.to_charger and pilot.goal == game.charger  # ...and it sets off for the station
+    play(game, HANDS_OFF, 0.5)  # the pilot takes over
+    if how == "a new game":
+        game.new_game()
+    elif how == "a new drone":
+        game._crashed()
+        game.respawn()
+    else:
+        game.env.reset(
+            options={
+                "on_ground": (*game.charger, 0.0), "obstacles": game.env.world.obstacles.tolist(),
+                "target": (*game.pad, game.pad_height), "charge": 0.5,
+            }
+        )  # fmt: skip
+        game._stand()
+        play(game, HANDS_OFF, 8.0)
+        assert game.banner()[0] == "FULLY CHARGED" or game.env.dyn.charge > 0.99
+    assert game.state == LANDED and game.env.dyn.charge > 0.99
+    play(game, Controls(up=1), 1.0)
+    game.update(pilot.controls())  # and gives the controls back
+    assert game.env.dyn.charge > 0.95 and not pilot.to_charger and pilot.goal == game.pad
+
+
+def test_kept_to_its_senses_the_line_goes_when_the_pilot_takes_the_controls():
+    """The yellow line is "the next stretch it has chosen". Taken off the controls it went on being drawn from the
+    drone, wherever that was flown, with the heading and the height it had last chosen: even to a new pad."""
+    game = Game(seed=7, obstacles=4, terrain="any", room="big", knows=SENSORS, kinds=terrain.ALL_STYLES)
+    pilot = game.autopilot
+    for _ in range(20 * 60):
+        game.update(pilot.controls())
+        if game.state == FLYING and pilot.path:
+            break
+    assert 2 <= len(pilot.path) <= 3  # it has chosen, and is flying it
+    game.update(Controls(forward=-1.0))  # S: the pilot takes over
+    game.update(Controls(forward=-1.0))
+    assert pilot.path == []
+    play(game, HANDS_OFF, 2.0)
+    assert game.state == FLYING and pilot.path == []
+    for _ in range(10 * 60):  # given back the controls, it chooses again, and the line is back
+        game.update(pilot.controls())
+        if pilot.path:
+            break
+    assert 2 <= len(pilot.path) <= 3
+
+
+def test_on_the_station_the_game_keeps_step_with_a_height_that_has_just_been_put_right():
+    """What the Wayfinder is told when somebody else has been flying is how far the game's own reckoning has
+    moved on since its last tick. Its height is put right on the charging station, and the two are compared
+    again there: left as they were, the next hand-over would have undone the correction."""
+    game = Game(seed=7, obstacles=4, terrain="any", room="big", knows=SENSORS, noise=False, kinds=terrain.ALL_STYLES)
+    pilot = game.autopilot
+    game.update(pilot.controls())  # (it has a Wayfinder now)
+    game.env.reset(
+        options={
+            "on_ground": (*game.charger, 0.0), "obstacles": game.env.world.obstacles.tolist(),
+            "target": (*game.pad, game.pad_height), "charge": 0.3,
+        }
+    )  # fmt: skip
+    game._stand()
+    play(game, HANDS_OFF, 0.5)  # (the legs take its weight)
+    assert game.state == LANDED and game.env.on_charger and game.env.dyn.charge < 0.995
+    pilot.to_charger = True
+    game.update(pilot.controls())  # standing on the station: this is how high it is, by its reckoning
+    stood = float(pilot.finder.position[2])
+    pilot.finder.position[2] -= 0.4  # (as if twenty minutes of flying had crept in)
+    game.update(pilot.controls())
+    assert game.state == LANDED and game.env.on_charger
+    assert pilot.finder.position[2] == pytest.approx(stood)
+    assert np.allclose(pilot._ahead_by, np.array(game.reckoned) - pilot.finder.position)
+
+
+def test_asking_whether_a_bit_of_floor_is_clear_gives_the_old_answer_without_looking_at_every_box(monkeypatch):
+    """Every box in the room used to be looked at, one by one, a few hundred times for each new pad. In a room
+    built as full as it can be (over four hundred boxes) the game stood still for half a second at every
+    delivery. Now only the boxes within reach of the spot are looked at, and the answer is the same."""
+    game = Game(seed=4, obstacles=40, terrain="walls", room="big", kinds=terrain.ALL_STYLES)
+    boxes = game.env.world.obstacles.tolist()
+    width, depth, height = game.env.world.size
+    assert len(boxes) > 300
+
+    def every_box(x, y, clear, tall_only):
+        return any(
+            math.hypot(max(b[0] - x, 0.0, x - b[3]), max(b[1] - y, 0.0, y - b[4])) < clear and b[2] < 1.6
+            and not (tall_only and b[5] <= 0.5 * height)
+            for b in boxes
+        )  # fmt: skip
+
+    dice = np.random.default_rng(0)
+    spots = [(dice.uniform(-0.5, width + 0.5), dice.uniform(-0.5, depth + 0.5)) for _ in range(300)]
+    reach = PAD_RADIUS + 0.45
+    for box in boxes[:30]:  # and right where the answer changes: a box's side, and exactly as far off it as counts
+        for off in (0.0, reach, -reach):
+            for hair in (0.0, 1e-12, -1e-12):
+                spots.append((box[0] - off + hair, (box[1] + box[4]) / 2))
+                spots.append(((box[0] + box[3]) / 2, box[4] + off + hair))
+    looked = []
+    over = Game._over
+    monkeypatch.setattr(Game, "_over", staticmethod(lambda *asked: looked.append(1) or over(*asked)))
+    answers = set()
+    for clear in (reach, 0.3):
+        for tall_only in (False, True):
+            for x, y in spots:
+                answer = game._blocked(x, y, clear, tall_only)
+                assert answer == every_box(x, y, clear, tall_only), (x, y, clear, tall_only)
+                answers.add(answer)
+    assert answers == {True, False}  # (both answers were given)
+    assert len(looked) < 0.1 * 4 * len(spots) * len(boxes)  # a tenth of the looking, at the very most
+    assert not Game(seed=4, obstacles=0)._blocked(1.0, 1.0)  # and an empty room is clear

@@ -3,8 +3,11 @@
 tests/test_web.py checks the Python the page runs. This file checks the page's own code, as far as that can
 be done with no browser: play/logic.js (what the address asks for, the page's clock, what each square of the
 map shows) is run for real, and so is the function in play/play.js that paints the map, on a map the
-simulator drew. That needs Node.js. Where it is not installed these checks are SKIPPED, and pytest says so:
-the page's JavaScript has then not been checked at all.
+simulator drew. And the whole of play/play.js is run on a stand-in for the browser (a page with the same
+elements, a three.js that accepts anything, and a game that plays back frames recorded from the real one), which
+shows that it starts, keeps going, and takes keys, taps and a change of size without a complaint. What it draws
+is not looked at: that needs a real browser. All of this needs Node.js. Where it is not installed these checks
+are SKIPPED, and pytest says so: the page's JavaScript has then not been checked at all.
 """
 
 import json
@@ -50,8 +53,9 @@ if (job.clocks) {
     let now = start;
     const pace = new logic.Pace(tick, 0), lines = [], flown = [];
     let most = 0, total = 0;
-    for (const [frames, gap, python] of stretches) {
+    for (const [frames, gap, python, away] of stretches) {
       let ticksHere = 0;
+      if (away) pace.away(); // (the page tells its clock when it goes behind another tab)
       for (let i = 0; i < frames; i++) {
         now += gap;
         const ticks = pace.due(now);
@@ -212,8 +216,12 @@ def test_the_pages_clock_flies_sixty_ticks_a_second_whatever_the_screen_does(tmp
         dict(tick=tick, start=0.0, stretches=[[130, 100.0, 22.0]]),
         # ten seconds of flying, a minute behind another tab, ten seconds more
         dict(tick=tick, start=0.0, stretches=[[600, 1000 / 60, 2.0], [1, 60000.0, 2.0], [600, 1000 / 60, 2.0]]),
+        # a computer that takes more than half a second over every frame
+        dict(tick=tick, start=0.0, stretches=[[100, 600.0, 100.0]]),
+        # the same computer, with a short while behind another tab in the middle (the page says when it goes)
+        dict(tick=tick, start=0.0, stretches=[[30, 600.0, 100.0], [1, 300.0, 100.0, True], [70, 600.0, 100.0]]),
     ]
-    quick, fast_screen, slow, too_slow, hidden = run_page(tmp_path, {"clocks": clocks})["clocks"]
+    quick, fast_screen, slow, too_slow, hidden, crawling, crawling_away = run_page(tmp_path, {"clocks": clocks})["clocks"]
 
     assert 598 <= quick["total"] <= 600 and quick["most"] == 1
     assert len(quick["lines"]) == 9 and all("real speed" not in line for line in quick["lines"])  # (no false alarm)
@@ -232,6 +240,14 @@ def test_the_pages_clock_flies_sixty_ticks_a_second_whatever_the_screen_does(tmp
     assert gap == 0 and hidden["most"] == 1  # the minute away is not flown in a burst when the tab comes back...
     assert 598 <= before <= 600 and 598 <= after <= 600
     assert all("real speed" not in line for line in hidden["lines"])  # ...and is not taken for a slow computer
+
+    # Every gap over half a second used to be taken for a pause: on a computer that slow the game never flew
+    # at all, and the line that says why never appeared.
+    assert crawling["most"] == 4 and crawling["total"] >= 4 * 98
+    assert len(crawling["lines"]) == 1 and "11% of its real speed" in crawling["lines"][0]
+    before, gap, after = crawling_away["flown"]
+    assert gap == 0 and before >= 4 * 28 and after >= 4 * 68
+    assert len(crawling_away["lines"]) == 1 and "11% of its real speed" in crawling_away["lines"][0]
 
 
 # ---------------------------------------------------------------- the map on the panel
@@ -256,3 +272,223 @@ def test_the_fog_on_the_pages_map_is_where_the_drone_has_not_looked(tmp_path):
     assert sorted(map(tuple, told["map"]["built"])) == cells(heights > 0.0)
     assert sorted(map(tuple, told["map"]["fog"])) == cells(~seen & ~(heights > 0.0))
     assert len(told["map"]["fog"]) > 100 and len(told["map"]["built"]) > 20
+
+
+# ---------------------------------------------------------------- the whole page, on a stand-in for the browser
+#: Runs play.js itself. argv: play.js, logic.mjs, the job, a folder to write in. The job: what the address asks
+#: for, frames recorded from the real game, whether this browser can catch the mouse, and what happens (a script
+#: of frames, taps, keys, a change of size, a spell behind another tab).
+WHOLE_PAGE = r"""
+import fs from "fs";
+import path from "path";
+import { pathToFileURL } from "url";
+const [playPath, logicPath, jobPath, folder] = process.argv.slice(2);
+const job = JSON.parse(fs.readFileSync(jobPath, "utf8"));
+
+// three.js: something that can be called, made, read from and written to, whatever is asked of it.
+function anything() {
+  const kept = {};
+  return new Proxy(function () {}, {
+    get(_, name) {
+      if (name === Symbol.toPrimitive) return () => 0;
+      if (name === Symbol.iterator) return function* () {};
+      if (name === "then") return undefined;
+      if (!(name in kept)) kept[name] = anything();
+      return kept[name];
+    },
+    set(_, name, value) { kept[name] = value; return true; },
+    apply() { return anything(); },
+    construct() { return anything(); },
+  });
+}
+globalThis.THREE = new Proxy({}, { get: (kept, name) => (name in kept ? kept[name] : (kept[name] = anything())) });
+
+// The page: the elements play.js asks for by name, which remember who is listening to them.
+const words = [];
+function element(id) {
+  const heard = {};
+  return {
+    id, hidden: id === "start" || id === "problem", style: {}, textContent: "", children: [], dataset: {}, className: "",
+    addEventListener(name, act) { (heard[name] ||= []).push(act); },
+    fire(name, event = {}) { (heard[name] || []).forEach((act) => act(event)); },
+    getContext() {
+      return new Proxy(
+        { measureText: () => ({ width: 100 }), fillText: (text) => words.push(String(text)) },
+        { get: (kept, name) => (name in kept ? kept[name] : () => {}), set: (kept, name, value) => ((kept[name] = value), true) },
+      );
+    },
+  };
+}
+const elements = {}, $ = (id) => (elements[id] ||= element(id));
+const win = element("window"), doc = element("document"), stage = $("stage");
+Object.assign(win, { devicePixelRatio: 1, innerWidth: 1280, innerHeight: 800 });
+Object.assign(doc, {
+  getElementById: $, documentElement: { clientWidth: 1280, clientHeight: 800 }, pointerLockElement: null, hidden: false,
+  createElement: () => Object.assign(element("made"), { width: 300, height: 150 }),
+});
+if (job.catches) { // a browser that can catch the mouse (Pointer Lock). A phone's cannot: it has neither function.
+  stage.requestPointerLock = () => { doc.pointerLockElement = stage; doc.fire("pointerlockchange"); };
+  doc.exitPointerLock = () => { doc.pointerLockElement = null; doc.fire("pointerlockchange"); };
+}
+globalThis.window = win;
+globalThis.document = doc;
+globalThis.location = { search: job.search };
+globalThis.ImageData = class { constructor(w, h) { this.data = new Uint8ClampedArray(4 * w * h); } };
+let next = null;
+globalThis.requestAnimationFrame = (act) => { next = act; };
+globalThis.fetch = async () => ({ ok: true, text: async () => "" });
+
+// Python: a game that plays back what the real one sent, and writes down what the page tells it.
+let played = 0, room = null;
+const told = [];
+const game = {
+  demo: job.demo,
+  setup: () => job.setup,
+  frame() { const state = job.states[Math.min(played++, job.states.length - 1)]; room = JSON.parse(state).room; return state; },
+  room: () => job.rooms[room],
+  key: (code, down) => told.push(["key", code, down]),
+  mouse: (dx) => told.push(["mouse", dx]),
+  pointer: (on) => told.push(["pointer", on]),
+  drag: (on) => told.push(["drag", on]),
+  let_go: () => told.push(["let_go"]),
+};
+globalThis.pyodideStandIn = {
+  loadPackage: async () => {}, FS: { mkdirTree() {}, writeFile() {} }, runPython() {},
+  pyimport: () => ({ WebGame: { callKwargs: (wanted) => { told.push(["new game", wanted]); return game; } } }),
+};
+
+// play.js as it is, but for where three.js, logic.js and Python come from.
+let source = fs.readFileSync(playPath, "utf8");
+function swap(from, to) {
+  if (source.split(from).length !== 2) throw new Error("play.js no longer has exactly one " + JSON.stringify(from));
+  source = source.replace(from, () => to);
+}
+swap('import * as THREE from "three";', "const THREE = globalThis.THREE;");
+for (const name of ["OBJLoader", "MTLLoader", "Line2", "LineGeometry", "LineMaterial"]) {
+  const line = source.split("\n").find((text) => text.startsWith(`import { ${name} } from "three/`));
+  if (!line) throw new Error("play.js no longer imports " + name + " as this check expects");
+  swap(line, `const ${name} = globalThis.THREE.${name};`);
+}
+swap('from "./logic.js"', "from " + JSON.stringify(pathToFileURL(logicPath).href));
+swap('const { loadPyodide } = await import(PYODIDE + "pyodide.mjs");', "const loadPyodide = async () => globalThis.pyodideStandIn;");
+fs.writeFileSync(path.join(folder, "play.mjs"), source);
+
+const out = { after: [] };
+const problem = () => ($("problem").hidden ? null : $("problem").textContent);
+await import(pathToFileURL(path.join(folder, "play.mjs")).href);
+for (let i = 0; i < 300 && !next && !problem(); i++) await new Promise((done) => setTimeout(done, 10));
+out.started = Boolean(next) && !problem();
+let now = performance.now();
+for (const [what, ...more] of out.started ? job.script : []) {
+  if (what === "frames") for (let i = 0; i < more[0]; i++) { now += 1000 / 60; next(now); }
+  else if (what === "tap") stage.fire("mousedown", { button: 0 });
+  else if (what === "right button") { stage.fire("mousedown", { button: 2 }); win.fire("mouseup", { button: 2 }); }
+  else if (what === "move") win.fire("mousemove", { movementX: more[0] });
+  else if (what === "click to fly") $("start").fire("click");
+  else if (what === "key") {
+    win.fire("keydown", { code: more[0], preventDefault() {} });
+    win.fire("keyup", { code: more[0] });
+  } else if (what === "size") {
+    Object.assign(doc.documentElement, { clientWidth: more[0], clientHeight: more[1] });
+    win.fire("resize");
+  } else if (what === "behind another tab") {
+    doc.hidden = true; doc.fire("visibilitychange");
+    doc.hidden = false; doc.fire("visibilitychange");
+  } else throw new Error("this check knows no " + what);
+  out.after.push([what, played, problem()]);
+}
+Object.assign(out, { played, told, words: words.length, problem: problem(), under: $("speed").textContent, start: $("start").hidden });
+console.log(JSON.stringify(out));
+process.exit(0);
+"""
+
+
+@pytest.fixture(scope="module")
+def recorded() -> dict:
+    """A short game, as the page is sent it: taking off by autopilot, the pictures, the map, the room view, the next course."""
+    page = WebGame(seed=5)
+    states, rooms = [], {}
+
+    def fly(ticks):
+        for _ in range(ticks):
+            states.append(page.frame(1))
+            number = json.loads(states[-1])["room"]
+            if number not in rooms:
+                rooms[number] = page.room()
+
+    def press(code):
+        page.key(code, True)
+        page.key(code, False)
+
+    fly(5)
+    for code, ticks in (("KeyF", 60), ("KeyX", 10), ("KeyC", 10), ("KeyI", 30), ("KeyB", 20), ("KeyN", 30), ("KeyI", 30), ("KeyV", 10)):
+        press(code)
+        fly(ticks)
+    assert len(rooms) == 2  # (N built another room on the way)
+    return dict(setup=page.setup(), states=states, rooms=rooms)
+
+
+def run_whole_page(tmp_path, recorded, script, search="", catches=True, demo=False) -> dict:
+    (tmp_path / "whole.mjs").write_text(WHOLE_PAGE, encoding="utf-8")
+    (tmp_path / "logic.mjs").write_text(LOGIC, encoding="utf-8")
+    job = dict(recorded, script=script, search=search, catches=catches, demo=demo)
+    (tmp_path / "job.json").write_text(json.dumps(job), encoding="utf-8")
+    run = subprocess.run(
+        [NODE, str(tmp_path / "whole.mjs"), str(PAGE / "play.js"), str(tmp_path / "logic.mjs"), str(tmp_path / "job.json"), str(tmp_path)],
+        capture_output=True, text=True, encoding="utf-8", timeout=120,
+    )  # fmt: skip
+    assert run.returncode == 0, run.stderr[-3000:]
+    return json.loads(run.stdout.strip().splitlines()[-1])
+
+
+@needs_node
+def test_the_whole_page_starts_and_keeps_going_on_what_the_game_really_sends(tmp_path, recorded):
+    """Every name play.js reads from a frame, a room and the setup is one the game sends, or this stops with an error."""
+    frames = len(recorded["states"])
+    script = [["frames", 100], ["size", 400, 700], ["frames", 20], ["size", 1920, 1080], ["frames", frames - 120]]
+    page = run_whole_page(tmp_path, recorded, script, search="?seed=5&knows=map")
+    assert page["started"] and page["problem"] is None, page["problem"]
+    assert page["played"] == frames  # one frame of the game for every frame of a 60 Hz screen
+    assert page["told"][0] == ["new game", {"seed": 5, "knows": "map"}]  # what the address asked for
+    assert page["words"] > 2000  # (the lines on the visor and the panel were written, frame after frame)
+    assert page["under"].startswith("Python ") and "frames a second" in page["under"] and "real speed" not in page["under"]
+
+
+@needs_node
+def test_keys_the_mouse_and_a_spell_behind_another_tab_reach_the_game(tmp_path, recorded):
+    script = [
+        ["frames", 3], ["tap"], ["move", 40], ["key", "KeyW"], ["key", "KeyZ"], ["key", "KeyM"], ["move", 25],
+        ["right button"], ["behind another tab"], ["frames", 3], ["click to fly"], ["frames", 3],
+    ]  # fmt: skip
+    page = run_whole_page(tmp_path, recorded, script)
+    assert page["problem"] is None and page["played"] == 8  # (the first frame back from another tab flies nothing)
+    assert page["told"][1:] == [
+        ["pointer", True],  # a click on the picture catches the mouse...
+        ["mouse", 40],
+        ["key", "KeyW", True], ["key", "KeyW", False],  # (Z is no key of the game's: it is not passed on)
+        ["pointer", False],  # ...and M lets it go
+        ["key", "KeyM", False],  # (the page keeps M to itself, but for its release, which means nothing to Python)
+        ["mouse", 25],  # (Python decides what a move of a free mouse is worth: nothing)
+        ["drag", True], ["drag", False],
+        ["let_go"],
+        ["pointer", True],
+    ]  # fmt: skip
+    assert page["start"]  # "Click to fly" has gone
+
+
+@needs_node
+def test_a_tap_where_the_mouse_cannot_be_caught_does_not_stop_the_game(tmp_path, recorded):
+    """A phone's browser has no way to catch a mouse. Asking it to was an error, and since errors in what a
+    key or a click sets off are shown to the player, one tap on the picture ended the game with
+    "Something went wrong: stage.requestPointerLock is not a function"."""
+    script = [["frames", 2], ["tap"], ["frames", 10], ["click to fly"], ["key", "KeyM"], ["frames", 10]]
+    page = run_whole_page(tmp_path, recorded, script, catches=False)
+    assert page["problem"] is None and page["played"] == 22  # still flying
+    assert all(call[0] != "pointer" for call in page["told"])  # (nothing was caught, so Python is not told so)
+
+
+@needs_node
+def test_a_demonstration_leaves_the_mouse_alone(tmp_path, recorded):
+    page = run_whole_page(tmp_path, recorded, [["frames", 2], ["tap"], ["click to fly"], ["frames", 2]], search="?demo=yes", demo=True)
+    assert page["problem"] is None and page["played"] == 4
+    assert page["told"] == [["new game", {"demo": True}]]

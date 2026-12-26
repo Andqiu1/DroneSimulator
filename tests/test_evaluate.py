@@ -689,6 +689,13 @@ def test_a_whole_battery_flight_too_short_to_measure_says_so(capsys):
         (["--pid", "--whole-battery", "--drain", "-3"], "more than 0"),
         (["--pid", "--charging", "--episodes", "1", "--minutes", "0"], "more than 0"),
         (["--pid", "--blind", "--episodes", "1"], "--blind"),
+        # (found by the third round of reviewers: each of these flew a plain hover as if the option were not there)
+        (["--pid", "--explore", "--episodes", "1"], "--explore is for --mission"),
+        (["--pid", "--terrain", "walls", "--episodes", "1"], "--terrain is for --mission and --charging"),
+        (["--pid", "--drain", "5", "--episodes", "1"], "--drain is for --whole-battery and --charging"),
+        (["--pid", "--minutes", "2", "--episodes", "1"], "--minutes is how long a scored working day is"),
+        (["--pid", "--charging", "--minutes", "2"], "--minutes is how long a scored working day is"),
+        (["--pid", "--episodes", "1", "--wind", "1e9"], "30 or less"),
         (["--pid", "--mission", "--charge", "0.5", "--episodes", "1"], "--charge is for"),
         (["no_such_network.zip", "--episodes", "1"], "no file called no_such_network.zip"),
         (["README.md", "--episodes", "1"], "is not a network saved by"),

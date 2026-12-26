@@ -324,7 +324,9 @@ def main() -> None:
     parser.add_argument("--seed", type=SEED, default=0)
     parser.add_argument("--lr", type=number(above=0.0), default=3e-4, help="learning rate at the start of the run")
     parser.add_argument("--final-lr", type=number(above=0.0), default=3e-5, help="learning rate at the end of the run")
-    parser.add_argument("--max-wind", type=number(least=0.0), default=0.0, help="m/s reached by the end of the wind curriculum")
+    parser.add_argument(
+        "--max-wind", type=number(least=0.0, most=30.0), default=0.0, help="m/s reached by the end of the wind curriculum (30 at most)"
+    )  # fmt: skip
     parser.add_argument("--spawn-radius", type=number(least=0.0), default=None, help="m; throw the drone in from this far by the end")
     parser.add_argument("--spawn-speed", type=number(least=0.0), default=None, help="m/s; throw it in this fast by the end")
     parser.add_argument("--start-noise", type=number(least=0.0), default=0.0, help="exploration noise to start with (see below)")
