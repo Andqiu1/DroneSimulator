@@ -32,6 +32,11 @@ falls.
                  When the battery gets low it goes to the charging station first.
                  It always flies the EASY way, whichever of 1 and 2 you have chosen.
                  Touch any flight key to take over again, in your own mode
+    I            what the autopilot is allowed to know
+                   FULLY AWARE    everything: the whole map of the room before it takes off, and
+                                  exactly where it is, how fast it is going and which way up
+                   SENSORS ONLY   what its own instruments tell it, and nothing else: it starts
+                                  with an empty map and fills it in from its camera as it flies
     P            show / hide the planned path to the pad (the yellow line)
     R            put the drone back on its pad (after a crash: bring out the next drone)
     N            new game on the next course
@@ -65,11 +70,12 @@ from dataclasses import dataclass
 import numpy as np
 import pygame
 
-from controllers import FlightController, PathFollower
+from controllers import FlightController, Navigator, PathFollower
 from env import DroneEnv, EnvConfig, terrain
 from env.drone_env import CHARGE_SECONDS, CHARGER_RADIUS
 from env.dynamics import BatteryParams
 from env.pathfinder import Map
+from env.perception_mapper import Mapper
 from env.rendering import CHARGER, CHASE, FPV, ROOM, TARGET, TEXT, VIEW_NAMES, Renderer
 from env.rotations import rotate
 from env.sensors import SensorNoise
@@ -82,6 +88,12 @@ MODE_NOTES = {
     MANUAL: "MANUAL: NO STABILISATION",
 }
 LANDED, FLYING, CRASHED, GAME_OVER = "LANDED", "FLYING", "CRASHED", "GAME OVER"
+# What the autopilot is allowed to know (the I key).
+AWARE, SENSORS = "AWARE", "SENSORS"
+KNOWS_NOTES = {
+    AWARE: "FULLY AWARE: has the whole map, and the exact state",
+    SENSORS: "SENSORS ONLY: maps the room with its camera",
+}
 
 EASY_SPEED = 2.5  # m/s at a held key
 EASY_ACCEL = 8.0  # m/s^2: how quickly the speed you ask for builds up, so the drone does not lurch
@@ -118,7 +130,7 @@ CRASH_REASONS = {
 HELP = (
     "MOUSE turn   W/S forward/back   A/D left/right   SPACE up   SHIFT down   Q/E turn   M free the mouse",
     "V first/third person   B room view   1 easy  2 sport   R back to pad   N next course   K knock   C camera",
-    f"F autopilot (flies the path for you)   P show the path   H hide these lines   yellow pad: recharge in {CHARGE_SECONDS:.0f} s",
+    f"F autopilot   I what it knows (everything / its sensors)   P show the path   H hide these lines   yellow pad: recharge in {CHARGE_SECONDS:.0f} s",
 )
 FLIGHT_KEYS = (
     pygame.K_w, pygame.K_s, pygame.K_a, pygame.K_d, pygame.K_SPACE, pygame.K_LSHIFT, pygame.K_RSHIFT,
@@ -148,6 +160,7 @@ class Game:
         drones: int = 3,
         terrain: str = "scatter",
         drain: float = DRAIN,
+        knows: str = AWARE,
     ):
         config = EnvConfig(
             num_obstacles=obstacles,
@@ -161,6 +174,7 @@ class Game:
         self.controller = FlightController.for_drone(self.env.dyn)
         self._forget()
         self.mode = mode  # how the pilot has chosen to fly
+        self.knows = knows  # what the autopilot is allowed to know: AWARE (everything) or SENSORS (its own instruments)
         self._flying_as: str | None = None  # how the drone is being flown right now: EASY whenever the autopilot has it
         self._auto = False  # did the autopilot fly the last tick?
         self.drones_per_game = drones
@@ -308,6 +322,14 @@ class Game:
         way = self.env.readings.to_waypoint
         return tuple(w - t for w, t in zip(self.env.waypoint, way))
 
+    def set_knows(self, knows: str) -> None:
+        """Choose what the autopilot is allowed to know: AWARE or SENSORS. It plans afresh at its next tick."""
+        self.knows = knows
+
+    def position(self, aware: bool) -> tuple[float, float, float]:
+        """Where the drone is: exactly (``aware``), or as far as its own position sensor can tell."""
+        return tuple(self.env.dyn.position) if aware else self.measured_position()
+
     # ------------------------------------------------------------------ flying
     def _pilot(self, c: Controls):
         """Turn what the pilot is asking for into four motor throttles."""
@@ -323,7 +345,10 @@ class Game:
             self._flying_as = mode
         elif mode != self._flying_as:
             self._fly_as(mode)
-        s = env.readings
+        # A fully aware autopilot is handed the simulator's own numbers. A pilot at
+        # the keys, and an autopilot kept to its sensors, fly on what the instruments say.
+        aware = c.auto and self.knows == AWARE
+        s = env.exact_readings() if aware else env.readings
         turn = self._turn_rate(c, s.euler[2], dt)
         if mode == MANUAL:
             # No flight controller at all. SPACE and SHIFT move the throttle
@@ -350,7 +375,7 @@ class Game:
         # Where the drone is and how fast it is going, by its own sensors. Both
         # readings jitter, so they are averaged over a tenth of a second. An
         # average runs that much behind, which the last line puts back.
-        position = self.measured_position()
+        position = self.position(aware)
         felt = rotate(s.quat, s.accel)  # what the accelerometer feels, in world axes...
         gaining = (felt[0], felt[1], felt[2] - env.dyn.gravity)  # ...is the acceleration, once gravity is taken off
         if self._seen_v is None:
@@ -582,6 +607,25 @@ def _fraction(value: float) -> float:
     return min(1.0, max(0.0, value))
 
 
+class _OwnWaypoint:
+    """Lends a Navigator the drone's instruments, without letting it move the game's waypoint.
+
+    A Navigator leads its pilot by moving the waypoint: the "carrot". In the
+    game the waypoint stays on the landing pad (it is the pad's beacon, and it
+    is what the panel shows), so the carrot is kept here instead.
+    """
+
+    def __init__(self, env: DroneEnv):
+        self._env = env
+        self.carrot: tuple[float, float, float] | None = None
+
+    def __getattr__(self, name: str):  # everything else is the drone's own
+        return getattr(self._env, name)
+
+    def set_waypoint(self, x: float, y: float, z: float) -> None:
+        self.carrot = (float(x), float(y), float(z))
+
+
 class AutoPilot:
     """The computer flies: it plans a path to the pad, follows it, and lands.
 
@@ -594,9 +638,23 @@ class AutoPilot:
     ``auto``, and the game flies those the EASY way whatever mode the pilot
     has chosen: in SPORT mode a key is a lean, not a speed, and nothing brakes.)
 
-    It only uses what the drone's sensors report, plus the map of the room.
+    What it is allowed to know is the game's ``knows``:
 
-    It also minds the battery. When the charge drops below ``LOW`` it leaves
+    AWARE     Everything. The planner is given the whole room before take-off,
+              and the drone's place, speed and attitude are the simulator's
+              own numbers, with no sensor in between.
+    SENSORS   Only what its instruments report. Where it is comes from the
+              position fix, its attitude from the AHRS, its speed from the
+              optical flow: all a little noisy. The map starts empty and is
+              filled in from the camera's pictures as it flies
+              (env/perception_mapper.py), so it has to look before it goes,
+              and plans again whenever something turns up in the way. It keeps
+              the map for as long as it stays in the same room.
+
+    Both know where the pad and the charging station are (each has a radio
+    beacon), and both read the battery from the drone's own gauge.
+
+    It minds the battery. When the charge drops below ``LOW`` it leaves
     whatever it was doing, flies to the charging station, lands on it and
     waits there until the battery is full. Then it carries on to the pad.
     """
@@ -605,19 +663,41 @@ class AutoPilot:
     CRUISE = 0.9  # m: the path ends this high above the middle of the pad
     REACH = 1.5  # m: carrot this far away (or more) = stick fully forward
     LOOKAHEAD = 1.2  # m: how far ahead of the drone the carrot runs
+    # Kept to its sensors it flies more carefully: it has to see things before it reaches them.
+    CAREFUL_LOOKAHEAD = 1.0  # m
+    CAREFUL_CORNER = 0.35  # m: and tighter round corners, where there may be more than it knows
+    TRY_AGAIN = 4.0  # s: how long it hovers after finding no way, before it looks for one again
 
     def __init__(self, game: "Game"):
         self.game = game
         self.follower: PathFollower | None = None
+        self.navigator: Navigator | None = None  # SENSORS: plans on the map the camera has built, and looks after it
         self.landing = False  # over the pad and coming down
         self.to_charger = False  # on its way to the charging station (or standing on it)
-        self._planned_for = None  # the pad (and room) the present path leads to
+        self._planned_for = None  # the pad (and room, and knowledge) the present path leads to
         self._on_floor = False  # a fresh path has been planned since the last landing
         self._since_plan = 0.0
+        self._lead: _OwnWaypoint | None = None  # where the Navigator keeps its carrot
+        self._mapped = None  # the room the camera's map is of
+        self._lost_for = 0.0  # s: how long it has been hovering with no way to go
 
     @property
     def path(self) -> list:
         return self.follower.path if self.follower else []
+
+    @property
+    def aware(self) -> bool:
+        return self.game.knows == AWARE
+
+    @property
+    def mapper(self) -> Mapper | None:
+        """The map the camera has built so far. None when the autopilot was simply given the map."""
+        return None if self.aware or self.navigator is None else self.navigator.mapper
+
+    @property
+    def lost(self) -> bool:
+        """Kept to its sensors, it has looked everywhere it safely can and found no way to go."""
+        return not self.aware and self.navigator is not None and self.navigator.gave_up
 
     @property
     def goal(self) -> tuple[float, float]:
@@ -635,16 +715,36 @@ class AutoPilot:
         else:
             self.to_charger = battery < self.LOW
 
+    def _wanted(self) -> tuple:
+        game = self.game
+        return (self.goal, game.course, len(game.env.world.obstacles), game.knows)
+
     def plan(self) -> bool:
-        """Plan a path from where the drone is to just above where it will land. False if there is no way."""
+        """Plan a path from where the drone is to just above where it will land. False if there is no way (yet)."""
         game = self.game
         goal = (*self.goal, self.CRUISE)
-        path = Map.of_world(game.env.world).find_path(game.measured_position(), goal)
-        self.follower = PathFollower(path, lookahead=self.LOOKAHEAD, corner=0.5) if path else None
         self.landing = False
-        self._planned_for = (self.goal, game.course, len(game.env.world.obstacles))
-        self._since_plan = 0.0
+        self._planned_for = self._wanted()
+        self._since_plan = self._lost_for = 0.0
+        if not self.aware:
+            return self._plan_by_camera(goal)
+        path = Map.of_world(game.env.world).find_path(game.position(aware=True), goal)
+        self.follower = PathFollower(path, lookahead=self.LOOKAHEAD, corner=0.5) if path else None
         return path is not None
+
+    def _plan_by_camera(self, goal) -> bool:
+        """Plan on what the camera has seen of this room so far. In a room it has not flown in: nothing yet."""
+        game = self.game
+        room = (game.course, len(game.env.world.obstacles))
+        if self.navigator is None or self._mapped != room:
+            self._lead = _OwnWaypoint(game.env)
+            self.navigator = Navigator(
+                self._lead, mapper=Mapper(self._lead), lookahead=self.CAREFUL_LOOKAHEAD, corner=self.CAREFUL_CORNER
+            )
+            self._mapped = room
+        whole = self.navigator.go_to(goal)  # (it looks before it plans)
+        self.follower = self.navigator.follower
+        return whole
 
     def refresh(self) -> None:
         """Keep the path up to date: plan again for a new pad, after landing, or when knocked far off it."""
@@ -655,12 +755,25 @@ class AutoPilot:
         strayed = (  # (coming down on the pad is leaving the path on purpose)
             self.follower is not None and not self.landing and self.follower.off_path > 0.8 and self._since_plan > 1.0
         )
-        wanted = (self.goal, game.course, len(game.env.world.obstacles))
-        if wanted != self._planned_for or (landed and not self._on_floor) or strayed:
+        self._lost_for = self._lost_for + game.env.dt if self.lost and not landed else 0.0
+        if self._wanted() != self._planned_for or (landed and not self._on_floor) or self._lost_for > self.TRY_AGAIN:
             self.plan()
+        elif strayed and self.aware:
+            self.plan()
+        elif strayed:
+            self.navigator.replan()  # the same goal, on the same map
+            self._since_plan = 0.0
         self._on_floor = landed
-        if self.follower is not None and not landed:
-            self.follower.update(game.measured_position())
+        if landed:
+            return
+        if self.aware:
+            if self.follower is not None:
+                self.follower.update(game.position(aware=True))
+        elif self.navigator is not None:
+            # Add what the camera sees now to the map, plan again if the way has
+            # turned out to be blocked, and move the carrot along.
+            self.navigator.update()
+            self.follower = self.navigator.follower
 
     def controls(self) -> Controls:
         """What the autopilot "presses" this tick."""
@@ -671,14 +784,15 @@ class AutoPilot:
         f = self.follower
         if f is None:
             return c  # no way to the pad: stay where it is
-        x, y, z = game.measured_position()
+        aware = self.aware
+        x, y, z = game.position(aware)
         if game.state == LANDED and self.to_charger and game.env.on_charger:
             return c  # standing on the charging station: wait for a full battery
         if game.state == LANDED or (z < 0.35 and not self.landing):
             c.up = 1.0  # take off, and get clear of the floor before going anywhere
             return c
 
-        yaw = game.env.readings.euler[2]
+        yaw = (game.env.exact_readings() if aware else game.env.readings).euler[2]
         cos, sin = math.cos(yaw), math.sin(yaw)
 
         def toward(px: float, py: float, reach: float) -> tuple[float, float]:
@@ -689,7 +803,7 @@ class AutoPilot:
 
         goal = self.goal
         off_pad = math.hypot(goal[0] - x, goal[1] - y)
-        if f.arrived:
+        if f.arrived if aware else self.navigator.arrived:
             self.landing = True
         elif off_pad > 0.5:
             self.landing = False  # blown away from the pad on the way down: fly back first
@@ -698,12 +812,20 @@ class AutoPilot:
             c.forward, c.right = toward(*goal, 0.8)
             return c
 
-        cx, cy, cz = f.carrot
+        if aware:
+            cx, cy, cz = f.carrot
+            # Point the nose where it is going.
+            facing = math.atan2(cy - y, cx - x) if math.hypot(cx - x, cy - y) > 0.6 else None
+        else:
+            # The Navigator's carrot waits at the edge of what the camera has seen,
+            # and its heading points the camera at what comes next (or, with
+            # nowhere to go, turns it right round to look at everything).
+            cx, cy, cz = self._lead.carrot or (x, y, z)
+            facing = self.navigator.heading()
         c.forward, c.right = toward(cx, cy, self.REACH)
         c.up = max(-1.0, min(1.0, (cz - z) / 0.5))
-        if math.hypot(cx - x, cy - y) > 0.6:  # point the nose where it is going
-            dx, dy = cx - x, cy - y
-            bearing = math.atan2(-sin * dx + cos * dy, cos * dx + sin * dy)
+        if facing is not None:
+            bearing = math.atan2(math.sin(facing - yaw), math.cos(facing - yaw))  # + = to the left
             c.turn = max(-1.0, min(1.0, bearing / 0.5))
         return c
 
@@ -807,6 +929,8 @@ class App:
             elif event.key == pygame.K_f and not self.demo:
                 self.auto = not self.auto
                 self.show_path = self.show_path or self.auto
+            elif event.key == pygame.K_i:
+                game.set_knows(SENSORS if game.knows == AWARE else AWARE)
             elif event.key == pygame.K_p:
                 self.show_path = not self.show_path
             elif event.key == pygame.K_c:
@@ -838,7 +962,13 @@ class App:
             hud.append("AUTOPILOT" + ("" if self.demo else " (any flight key takes over)"))
         elif not self.demo:
             hud.append("mouse steers (M frees it)" if self.mouse_look else "click to steer with the mouse")
+        if self.auto or self.show_path:
+            hud.append(KNOWS_NOTES[game.knows] + ("" if self.demo else "  (I)"))
+            if game.autopilot.lost:
+                hud.append("no way found yet: looking again")
         renderer.path = game.autopilot.path if self.show_path else []
+        # Kept to its sensors, the map on the panel is the one the camera has built (grey: not looked at yet).
+        renderer.mapper = game.autopilot.mapper if self.auto or self.show_path else None
         renderer.pads = [(*game.home, PAD_RADIUS, HOME_PAD), (*game.pad, PAD_RADIUS, TARGET)]
         renderer.charger = None if game.charger is None else (*game.charger, CHARGER_RADIUS)
         renderer.beacon = game.pad
@@ -881,11 +1011,19 @@ def main() -> None:
     parser.add_argument("--no-noise", action="store_true", help="perfect sensors")
     parser.add_argument("--mouse", type=float, default=MOUSE_TURN, help="degrees of turn per pixel of mouse movement")
     parser.add_argument("--demo", action="store_true", help="the computer flies: it plans a path and follows it")
+    parser.add_argument(
+        "--knows", choices=["everything", "sensors"], default="everything",
+        help="what the autopilot is allowed to know (the I key): everything = the whole map and its exact state; "
+        "sensors = only its own instruments, with a map it builds from its camera as it flies",
+    )  # fmt: skip
     parser.add_argument("--max-frames", type=int, default=0, help="quit after this many frames (for testing)")
     parser.add_argument("--screenshot", default="", help="save the last frame to this file")
     args = parser.parse_args()
 
-    game = Game(args.seed, args.obstacles, not args.no_noise, args.mode.upper(), args.drones, args.terrain, args.drain)
+    game = Game(
+        args.seed, args.obstacles, not args.no_noise, args.mode.upper(), args.drones, args.terrain, args.drain,
+        knows=AWARE if args.knows == "everything" else SENSORS,
+    )  # fmt: skip
     app = App(game, {"third": CHASE, "first": FPV, "room": ROOM}[args.view], demo=args.demo, mouse_turn=args.mouse)
 
     tick = game.env.dt  # one tick of the game: 1/60 s

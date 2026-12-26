@@ -5,6 +5,7 @@ import math
 import numpy as np
 import pytest
 
+from env import DroneEnv, EnvConfig
 from env.camera import Camera
 from env.dynamics import GRAVITY, AeroParams, DroneDynamics
 from env.rotations import cross, quat_conjugate, quat_from_euler, quat_multiply
@@ -269,6 +270,49 @@ def test_camera_basis_is_tilted_down_by_the_mounting_angle():
 
 
 # ---------------------------------------------------------------- the switches in its feet
+def test_exact_readings_are_the_simulators_own_numbers():
+    env = DroneEnv()
+    env.reset(seed=4)
+    rng = np.random.default_rng(0)
+    for _ in range(40):
+        env.step(np.clip(0.6 + 0.1 * rng.standard_normal(4), 0.0, 1.0))
+    dyn, exact, sensed = env.dyn, env.exact_readings(), env.readings
+    assert exact.quat == dyn.quat and exact.gyro == tuple(dyn.omega) and exact.velocity == tuple(dyn.velocity)
+    assert exact.to_waypoint == pytest.approx(np.subtract(env.waypoint, dyn.position), abs=1e-15)
+    assert exact.motors == sensed.motors and exact.battery == sensed.battery and exact.feet == sensed.feet
+    assert exact.camera is sensed.camera  # the picture is the camera's own: there is no exact twin of that
+    # The real instruments are near these numbers, and not on them.
+    assert 0.0 < math.dist(exact.gyro, sensed.gyro) < 0.1
+    assert 0.0 < math.dist(exact.velocity, sensed.velocity) < 0.3
+    assert 0.0 < math.dist(exact.to_waypoint, sensed.to_waypoint) < 0.1
+    assert 0.0 < math.dist(exact.accel, sensed.accel) < 1.0
+
+
+def test_an_exact_accelerometer_reads_one_g_straight_up_in_a_steady_hover():
+    env = DroneEnv(EnvConfig(noise=SensorNoise.none()))
+    env.reset(seed=1, options={"position": (4.0, 3.0, 2.0), "velocity": (0, 0, 0), "omega": (0, 0, 0), "euler": (0, 0, 0)})
+    trim = np.array(env.dyn.hover_trim())
+    for _ in range(30):
+        env.step(trim)
+    exact = env.exact_readings()
+    assert exact.accel == pytest.approx((0.0, 0.0, 9.81), abs=0.15)
+    assert exact.accel == pytest.approx(env.readings.accel, abs=1e-9)  # with perfect sensors the two are the same thing
+
+
+def test_asking_for_exact_readings_changes_nothing_about_the_flight():
+    flown = []
+    for ask in (False, True):
+        env = DroneEnv()
+        env.reset(seed=9)
+        rng = np.random.default_rng(1)
+        for _ in range(120):
+            if ask:
+                env.exact_readings()
+            env.step(np.clip(0.6 + 0.1 * rng.standard_normal(4), 0.0, 1.0))
+        flown.append((env.dyn.position, env.dyn.quat, env.readings.gyro, env.readings.to_waypoint))
+    assert flown[0] == flown[1]
+
+
 def test_the_feet_switches_count_the_feet_on_the_floor():
     dyn, suite, world, rng = rig()
     assert suite.read(dyn, world, FAR_AWAY, DT, rng).feet == 0  # in the air (and with no floor to stand on)

@@ -153,6 +153,7 @@ moves on to the next one.
 | `B` | Room view: stand outside and look in. `[` and `]` walk around the room |
 | `1` / `2` | Easy / Sport flying (see below) |
 | `F` | Autopilot: the computer plans a path, flies it and lands, and goes to charge when the battery is low. Any flight key takes over again, in the mode you had chosen |
+| `I` | What the autopilot is allowed to know: everything, or only what its own sensors tell it (see below) |
 | `P` | Show or hide the planned path to the pad (the yellow line) |
 | `R` | Put the drone back on its pad. After a crash: bring out the next drone |
 | `N` | New game on the next course |
@@ -260,13 +261,41 @@ losing a drone, and its battery never fell below 25%.
 
 ![The autopilot taking off on course 10. The yellow line is its plan: through the window in the wall, to the pad](docs/game_autopilot.png)
 
+**What the autopilot knows** (`I`). It can fly in two ways, and `I` switches
+between them, in mid-flight if you like:
+
+| | Fully aware | Sensors only |
+| --- | --- | --- |
+| The room | the whole map, before it takes off | nothing to begin with. It maps what its camera sees as it flies, and keeps that map while it stays in the room |
+| Where it is, how fast, which way up | the simulator's own numbers | its instruments: position fix, optical flow, gyroscope and AHRS, each a little noisy |
+| The pad and the charging station | where they are (both modes: each has a radio beacon) | the same |
+| The battery | the drone's own gauge (both modes) | the same |
+
+Fully aware is how it starts. Kept to its sensors it flies as the explorer
+under [Exploring a room it was told nothing about](#exploring-a-room-it-was-told-nothing-about)
+does: it only flies into space it has looked at, points its camera where it
+is going, and plans again whenever something turns up in the way. The map on
+the panel then shows what it has found so far, with grey for the parts it has
+not looked at. Only the autopilot changes: a pilot at the keys is always
+flown on the instruments.
+
+Over 20 four-minute games on courses of every kind (courses 100 to 119):
+
+| | Deliveries | Charges | Drones lost |
+| --- | --- | --- | --- |
+| Fully aware | 752 | 114 | 0 |
+| Sensors only | 731 | 121 | 0 |
+
+Not knowing the room costs it 3% of its deliveries, and nothing else.
+
 Options: `--view first`, `--mode sport`, `--mouse 0.3` (mouse sensitivity),
 `--seed 7` (start on course 7), `--terrain hills` (what the courses are made
 of: `scatter`, `pillars`, `walls`, `hills`, `mixed`, or `any`, the default),
 `--obstacles 8` (how much to build; 0 is an empty room), `--drones 5`,
 `--drain 3` (how many times faster than a real battery the game's runs down:
 6 unless told otherwise, 1 for a real one), `--no-noise` (perfect sensors),
-`--demo` (the autopilot flies from the start).
+`--demo` (the autopilot flies from the start), `--knows sensors` (the
+autopilot starts out kept to its own sensors).
 
 On Windows, pressing `Shift` five times in a row brings up the "Sticky Keys"
 offer. Say no and switch that shortcut off (Settings, Accessibility, Keyboard),
@@ -1354,6 +1383,48 @@ Some hand-built rooms, to see what it does when it gets hard (PID controller):
   6 cm. In a 4 m/s wind lesson 5's passed 1 cm from a wall, lesson 6's hit
   it, and lesson 7's passed it 3 cm clear and hit something on another course.
 
+### Fully aware, or only its own sensors
+
+`evaluate.py` has the same two ways of knowing as the game's autopilot.
+`--aware` gives the pilot perfect instruments (no noise, no bias, no drift)
+and, on a mission, the whole course in advance. `--sensors` gives it the
+ordinary instruments and a course it has to map with its camera, which is the
+test under [Exploring](#exploring). Without either, the instruments are the
+ordinary ones and the course is known: that is every other table in this
+file.
+
+Hovering, the same 30 episodes as the first table
+(`evaluate.py checkpoints/hover_latest.zip --episodes 30 --seed 5000 --aware`):
+
+| Pilot | Instruments | Reward | Flies past by | Error over the last 5 s | Worst episode |
+| --- | --- | --- | --- | --- | --- |
+| Network after lesson 7 | ordinary | 1726 | 3.0 cm | 1.6 cm | 9.2 cm |
+| Network after lesson 7 | perfect | 1777 | 2.4 cm | 1.1 cm | 6.1 cm |
+| Network after lesson 7 | perfect, and the camera picture blacked out (`--blind`) | 1969 | 2.1 cm | 0.4 cm | 0.5 cm |
+| PID controller | ordinary | 1876 | 3.6 cm | 1.1 cm | 1.6 cm |
+| PID controller | perfect | 2119 | 3.0 cm | 0.0 cm | 0.0 cm |
+
+With perfect instruments the PID's error is gone: all of its 1.1 cm was
+sensor noise. The network keeps 1.1 cm of its 1.6 cm, and its bad episode is
+still there. Better instruments do not cure that part, because it comes from
+the camera picture
+([shown above](#one-hover-in-twenty-is-pushed-off-target-by-the-camera)):
+black the picture out as well and the network is 0.4 cm from its target, and
+never more than 0.5 cm.
+
+The same 20 missions as under [Flying a planned path](#flying-a-planned-path)
+(`... --mission --episodes 20 --seed 0 --aware`):
+
+| Pilot | Instruments | Arrived | Time | Closest it came to anything | Flies past the goal by | Error at the goal |
+| --- | --- | --- | --- | --- | --- | --- |
+| Network after lesson 7 | ordinary | 20 / 20 | 4.8 s | 2 cm | 5.5 cm | 5.5 cm |
+| Network after lesson 7 | perfect | 20 / 20 | 4.9 s | 2 cm | 4.7 cm | 5.3 cm |
+| PID controller | ordinary | 20 / 20 | 5.2 s | 32 cm | 5.4 cm | 2.5 cm |
+| PID controller | perfect | 20 / 20 | 5.2 s | 34 cm | 5.6 cm | 1.7 cm |
+
+On a path, perfect instruments change almost nothing for either pilot. How
+close the network cuts its corners is how it flies, and not what it is told.
+
 ### Landing, and charging by itself
 
 **The landing test**
@@ -1840,6 +1911,14 @@ what else it is doing). Some of what they pin down:
 - In the game the autopilot delivers whichever flying mode the pilot has
   chosen, flies exactly the same in all of them, and hands the pilot their
   own mode back when they take over.
+- The autopilot delivers on four kinds of course both fully aware and kept
+  to its sensors. Kept to its sensors it starts with an empty map, everything
+  it comes to believe solid really is there, it keeps the map for the next
+  delivery and throws it away in a new room, and it still goes and charges.
+  With the pad walled in it keeps looking and hits nothing.
+- A fully aware autopilot is flown on the simulator's own numbers every
+  tick, and a pilot at the keys never is. Asking for those numbers changes
+  nothing about the flight.
 
 ## Changes from the original brief
 

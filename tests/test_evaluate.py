@@ -286,6 +286,48 @@ def test_blind_adds_a_row_to_the_table(capsys, monkeypatch):
     ]  # fmt: skip
 
 
+# ---------------------------------------------------------------- fully aware, or only its own sensors
+def test_a_fully_aware_pilot_is_given_perfect_instruments(capsys, monkeypatch):
+    made = []
+    real = evaluate.DroneEnv
+    monkeypatch.setattr(evaluate, "DroneEnv", lambda *a, **k: made.append(real(*a, **k)) or made[-1])
+    monkeypatch.setattr("sys.argv", ["evaluate.py", "--pid", "--episodes", "1", "--seed", "5000", "--aware"])
+    evaluate.main()
+    assert "fully aware: perfect instruments" in capsys.readouterr().out
+    env = made[-1]
+    assert env.config.noise == SensorNoise.none()
+    env.reset(seed=1)
+    way = np.subtract(env.waypoint, env.dyn.position)
+    assert env.readings.gyro == tuple(env.dyn.omega) and env.readings.to_waypoint == pytest.approx(way, abs=1e-12)
+
+    monkeypatch.setattr("sys.argv", ["evaluate.py", "--pid", "--episodes", "1", "--seed", "5000"])
+    evaluate.main()
+    assert "fully aware" not in capsys.readouterr().out and made[-1].config.noise == SensorNoise()
+
+
+def test_fully_aware_and_sensors_only_missions(capsys, monkeypatch):
+    monkeypatch.setattr("sys.argv", ["evaluate.py", "--pid", "--mission", "--episodes", "1", "--seed", "3", "--aware"])
+    evaluate.main()
+    shown = capsys.readouterr().out
+    assert "the whole course known in advance" in shown and "NOT known" not in shown and "1/1" in shown
+
+    monkeypatch.setattr("sys.argv", ["evaluate.py", "--pid", "--mission", "--episodes", "1", "--seed", "3", "--sensors"])
+    evaluate.main()
+    shown = capsys.readouterr().out
+    assert "the course is NOT known in advance" in shown and "fully aware" not in shown and "1/1" in shown
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [["--mission", "--aware", "--sensors"], ["--mission", "--aware", "--explore"], ["--sensors"], ["--aware", "--land"]],
+)
+def test_evaluate_refuses_ways_of_knowing_that_make_no_sense(arguments, monkeypatch, capsys):
+    monkeypatch.setattr("sys.argv", ["evaluate.py", "--pid", "--episodes", "1", *arguments])
+    with pytest.raises(SystemExit):
+        evaluate.main()
+    capsys.readouterr()
+
+
 # ---------------------------------------------------------------- landing on the charging station
 def test_a_landing_test_has_a_station_on_clear_floor_within_a_metre_of_the_target():
     env = landing_room()

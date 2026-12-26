@@ -6,6 +6,8 @@ z 0..4 (up); the floor is z = 0.
 
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
 # What a ray hit. The camera turns these into colours.
@@ -74,6 +76,30 @@ class World:
         centre = np.array((x, y, z))
         nearest = np.clip(centre, self.obstacles[:, :3], self.obstacles[:, 3:])  # closest point of every box
         return bool((((nearest - centre) ** 2).sum(axis=1) < radius * radius).any())
+
+    def top_under(self, x: float, y: float, z: float = math.inf) -> float:
+        """How high the ground is straight below a point: the top of the highest box under it, or 0 (the floor).
+
+        Only boxes whose top is at or below ``z`` count: a block hanging overhead is not ground.
+        """
+        o = self.obstacles
+        if not len(o):
+            return 0.0
+        under = (o[:, 0] <= x) & (x <= o[:, 3]) & (o[:, 1] <= y) & (y <= o[:, 4]) & (o[:, 5] <= z)
+        return float(o[under, 5].max()) if under.any() else 0.0
+
+    def tops_near(self, x: float, y: float, reach: float) -> tuple[tuple[float, float, float, float, float], ...]:
+        """The boxes that come within ``reach`` of ``(x, y)`` on the map, as ``(xmin, ymin, xmax, ymax, top)``.
+
+        Plain numbers, for the physics: these are the things near the drone that a foot could come down on.
+        """
+        o = self.obstacles
+        if not len(o):
+            return ()
+        near = (o[:, 0] - reach <= x) & (x <= o[:, 3] + reach) & (o[:, 1] - reach <= y) & (y <= o[:, 4] + reach)
+        if not near.any():
+            return ()
+        return tuple((b[0], b[1], b[3], b[4], b[5]) for b in o[near].tolist())
 
     def collision(self, points: np.ndarray) -> str | None:
         """Return ``"boundary"``, ``"obstacle"`` or ``None`` for a set of (x, y, z) points."""

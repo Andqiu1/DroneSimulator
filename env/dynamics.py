@@ -76,6 +76,10 @@ class LegParams:
     When a foot is pushed into the floor it pushes back: harder the deeper it
     goes (the spring), and harder the faster it is going in (the damper, which
     is what stops the drone bouncing). Friction resists sliding.
+
+    The top of an obstacle is ground too. A foot stands on one if it came down
+    onto it from above (or slid onto it less than ``step_up`` below its top):
+    a foot that arrives lower than that has hit the side, and that is a crash.
     """
 
     stiffness: float = 1100.0  # N per metre, per foot: the drone's weight squashes the legs about 2 mm
@@ -83,6 +87,7 @@ class LegParams:
     friction: float = 0.7  # sideways grip, as a fraction of the weight on the foot
     slip_speed: float = 0.08  # m/s; friction fades smoothly to zero below this, so resting feet do not jitter
     max_grip: float = 15.0  # N per (m/s), per foot: keeps friction well-behaved during a hard touchdown
+    step_up: float = 0.01  # m: a foot this far below the top of a box, or less, rides up onto it
 
 
 class DroneDynamics:
@@ -106,7 +111,13 @@ class DroneDynamics:
         #: Set True to make the floor (z = 0) solid for the landing legs. Off by
         #: default: then the floor is just a boundary, and touching it is a crash.
         self.ground_contact = False
-        self.feet_on_ground = 0  # how many feet are touching the floor right now
+        self.feet_on_ground = 0  # how many feet are touching the floor (or the top of something) right now
+        #: Things near the drone that are ground too: the tops of boxes, each as
+        #: (xmin, ymin, xmax, ymax, top). The environment keeps this up to date
+        #: while ``ground_contact`` is on. Empty: there is only the floor.
+        self.platforms: tuple = ()
+        self.support = [0.0, 0.0, 0.0, 0.0]  # how high the ground is under each foot (0 = the floor)
+        self._floor = 0.0  # the highest of those
 
         af = self.airframe
         self.mass = af.mass
@@ -147,6 +158,10 @@ class DroneDynamics:
         self.wx, self.wy, self.wz = (float(v) for v in omega)  # body rates: roll, pitch, yaw
         self.charge = float(charge)  # state of charge, 1 = full, 0 = empty
         self.time = 0.0
+        self.support = [0.0, 0.0, 0.0, 0.0]
+        self._floor = 0.0
+        if self.ground_contact and self.platforms:
+            self._find_the_ground()
 
         # Settle the battery voltage at hover load so the first step has no jump.
         self.current = 0.0
@@ -225,6 +240,11 @@ class DroneDynamics:
         squash = self.mass * self.gravity / (4.0 * self.legs.stiffness)
         return -self._feet[0][2] - squash
 
+    @property
+    def foot_drop(self) -> float:
+        """How far below the centre of mass the feet are when the drone is level (m)."""
+        return -self._feet[0][2]
+
     def body_to_world(self, bx: float, by: float, bz: float) -> Vec3:
         """World position of a body-frame point (given relative to the frame centre)."""
         rx, ry, rz = self.airframe.from_com(bx, by, bz)
@@ -273,13 +293,15 @@ class DroneDynamics:
         self._update_battery(dt)
 
         # 3) Thrust and rotor torques (held constant across this small step).
+        if self.ground_contact and (self.platforms or self._floor > 0.0):
+            self._find_the_ground()  # (with only the floor about, there is nothing to find)
         self._set_thrusts(n_mid, n_rate, wind, ext_torque)
 
         # 4) Rigid body: RK4 on (velocity, attitude, spin); position follows.
         y = (self.vx, self.vy, self.vz, self.qw, self.qx, self.qy, self.qz, self.wx, self.wy, self.wz)
         f = self._derivative
         h = 0.5 * dt
-        if self.ground_contact and self.z < self._foot_reach + 0.05:
+        if self.ground_contact and self.z - self._floor < self._foot_reach + 0.05:
             # Near the floor the legs may be touching, and how hard they push
             # depends on height, so each RK4 stage needs its own height.
             z = self.z
@@ -305,7 +327,7 @@ class DroneDynamics:
     def refresh_accelerations(self) -> None:
         """Recompute ``accel`` and ``alpha`` for the present state (the accelerometer reads these)."""
         self.feet_on_ground = 0
-        near_floor = self.ground_contact and self.z < self._foot_reach + 0.05
+        near_floor = self.ground_contact and self.z - self._floor < self._foot_reach + 0.05
         d = self._derivative(
             (self.vx, self.vy, self.vz, self.qw, self.qx, self.qy, self.qz, self.wx, self.wy, self.wz),
             self.z if near_floor else None,
@@ -331,17 +353,54 @@ class DroneDynamics:
         self.charge -= b.drain_scale * self.current * dt / 3600.0 / b.capacity_ah
         self.voltage = self._open_circuit_voltage() - self.current * b.internal_resistance
 
+    def _find_the_ground(self) -> None:
+        """Work out what is under each foot: the floor, or the top of a box (``support``).
+
+        A box is under a foot when the foot is over it on the map and either
+        is above its top (or within ``step_up`` below it), or was standing on
+        ground of that height a moment ago. The second half matters: a foot
+        that is standing on a box is pressed a little way *into* its top.
+        """
+        m = quat_to_matrix(self.quat)
+        slip = self.legs.step_up
+        highest = 0.0
+        for i, (rx, ry, rz) in enumerate(self._feet):
+            px = self.x + m[0] * rx + m[1] * ry + m[2] * rz
+            py = self.y + m[3] * rx + m[4] * ry + m[5] * rz
+            pz = self.z + m[6] * rx + m[7] * ry + m[8] * rz
+            was, ground = self.support[i], 0.0
+            for x0, y0, x1, y1, top in self.platforms:
+                if top > ground and x0 <= px <= x1 and y0 <= py <= y1 and (top <= pz + slip or top == was):
+                    ground = top
+            self.support[i] = ground
+            if ground > highest:
+                highest = ground
+        self._floor = highest
+
+    def _ground_under(self, x: float, y: float, z: float) -> float:
+        """How high the ground is straight below a point: the top of the highest box under it, or 0 (the floor)."""
+        ground = 0.0
+        for x0, y0, x1, y1, top in self.platforms:
+            if top > ground and top <= z and x0 <= x <= x1 and y0 <= y <= y1:
+                ground = top
+        return ground
+
     def _set_thrusts(self, n, n_rate, wind: Vec3, ext_torque: Vec3) -> None:
         """Work out each rotor's thrust and the torques that do not change during a step."""
         mp = self.motor
         full = mp.max_thrust * self.voltage_scale
         m = quat_to_matrix(self.quat)
         up = m[8]  # how much of the drone's "up" points at the sky
+        over_boxes = self.ground_contact and self.platforms  # (then the top of a box under a rotor is ground too)
         total = tx = ty = tz = spin_sum = 0.0
         for i, (rx, ry, rz, spin) in enumerate(self._rotors):
             t = full * n[i] * n[i]
             if self.aero.ground_effect and up > 0.0:
                 hub_height = self.z + m[6] * rx + m[7] * ry + m[8] * rz
+                if over_boxes:
+                    hub_height -= self._ground_under(
+                        self.x + m[0] * rx + m[1] * ry + m[2] * rz, self.y + m[3] * rx + m[4] * ry + m[5] * rz, hub_height
+                    )
                 t *= 1.0 + up * (self._ground_gain(hub_height) - 1.0)
             self.thrust[i] = t
             total += t
@@ -375,7 +434,8 @@ class DroneDynamics:
         """Rates of change of (velocity, quaternion, body spin) for a given state.
 
         ``height`` is the centre of mass's height above the floor. It is only
-        given when the landing legs might be touching.
+        given when the landing legs might be touching (the floor, or the top of
+        a box: ``support`` says how high the ground is under each foot).
         """
         vx, vy, vz, qw, qx, qy, qz, p, q, r = y
         thrust, t0x, t0y, t0z, rotor_momentum, n_sum, wind_x, wind_y, wind_z = self._ctx
@@ -419,8 +479,8 @@ class DroneDynamics:
         if height is not None:
             legs = self.legs
             down = 0
-            for rx, ry, rz in self._feet:
-                depth = -(height + r20 * rx + r21 * ry + r22 * rz)  # how far this foot is into the floor
+            for (rx, ry, rz), ground in zip(self._feet, self.support):
+                depth = ground - (height + r20 * rx + r21 * ry + r22 * rz)  # how far this foot is into the ground
                 if depth <= 0.0:
                     continue
                 down += 1

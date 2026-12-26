@@ -5,6 +5,7 @@
     AHRS             attitude estimate made by fusing the gyro with a reference
     Optical flow     velocity estimate from the downward-facing flow sensor
     Position fix     where the next waypoint is relative to the drone
+    Rangefinder      how far it is straight down to whatever is underneath (floor or obstacle)
     Battery monitor  charge remaining and present voltage
     Camera           the 32x32 forward/downward depth picture (see camera.py)
 
@@ -51,10 +52,11 @@ class SensorNoise:
     flow_noise: float = 0.04  # m/s
     position_noise: float = 0.015  # m
     camera_noise: float = 2.0  # grey levels
+    range_noise: float = 0.01  # m, the downward rangefinder
 
     @staticmethod
     def none() -> "SensorNoise":
-        return SensorNoise(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
+        return SensorNoise(0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0)
 
 
 @dataclass
@@ -71,6 +73,7 @@ class SensorReadings:
     voltage: float  # V, battery voltage right now (dips when the motors work hard)
     camera: np.ndarray  # (32, 32, 3) uint8
     feet: int = 0  # how many of the four feet are pressed against the floor (a switch in each foot)
+    below: float = 0.0  # m, rangefinder: how far the feet are above whatever is straight underneath (0 = standing on it)
 
     @property
     def euler(self) -> Vec3:
@@ -96,11 +99,16 @@ class SensorSuite:
         self._gyro_last: tuple[float, ...] | None = None
         self._image: np.ndarray | None = None
         self._frames = 0
+        self._range_rng: np.random.Generator = np.random.default_rng(0)
 
     def reset(self, dyn: DroneDynamics, rng: np.random.Generator) -> None:
         nz = self.noise
         self._gyro_bias = (rng.standard_normal(3) * nz.gyro_bias).tolist()
         self._accel_bias = tuple((rng.standard_normal(3) * nz.accel_bias).tolist())
+        # The rangefinder's noise has a stream of random numbers of its own, split off from
+        # the episode's. (Drawing it from the episode's stream would shift every number that
+        # comes after, and change every flight that was ever measured.)
+        self._range_rng = rng.spawn(1)[0]
         self._quat_est = dyn.quat  # the AHRS is aligned before take-off
         self._gyro_last = None
         self._image = None
@@ -177,6 +185,11 @@ class SensorSuite:
             self._image = self.camera.render(world, cam_pos, cam_basis, waypoint, rng, nz.camera_noise)
         self._frames += 1
 
+        # --- rangefinder: straight down to whatever is underneath ---------------------
+        below = self._below(dyn, world)
+        if nz.range_noise > 0.0:
+            below = max(0.0, below + nz.range_noise * float(self._range_rng.standard_normal()))
+
         return SensorReadings(
             quat=self._quat_est,
             gyro=gyro,
@@ -188,4 +201,40 @@ class SensorSuite:
             voltage=dyn.voltage,
             camera=self._image,
             feet=dyn.feet_on_ground,
+            below=below,
+        )
+
+    @staticmethod
+    def _below(dyn: DroneDynamics, world: World) -> float:
+        """How far the feet are above the ground straight under the drone's centre: the floor, or the top of a box."""
+        return max(0.0, dyn.z - world.top_under(dyn.x, dyn.y, dyn.z) - dyn.foot_drop)
+
+    def exact(self, dyn: DroneDynamics, world: World, waypoint: Vec3) -> SensorReadings:
+        """What perfect instruments would read right now: the simulator's own numbers, with nothing added.
+
+        No noise, no bias, no drift, and an attitude that is simply the true
+        one. This is what a "fully aware" pilot flies on (see play_manual.py).
+        Nothing is drawn from the random numbers and nothing is remembered, so
+        asking for it changes nothing about the flight. The picture is the
+        camera's latest (the camera is the one instrument with no exact twin).
+        """
+        omega = dyn.omega
+        a = dyn.accel
+        f = rotate_inverse(dyn.quat, (a[0], a[1], a[2] + dyn.gravity))
+        r = dyn.airframe.from_com(*dyn.airframe.imu_pos)
+        tangential = cross(dyn.alpha, r)
+        centripetal = cross(omega, cross(omega, r))
+        pos = dyn.position
+        return SensorReadings(
+            quat=dyn.quat,
+            gyro=tuple(omega),
+            accel=tuple(f[i] + tangential[i] + centripetal[i] for i in range(3)),
+            velocity=tuple(dyn.velocity),
+            to_waypoint=tuple(waypoint[i] - pos[i] for i in range(3)),
+            motors=tuple(dyn.n),
+            battery=max(0.0, dyn.charge),
+            voltage=dyn.voltage,
+            camera=self._image,
+            feet=dyn.feet_on_ground,
+            below=self._below(dyn, world),
         )

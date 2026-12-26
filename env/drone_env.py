@@ -95,6 +95,8 @@ DRIFT_SCALE = 0.5  # m*s; the drift memory is full at this much
 DRIFT_REACH = 0.25  # m; errors bigger than this count as this much
 DRIFT_SPEED = 0.4  # m/s; the drift memory only fills while the drone is slower than this
 LOOK_ROUND = 0.6  # rad; "keep turning" is asked for as a heading always this far ahead of the nose
+NEAR = 0.45  # m: a box this close to the drone on the map (or closer) is one its feet or rotors could be over
+SQUASH = 0.08  # m: how far a standing leg may be pressed into what it stands on before that counts as hitting it
 CHARGER_RADIUS = 0.5  # m: the charging station is a round pad this big
 CHARGE_SECONDS = 5.0  # s standing on the station for a full battery, however empty it was
 
@@ -306,7 +308,7 @@ class DroneEnv(gym.Env):
             starts_down = rng.uniform() < 0.4  # two in five begin standing on the spot, and take off from it
 
         on_ground = cfg.landing and (self._pad if starts_down else opt.get("on_ground"))
-        if on_ground:  # standing on the floor, level, motors stopped
+        if on_ground:  # standing on the floor (or, in a room that is given, on top of whatever is there): level, motors stopped
             x, y = (position[0], position[1]) if on_ground is True else on_ground
             position = (float(x), float(y), self.dyn.rest_height)
             quat = quat_from_euler(0.0, 0.0, opt["euler"][2] if "euler" in opt else rng.uniform(-math.pi, math.pi))
@@ -316,6 +318,8 @@ class DroneEnv(gym.Env):
             for box in opt["obstacles"]:
                 self.world.add_obstacle(*box)
             self.terrain_built = "custom"
+            if on_ground:  # the spot may be on top of something
+                position = (position[0], position[1], self.world.top_under(position[0], position[1]) + self.dyn.rest_height)
         else:
             clear = 1.2  # m of free space kept around the drone, the target, and where its speed is carrying it
             ahead = tuple(p + 0.6 * v for p, v in zip(position, velocity))
@@ -342,6 +346,7 @@ class DroneEnv(gym.Env):
             charge = float(rng.uniform(self.lowest_charge, 1.0))
         else:
             charge = 1.0
+        self.dyn.platforms = self.world.tops_near(position[0], position[1], NEAR) if cfg.landing else ()
         if on_ground:
             self.dyn.reset(
                 position, (0.0, 0.0, 0.0), quat, (0.0, 0.0, 0.0), rotor_speed=(0.0, 0.0, 0.0, 0.0), charge=charge
@@ -396,6 +401,8 @@ class DroneEnv(gym.Env):
         commands = throttle.tolist()  # plain floats: much faster physics
         sub_dt = self.dt / cfg.physics_substeps
         was_flying = self.dyn.feet_on_ground == 0
+        if cfg.landing:  # the legs can stand on things: tell the physics which boxes are near enough to stand on
+            self.dyn.platforms = self.world.tops_near(self.dyn.x, self.dyn.y, NEAR)
         for _ in range(cfg.physics_substeps):
             self.wind.step(sub_dt, rng)
             self.dyn.step(commands, sub_dt, self.wind.velocity, self.wind.torque)
@@ -620,7 +627,11 @@ class DroneEnv(gym.Env):
         battery that has run right down can be charged too.
         """
         spot = self.charger
-        if spot is None or not self.landed or math.hypot(self.dyn.x - spot[0], self.dyn.y - spot[1]) > CHARGER_RADIUS:
+        if (
+            spot is None or not self.landed or math.hypot(self.dyn.x - spot[0], self.dyn.y - spot[1]) > CHARGER_RADIUS
+            # (a station may be put on top of something: standing on the floor beside that is not standing on it)
+            or abs(self.dyn.z - self.dyn.rest_height - self.world.top_under(spot[0], spot[1])) > 0.1
+        ):  # fmt: skip
             self._on_charger = False
             return
         if not self._on_charger:  # just touched down on it
@@ -643,6 +654,10 @@ class DroneEnv(gym.Env):
     def observe(self) -> dict:
         """The observation as it is right now (after ``set_waypoint`` has moved the waypoint, say)."""
         return self._observation(self.readings)
+
+    def exact_readings(self) -> SensorReadings:
+        """What perfect instruments would read right now (``readings`` is what the real, noisy ones say)."""
+        return self.sensors.exact(self.dyn, self.world, self.waypoint)
 
     def distance_to_waypoint(self) -> float:
         w, d = self.waypoint, self.dyn
@@ -679,6 +694,12 @@ class DroneEnv(gym.Env):
             if points[~legs, 2].min() < 0.0:
                 return "ground"
             points[legs, 2] = np.maximum(points[legs, 2], 0.0)
+            # The same goes for the top of a box that a foot is standing on: the
+            # legs press a few millimetres into it, and that is not a collision.
+            for top in set(dyn.support):
+                if top > 0.0:
+                    pressed = legs & (points[:, 2] < top) & (points[:, 2] > top - SQUASH)
+                    points[pressed, 2] = top
         return self.world.collision(points)
 
     def _remember(self, r: SensorReadings) -> None:

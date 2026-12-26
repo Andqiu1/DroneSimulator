@@ -27,6 +27,13 @@ Harder tests, for the later lessons (add them to the scoring line):
     --blind                                one more row in the table: the same network with its camera picture
                                            blacked out (nothing in its lessons needs the picture)
 
+What the pilot is allowed to know (hovering and missions; the game has the same two, on its I key):
+    --aware                                fully aware: perfect instruments (no noise, no bias, no drift), and on a
+                                           mission the whole course is known before take-off
+    --sensors                              only its own sensors: the ordinary noisy instruments, and on a mission
+                                           the course is not known. It is mapped with the camera (the same as --explore)
+    Without either: the ordinary noisy instruments, and a mission's course is known.
+
 Keys while watching:
     SPACE  knock the drone (a shove and a spin)     G  gust of wind
     O      drop a surprise obstacle into the room   R  new episode
@@ -49,6 +56,7 @@ from env import TELEMETRY_FIELDS, DroneEnv, EnvConfig, terrain
 from env.drone_env import CHARGER_RADIUS, LOOK_ROUND
 from env.dynamics import BatteryParams
 from env.factory import hover_throttle, to_throttle
+from env.sensors import SensorNoise
 
 FACE = TELEMETRY_FIELDS.index("face_x")  # where "which way to face" sits in the telemetry
 LAND = TELEMETRY_FIELDS.index("land")  # and where "land" does
@@ -197,13 +205,21 @@ def fly_episode(env: DroneEnv, pilot, seed: int, charge: float = 1.0) -> dict:
     }
 
 
+def instruments(aware: bool) -> SensorNoise:
+    """The drone's instruments: perfect ones for a fully aware pilot, the ordinary noisy ones otherwise."""
+    return SensorNoise.none() if aware else SensorNoise()
+
+
 def score(
-    pilots, episodes: int, seed: int, spawn_radius=None, spawn_speed=None, wind: float = 0.0, charge: float = 1.0
-) -> None:
-    env = DroneEnv()
+    pilots, episodes: int, seed: int, spawn_radius=None, spawn_speed=None, wind: float = 0.0, charge: float = 1.0,
+    aware: bool = False,
+) -> None:  # fmt: skip
+    env = DroneEnv(EnvConfig(noise=instruments(aware)))
     env.set_spawn(spawn_radius, spawn_speed)
     env.set_wind_strength(wind)
     print(f"{episodes} episodes of {env.config.episode_seconds:.0f} s each, same starting conditions for every pilot")
+    if aware:
+        print("fully aware: perfect instruments (no noise, no bias, no drift)")
     print(f"thrown in from up to {env.spawn_radius:.1f} m away at up to {env.spawn_speed:.1f} m/s, wind up to {wind:.0f} m/s")
     print(f"the battery starts {100 * charge:.0f}% full\n" if charge < 1.0 else "")
     print(
@@ -664,10 +680,14 @@ def fly_mission(env: DroneEnv, pilot, seed: int, style: str, explore: bool = Fal
     }
 
 
-def score_missions(pilots, episodes: int, seed: int, style: str, explore: bool = False, wind: float = 0.0) -> None:
-    env = DroneEnv(EnvConfig(episode_seconds=EXPLORE_SECONDS if explore else MISSION_SECONDS))
+def score_missions(
+    pilots, episodes: int, seed: int, style: str, explore: bool = False, wind: float = 0.0, aware: bool = False
+) -> None:
+    env = DroneEnv(EnvConfig(episode_seconds=EXPLORE_SECONDS if explore else MISSION_SECONDS, noise=instruments(aware)))
     env.set_wind_strength(wind)
     print(f"{episodes} missions: cross a seeded course ({style}) on the planned path and stop on the goal")
+    if aware:
+        print("fully aware: perfect instruments (no noise, no bias, no drift), and the whole course known in advance")
     if wind > 0.0:
         print(f"in a different steady wind of up to {wind:.0f} m/s, with gusts, on every mission")
     if explore:
@@ -708,9 +728,11 @@ def score_missions(pilots, episodes: int, seed: int, style: str, explore: bool =
 # ---------------------------------------------------------------------- watching
 def watch(
     pilots, seed: int | None, max_frames: int, screenshot: str, mission: str = "", explore: bool = False, wind: float = 0.0,
-    land: bool = False, charging: bool = False, style: str = "any", drain: float = ROUNDS_DRAIN,
+    land: bool = False, charging: bool = False, style: str = "any", drain: float = ROUNDS_DRAIN, aware: bool = False,
 ) -> None:  # fmt: skip
     """Watch the pilots fly. ``mission``: a kind of course to cross. ``land``: landings on a charging station.
+
+    ``aware``: hovering and missions with perfect instruments.
 
     ``charging``: a working day round a course of kind ``style``, with trips to the charging station.
     """
@@ -723,7 +745,8 @@ def watch(
     elif land:
         env = landing_room()
     else:
-        env = DroneEnv(EnvConfig(episode_seconds=(EXPLORE_SECONDS if explore else MISSION_SECONDS) if mission else 30.0))
+        seconds = (EXPLORE_SECONDS if explore else MISSION_SECONDS) if mission else 30.0
+        env = DroneEnv(EnvConfig(episode_seconds=seconds, noise=instruments(aware)))
     env.set_wind_strength(wind)
     rng = np.random.default_rng(seed)
     course = int(rng.integers(100000)) if seed is None else seed  # which mission is being flown
@@ -950,11 +973,27 @@ def main() -> None:
         "--explore", action="store_true",
         help="missions: the course is not known in advance; the drone maps it with its camera as it goes",
     )  # fmt: skip
+    parser.add_argument(
+        "--aware", action="store_true",
+        help="fully aware: perfect instruments, and a mission's course is known in advance (hovering and missions)",
+    )  # fmt: skip
+    parser.add_argument(
+        "--sensors", action="store_true",
+        help="only its own sensors: the ordinary instruments, and a mission's course has to be mapped with the camera "
+        "(the same as --mission --explore)",
+    )  # fmt: skip
     parser.add_argument("--max-frames", type=int, default=0, help="quit after this many frames (for testing)")
     parser.add_argument("--screenshot", default="", help="save the last frame to this file")
     args = parser.parse_args()
     if not args.model and not args.pid:
         parser.error("give a trained model (.zip), or --pid to fly the classical controller")
+    if args.aware and (args.sensors or args.explore):
+        parser.error("--aware knows the whole course; --sensors and --explore do not. Choose one")
+    if args.sensors and not args.mission:
+        parser.error("--sensors is about not knowing the course: use it with --mission")
+    if args.aware and (args.whole_battery or args.charging or args.turn or args.knock or args.land):
+        parser.error("--aware is for hovering and for --mission")
+    args.explore = args.explore or args.sensors
 
     probe = DroneEnv()  # only used to read the drone's spec sheet
     pilots = [NetworkPilot(args.model, probe)] if args.model and not args.pid else []
@@ -978,7 +1017,7 @@ def main() -> None:
         if args.charging:
             score_rounds(pilots, args.episodes, seed, args.minutes, drain, args.terrain, args.wind)
         elif args.mission:
-            score_missions(pilots, args.episodes, seed, args.terrain, args.explore, args.wind)
+            score_missions(pilots, args.episodes, seed, args.terrain, args.explore, args.wind, args.aware)
         elif args.turn:
             score_turning(pilots, args.episodes, seed)
         elif args.knock:
@@ -986,11 +1025,11 @@ def main() -> None:
         elif args.land:
             score_landings(pilots, args.episodes, seed, args.wind, args.charge if args.charge < 1.0 else 0.3)
         else:
-            score(pilots, args.episodes, seed, args.spawn_radius, args.spawn_speed, args.wind, args.charge)
+            score(pilots, args.episodes, seed, args.spawn_radius, args.spawn_speed, args.wind, args.charge, args.aware)
     else:
         watch(
             pilots, args.seed, args.max_frames, args.screenshot, args.terrain if args.mission else "", args.explore, args.wind,
-            land=args.land, charging=args.charging, style=args.terrain, drain=drain,
+            land=args.land, charging=args.charging, style=args.terrain, drain=drain, aware=args.aware,
         )  # fmt: skip
 
 
