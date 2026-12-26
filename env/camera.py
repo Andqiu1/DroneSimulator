@@ -64,7 +64,8 @@ class Camera:
         rays = np.stack([np.ones_like(right), right, down], axis=-1).reshape(-1, 3)
         #: unit ray through each pixel, as (forward, right, down) components in the camera's own frame
         self.rays = rays / np.linalg.norm(rays, axis=1, keepdims=True)
-        #: distance seen by each pixel in the latest picture, exact (m); for debugging and drawing
+        #: distance seen by each pixel in the latest picture, exact (m) up to the camera's range and some
+        #: longer distance beyond it; for debugging and drawing
         self.last_depth = np.full((n, n), p.max_range)
 
     @staticmethod
@@ -87,14 +88,34 @@ class Camera:
         target: tuple[float, float, float] | None = None,
         rng: np.random.Generator | None = None,
         noise_std: float = 0.0,
+        grain: np.ndarray | None = None,
     ) -> np.ndarray:
-        """Take a picture. Returns ``(n, n, 3)`` uint8."""
+        """Take a picture. Returns ``(n, n, 3)`` uint8.
+
+        ``grain`` is the noise to put on it, if that has been drawn already
+        (``grain_for``): the picture is then the very one that would have been
+        taken when it was drawn.
+        """
         n = self.params.resolution
         origin = np.asarray(position, dtype=np.float64)
         directions = self.rays @ basis
-        dist, kind = world.raycast(origin, directions, target)
+        # (Boxes out of range, or behind the lens, are not in the picture: they are left out before any ray is cast.)
+        dist, kind = world.raycast(origin, directions, target, within=self.params.max_range, ahead=basis[0])
         self.last_depth = dist.reshape(n, n)
-        return self.develop(origin, directions, dist, kind, rng, noise_std).reshape(n, n, 3)
+        return self.develop(origin, directions, dist, kind, rng, noise_std, grain).reshape(n, n, 3)
+
+    def grain_for(self, rng: np.random.Generator | None = None, noise_std: float = 0.0) -> np.ndarray | None:
+        """The random numbers ``render`` would draw for one picture's noise, drawn now and handed back.
+
+        A picture that is not taken straight away (``SensorSuite.camera_on``)
+        still uses up its share of the random numbers, so every other sensor
+        reads exactly what it would have read, and the picture can be made
+        later, grain and all, if it turns out to be wanted.
+        """
+        if rng is None or noise_std <= 0.0:
+            return None
+        n = self.params.resolution
+        return rng.standard_normal((n * n, 3), dtype=np.float32)
 
     def develop(
         self,
@@ -104,6 +125,7 @@ class Camera:
         kind: np.ndarray,
         rng: np.random.Generator | None = None,
         noise_std: float = 0.0,
+        grain: np.ndarray | None = None,
     ) -> np.ndarray:
         """Turn what each ray hit into its pixel: ``(rays, 3)`` uint8.
 
@@ -125,8 +147,10 @@ class Camera:
         seen = dist <= p.max_range
         brightness = np.where(seen, 1.0 - (1.0 - p.min_brightness) * dist / p.max_range, 0.0).astype(np.float32)
         pixels = _PALETTE[colour] * (255.0 * brightness[:, None])
-        if rng is not None and noise_std > 0.0:
-            pixels += noise_std * rng.standard_normal(pixels.shape, dtype=np.float32) * seen[:, None]
+        if grain is None and rng is not None and noise_std > 0.0:
+            grain = rng.standard_normal(pixels.shape, dtype=np.float32)
+        if grain is not None and noise_std > 0.0:
+            pixels += noise_std * grain * seen[:, None]
         return np.clip(pixels, 0.0, 255.0).astype(np.uint8)
 
     def decode(self, image: np.ndarray) -> tuple[np.ndarray, np.ndarray]:

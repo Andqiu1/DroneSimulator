@@ -1,0 +1,5 @@
+# Settings for the web site GitHub Pages builds from this repository: https://andqiu1.github.io/DroneSimulator/
+#
+# The game in the browser (play/) fetches the simulator's own Python files from the site. Pages leaves out any
+# file whose name begins with an underscore unless it is listed here, and the packages need their __init__.py.
+include: ["__init__.py"]

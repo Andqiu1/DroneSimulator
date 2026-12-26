@@ -223,7 +223,7 @@ class Memory:
 
     def look(self, position, quat, image) -> bool:
         """Add the camera's picture to the sketch. False if it is the picture already added."""
-        if image is self._last:
+        if image is None or image is self._last:  # (None: the camera is turned off)
             return False
         self._last = image
         self.pictures += 1

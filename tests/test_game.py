@@ -1639,7 +1639,7 @@ def test_some_pads_go_up_on_roofs_and_every_one_of_them_is_a_fair_place_to_land(
 
 def test_which_pads_go_on_roofs_is_decided_by_dice_of_their_own(monkeypatch):
     """So the pads on the floor are where they would have been in a room with no roofs."""
-    import play_manual
+    import game as rules  # (the game's rules live in game.py; play_manual.py is the window)
 
     def pads(game, count):
         found = []
@@ -1650,7 +1650,7 @@ def test_which_pads_go_on_roofs_is_decided_by_dice_of_their_own(monkeypatch):
         return found
 
     with_roofs = pads(Game(seed=3, terrain="city", room="big"), 12)
-    monkeypatch.setattr(play_manual, "ROOF_SHARE", 0.0)
+    monkeypatch.setattr(rules, "ROOF_SHARE", 0.0)
     without = pads(Game(seed=3, terrain="city", room="big"), 12)
     first_roof = next(i for i, (_, height) in enumerate(with_roofs) if height > 0.0)
     assert first_roof == 5 and all(height == 0.0 for _, height in without)

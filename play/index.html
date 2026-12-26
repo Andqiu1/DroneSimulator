@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Quadcopter simulator: fly it in your browser</title>
+<meta name="description" content="A physics-based 3D quadcopter you can fly in your browser: the same simulator, flight controller and autopilot as the Python game.">
+<link rel="stylesheet" href="play.css">
+<!-- The two libraries the page uses come from a public file server (jsDelivr), at fixed versions:
+     three.js draws the picture with the graphics card; Pyodide is Python, compiled to run in a browser. -->
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.188.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.188.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<main>
+  <div id="stage" tabindex="0">
+    <canvas id="scene"></canvas>
+    <canvas id="hud"></canvas>
+    <canvas id="panel"></canvas>
+    <div id="loading">
+      <h1>Quadcopter simulator</h1>
+      <p class="lead">The real simulator, running in your browser: the same physics, flight controller and autopilot as the Python game. You need a keyboard and a mouse.</p>
+      <ol id="steps">
+        <li data-step="python">Python (about 12 MB the first time, then kept by your browser)</li>
+        <li data-step="numpy">The maths library, numpy</li>
+        <li data-step="sources">The simulator's own code</li>
+        <li data-step="model">The drone's 3D model</li>
+        <li data-step="start">Building the room</li>
+      </ol>
+      <p id="problem" hidden></p>
+    </div>
+    <button id="start" hidden>Click to fly</button>
+  </div>
+  <p id="under">
+    <span id="speed"></span>
+    <span class="links">
+      <a href="?demo=1">watch the autopilot</a> ·
+      <a href="./">new game</a> ·
+      <a href="../">about the project</a> ·
+      <a href="https://github.com/Andqiu1/DroneSimulator">the code</a>
+    </span>
+  </p>
+</main>
+<script type="module" src="play.js"></script>
+</body>
+</html>

@@ -76,7 +76,7 @@ class SensorReadings:
     motors: tuple[float, float, float, float]  # rotor speeds, 0..1 of maximum
     battery: float  # 0..1, charge remaining
     voltage: float  # V, battery voltage right now (dips when the motors work hard)
-    camera: np.ndarray  # (32, 32, 3) uint8
+    camera: np.ndarray | None  # (32, 32, 3) uint8. None while the camera is turned off (DroneEnv.use_camera)
     feet: int = 0  # how many of the four feet are pressed against the floor (a switch in each foot)
     below: float = 0.0  # m, rangefinder: how far the feet are above whatever is underneath them (0 = standing on it)
     above: float = math.inf  # m, rangefinder: how much clear air there is over the drone (to the ceiling, or a box)
@@ -99,6 +99,11 @@ class SensorSuite:
     def __init__(self, noise: SensorNoise | None = None, camera: CameraParams | None = None):
         self.noise = noise or SensorNoise()
         self.camera = Camera(camera)
+        #: False: pictures are not taken, and ``SensorReadings.camera`` is None. Taking the picture is half the
+        #: work of a step, so a game in which nothing is looking through the camera can save it (the web page
+        #: does). Nothing else changes: the same flight is flown, tick for tick. Use ``DroneEnv.use_camera``.
+        self.camera_on = True
+        self._shot: tuple | None = None  # the picture that was due and not taken: where from, which way, its grain
         self._gyro_bias = [0.0, 0.0, 0.0]
         self._accel_bias = (0.0, 0.0, 0.0)
         self._quat_est: Quat = (1.0, 0.0, 0.0, 0.0)
@@ -119,6 +124,7 @@ class SensorSuite:
         self._quat_est = dyn.quat  # the AHRS is aligned before take-off
         self._gyro_last = None
         self._image = None
+        self._shot = None
         self._frames = 0
 
     def camera_pose(self, dyn: DroneDynamics) -> tuple[Vec3, np.ndarray]:
@@ -187,9 +193,14 @@ class SensorSuite:
         to_waypoint = tuple(waypoint[i] - pos[i] + nz.position_noise * g[15 + i] for i in range(3))
 
         # --- camera (slower than the control loop, like a real one) ----------------
-        if self._image is None or self._frames % self.camera.params.every == 0:
+        if self._frames % self.camera.params.every == 0:  # (the first step of an episode is one of them)
             cam_pos, cam_basis = self.camera_pose(dyn)
-            self._image = self.camera.render(world, cam_pos, cam_basis, waypoint, rng, nz.camera_noise)
+            if self.camera_on:
+                self._image = self.camera.render(world, cam_pos, cam_basis, waypoint, rng, nz.camera_noise)
+            else:
+                # Not taken: but everything it would take is kept, its share of the random numbers too.
+                self._shot = (cam_pos, cam_basis, waypoint, self.camera.grain_for(rng, nz.camera_noise), nz.camera_noise)
+                self._image = None  # (never an old picture: a map drawn from one would put things where they are not)
         self._frames += 1
 
         # --- rangefinder: straight down to whatever is underneath ---------------------
@@ -239,6 +250,19 @@ class SensorSuite:
         """
         top = dyn.z + HEAD
         return max(0.0, world.underside_over(dyn.x, dyn.y, top, dyn.airframe.radius) - top)
+
+    def latest_picture(self, world: World) -> np.ndarray | None:
+        """The camera's latest picture, taken now if it was not taken when it was due (the camera was off).
+
+        It is the picture that would have been taken then: from where the
+        lens was, with the grain that was drawn for it. So a camera turned
+        back on shows at once exactly what one that was never off would show.
+        """
+        if self._image is None and self._shot is not None:
+            cam_pos, cam_basis, waypoint, grain, noise = self._shot
+            self._image = self.camera.render(world, cam_pos, cam_basis, waypoint, None, noise, grain)
+            self._shot = None
+        return self._image
 
     def exact(self, dyn: DroneDynamics, world: World, waypoint: Vec3) -> SensorReadings:
         """What perfect instruments would read right now: the simulator's own numbers, with nothing added.

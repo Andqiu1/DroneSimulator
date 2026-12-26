@@ -450,3 +450,41 @@ def test_the_upward_rangefinder_is_a_little_noisy_with_dice_of_its_own():
 def test_under_the_ceiling_the_upward_rangefinder_reads_nothing_and_never_less():
     env = room(position=(4.0, 3.0, 3.94))
     assert 0.0 <= env.readings.above < 0.02
+
+
+def test_leaving_out_the_boxes_a_camera_cannot_see_changes_nothing_in_its_picture():
+    """Boxes out of range, or behind the lens, are dropped before any ray is tried against them: most of the work.
+    The picture must be the same to the last pixel, and every distance within range the same to the last decimal."""
+    from env import terrain
+
+    camera = Camera()
+    reach = camera.params.max_range
+    rng = np.random.default_rng(5)
+    compared = left_out = 0
+    for seed, style in ((1, "city"), (2, "hills"), (3, "everything"), (4, "gates"), (5, "cave")):
+        world = World((16.0, 12.0, 5.0))
+        terrain.generate(world, seed, style, 6, kinds=terrain.ALL_STYLES)
+        boxes = world.obstacles
+        assert len(boxes) > 5
+        for _ in range(12):
+            lens = rng.uniform((0.5, 0.5, 0.3), (15.5, 11.5, 4.7))
+            if ((lens > boxes[:, :3]) & (lens < boxes[:, 3:])).all(axis=1).any():
+                continue  # (inside something)
+            basis = Camera.basis(quat_from_euler(0.0, rng.uniform(-0.6, 0.6), rng.uniform(-math.pi, math.pi)), 0.35)
+            directions = camera.ray_directions(basis)
+            target = tuple(rng.uniform((1.0, 1.0, 0.5), (15.0, 11.0, 4.0)))
+            whole = world.raycast(lens, directions, target)
+            fewer = world.raycast(lens, directions, target, within=reach, ahead=basis[0])
+            seen = whole[0] <= reach
+            assert np.array_equal(seen, fewer[0] <= reach)
+            assert np.array_equal(whole[0][seen], fewer[0][seen]) and np.array_equal(whole[1][seen], fewer[1][seen])
+            a = camera.develop(lens, directions, *whole, np.random.default_rng(9), 2.0)
+            b = camera.develop(lens, directions, *fewer, np.random.default_rng(9), 2.0)
+            assert np.array_equal(a, b)
+            assert np.array_equal(camera.render(world, lens, basis, target, np.random.default_rng(9), 2.0).reshape(-1, 3), a)
+            compared += 1
+            low, high = boxes[:, :3] - lens, boxes[:, 3:] - lens
+            gap = np.maximum(low, 0.0) + np.maximum(-high, 0.0)
+            behind = np.maximum(basis[0] * low, basis[0] * high).sum(axis=1) <= 0.0
+            left_out += int((((gap * gap).sum(axis=1) > reach**2) | behind).sum())
+    assert compared >= 40 and left_out > 10 * compared  # (and it was worth doing: most boxes really were left out)

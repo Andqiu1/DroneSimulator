@@ -65,6 +65,11 @@ import pygame.gfxdraw
 
 from .camera import Camera
 from .model import Model, PaintOrder
+from .palette import (  # noqa: F401  (other modules take their colours from here)
+    BACKGROUND, FLOOR, WALL_NS, WALL_EW, CEILING, GRID, WALL_GRID, EDGE, SHADOW, OBSTACLE, HAZE, TARGET, TRAIL, PATH,
+    CHARGER, FOG, BODY, FRONT_ROTOR, REAR_ROTOR, THRUST, NOSE, FRONT_LIGHT, REAR_LIGHT, PANEL_BG, WELL, FRAME, TEXT,
+    DIM, HUD, SKY, GROUND, CCW, CW,
+)
 from .rotations import quat_to_matrix
 from .world import FLOOR as FLOOR_KIND
 from .world import OBSTACLE as OBSTACLE_KIND
@@ -84,34 +89,7 @@ BANNER_CLEAR = 4
 ROOM, CHASE, FPV = "room", "chase", "fpv"
 VIEW_NAMES = {ROOM: "room view", CHASE: "third person", FPV: "first person"}
 
-BACKGROUND = (13, 17, 26)
-FLOOR = (24, 31, 46)
-WALL_NS, WALL_EW, CEILING = (32, 41, 61), (39, 49, 72), (17, 21, 32)
-GRID = (42, 53, 76)
-WALL_GRID = (60, 74, 106)
-EDGE = (66, 80, 110)
-SHADOW = (12, 15, 23)
-OBSTACLE = (236, 104, 44)
-HAZE = (30, 38, 56)  # far things fade towards this, so that distance can be read
-TARGET = (70, 255, 100)
-TRAIL = (90, 200, 255)
-PATH = (255, 214, 90)
-CHARGER = (255, 228, 64)  # the charging station
-FOG = (44, 50, 66)  # on the map: parts of the room an exploring drone has not looked at yet
-BODY = (206, 212, 224)
-FRONT_ROTOR = (255, 128, 64)
-REAR_ROTOR = (150, 190, 255)
-THRUST = (120, 240, 255)
-NOSE = (255, 226, 80)
-FRONT_LIGHT, REAR_LIGHT = (255, 246, 214), (255, 72, 60)
-PANEL_BG = (20, 24, 34)
-WELL = (26, 31, 44)  # the dark background of a gauge
-FRAME = (86, 98, 124)
-TEXT = (222, 228, 238)
-DIM = (136, 148, 170)
-HUD = (130, 255, 180)
-SKY, GROUND = (58, 128, 214), (134, 92, 52)
-CCW, CW = (64, 214, 190), (240, 110, 190)
+# The colours live in env/palette.py.
 LIGHT = (0.30, -0.45, 0.84)  # direction the light comes from (a unit vector)
 
 # Corners of a box are numbered by bits (1 = +x, 2 = +y, 4 = +z); each face
@@ -1867,7 +1845,8 @@ class Renderer:
         """
         env = self.env
         if not self.sharp_camera:
-            return env.readings.camera
+            own = env.readings.camera
+            return own if own is not None else np.zeros((1, 1, 3), dtype=np.uint8)  # (the camera is turned off)
         return self._camera_rows(self._camera_shot(), 0, FEED)
 
     def _camera_shot(self) -> tuple:

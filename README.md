@@ -34,6 +34,10 @@ room it has been told nothing about, using only its camera.
   set it down on its legs, in first or third person. Or press `F` and watch the
   autopilot do it. See [Fly it yourself](#fly-it-yourself).
 
+**[Play it in your browser](https://andqiu1.github.io/DroneSimulator/play/)**:
+nothing to install. It is this simulator, running in the page. See
+[Play it in your browser](#play-it-in-your-browser).
+
 ![Flying it yourself, third person](docs/game_third_person.png)
 
 ## Setup
@@ -53,6 +57,11 @@ replacement (you still write `import pygame`). Stable-Baselines3's `[extra]`
 installs it anyway, and the two cannot be installed side by side.
 
 ## Run it
+
+The quickest way needs no setup at all: the game runs in a web page at
+<https://andqiu1.github.io/DroneSimulator/play/> (see
+[Play it in your browser](#play-it-in-your-browser)). Everything else is run
+from here.
 
 Fly it yourself (a small game, see [below](#fly-it-yourself)):
 
@@ -304,9 +313,8 @@ drone gets a 32 x 32 picture, as it always has, and `X` shows you that one.
 the obstacles and lands on the pad, steering with the same forward, sideways,
 climb and turn controls as your keys. When the battery falls below 30% it
 breaks off, flies to the charging station, lands there, waits the five seconds
-for a full battery and goes back to work. In 20 six-minute games across all
-five kinds of course it made 1,174 deliveries and charged 60 times without
-losing a drone, and its battery never fell below 25%.
+for a full battery and goes back to work. How it does over twenty games is in
+the table further down.
 
 ![The autopilot setting off on course 10. The yellow line is its plan to the pad](docs/game_autopilot.png)
 
@@ -342,15 +350,19 @@ instruments.
 Over 20 four-minute games in the big room, on courses of every kind (courses
 100 to 119, the same twenty for all three):
 
-| | Deliveries | of them up on a roof | Charges | Drones lost |
-| --- | --- | --- | --- | --- |
-| Fully aware | 562 | 61 | 120 | 0 |
-| Own map | 496 | 55 | 120 | 0 |
-| Sensors only | 297 | 35 | 119 | 0 |
+| | Deliveries | of them up on a roof | Trips to charge | Lowest the battery got | Drones lost |
+| --- | --- | --- | --- | --- | --- |
+| Fully aware | 562 | 61 | 40 | 20% | 0 |
+| Own map | 490 | 54 | 40 | 22% | 0 |
+| Sensors only | 297 | 35 | 40 | 6% | 0 |
 
-Drawing its own map costs it 12% of its deliveries. Having no map and no
+Drawing its own map costs it 13% of its deliveries. Having no map and no
 planner, and not knowing how far away the pad is, costs it 47%: it
-makes 53% of the deliveries the fully aware autopilot makes.
+makes 53% of the deliveries the fully aware autopilot makes. Each of them
+went to charge twice in every game. The 6% is one game, course 112, where the
+sensors-only autopilot took a long time to find the station; in the other
+nineteen its battery never fell below 37%. Its longest wait for one delivery
+was on course 117, a room of walls: nearly three minutes.
 
 Options: `--view first`, `--mode sport`, `--mouse 0.3` (mouse sensitivity),
 `--seed 7` (start on course 7), `--terrain hills` (what the courses are made
@@ -371,6 +383,76 @@ or descend with `Left Ctrl` instead.
 course, `V` next view, `Q` / `E` walk around the room, `C` camera, `X` the
 camera's own 32 x 32 picture, `P` swap pilot, `G` gust of wind, `O` drop a
 surprise obstacle. It takes `--scale` too.
+
+## Play it in your browser
+
+<https://andqiu1.github.io/DroneSimulator/play/> is the game, in a web page.
+You need a keyboard and a mouse, and a browser from the last few years. The
+first visit fetches about 12 MB (Python itself), which the browser then keeps.
+
+It is not a second version of the game written for the web. The page loads
+Python, compiled to run inside a browser ([Pyodide](https://pyodide.org)),
+fetches this repository's own files (`game.py`, `env/`, `controllers/`) and
+runs them. So the physics, the sensors, the flight controller, the courses
+and the autopilot are the very ones described in this file, and course 7 in
+the browser is course 7 on your computer, box for box. The tests fly the two
+side by side, key for key, and require the same flight to the last decimal.
+
+Only the picture is made differently. The window's picture is painted by
+Python, which would be far too slow in a browser, so the page draws the room
+with the graphics card ([three.js](https://threejs.org)), from the same model
+file (`assets/quadcopter.obj`) and the same colours (`env/palette.py`). The
+instruments are drawn from the same numbers.
+
+The keys are the ones in the table above, with three differences: click the
+picture to steer with the mouse (`M` or `Esc` frees it), descend with `Shift`
+only (in a browser `Ctrl`+`W` closes the page), and there is no raw-motor
+mode. The address chooses the game:
+
+| Address ends with | What you get |
+| --- | --- |
+| `play/` | a new course every time, you fly |
+| `play/?demo=1` | the autopilot flies, and cannot be interrupted |
+| `play/?seed=7` | course 7 |
+| `play/?room=small` | the 8 x 6 m practice room |
+| `play/?terrain=city` | one kind of course (the names are under [Courses from a seed](#courses-from-a-seed)) |
+| `play/?knows=map` or `sensors` | what the autopilot starts out knowing (`I` changes it) |
+| `play/?view=first` or `room` | the view to start in |
+| `play/?mode=sport` | sport mode |
+| `play/?bench=1` | measures how fast this computer flies a tick, and says so under the picture |
+
+They can be joined with `&`: `play/?seed=7&demo=1&knows=map`.
+
+**How fast it is.** The game needs 60 ticks a second, so Python has 16.7 ms
+for each. On the laptop this was written on (integrated graphics, no graphics
+card), with nothing else running, `?bench=1` measures 1.8 ms a tick with you
+or the fully aware autopilot flying, and about 9 ms with the autopilot drawing
+its own map or feeling its way with its sensors. While you watch, those two
+show around 50 frames a second at the drone's real speed; flying yourself,
+60. On a slower computer the page flies up to four ticks a frame, so that the
+drone keeps its real speed at a lower frame rate; if even that is not enough
+the game runs in slow motion, and the line under the picture says by how
+much. On a phone the picture fits the screen, but there is nothing to fly it
+with: watch the autopilot (`?demo=1`). Two things were done for speed:
+the drone's own camera is switched off while nothing is looking through it
+(taking its picture was half the work of a tick), and boxes the camera cannot
+see, behind it or out of its range, are left out before any ray is cast. Both
+leave every number of a flight exactly as it was, and the desktop game has
+them too.
+
+The page needs the internet for two libraries, three.js and Pyodide, which it
+takes from a public file server (jsDelivr) at fixed versions. Nothing is sent
+anywhere: the game runs entirely in your browser.
+
+To try a change to the page on your own computer, serve the repository's
+folder and open `play/`:
+
+```powershell
+.\.venv\Scripts\python.exe -m http.server 8000
+```
+
+then <http://localhost:8000/play/>. (Opening `play/index.html` as a file does
+not work: a browser will not let a page read other files that way.)
 
 ## Courses from a seed
 
@@ -628,6 +710,7 @@ env/
   drone_env.py     the Gymnasium environment: observations, reward, episode end
   factory.py       how the network's outputs become throttles
   model.py         reads the drone's 3D model file, and works out which face is in front of which
+  palette.py       the colours everything is drawn in
   rendering.py     the 3D viewer (room, third person, first person) and instrument panel
 controllers/
   flight_controller.py   classical cascaded PID controller (the baseline)
@@ -640,7 +723,12 @@ models/
 assets/
   quadcopter.obj   the drone's 3D model: what you see flying (a Wavefront OBJ file) ...
   quadcopter.mtl   ... and its materials: colours, shine, glow, see-through
-play_manual.py     fly it yourself: the game
+game.py            the game's rules: pads, score, battery, crashes, and the autopilot (no window)
+play_manual.py     fly it yourself: the game's window, keys and mouse
+web_game.py        the same game for a web page: keys in, what to draw out
+play/              the web page: index.html, play.js (draws it with three.js), play.css,
+                   and gymnasium.py (a stand-in for Gymnasium, which a browser's Python has not got)
+_config.yml        tells GitHub Pages to serve the Python files the page fetches
 view_model.py      look at the 3D model by itself, or at one of your own
 train.py           train a network by practice (PPO, reinforcement learning)
 teach.py           teach a network by showing it what a teacher does (imitation learning)
@@ -648,7 +736,7 @@ evaluate.py        watch or score a pilot: hovering, missions, exploring, landin
 options.py         checks on what is typed on the command line (a negative seed, no drones), shared by those two
 plot_training.py   draw the learning curves from a training run
 checkpoints/       the supplied network (hover_latest.zip), and lessons/ with the network after each lesson
-tests/             checks on the physics, sensors, controller, game, terrain, planner, mapper, model and picture
+tests/             checks on the physics, sensors, controller, game, terrain, planner, mapper, model, picture and web page
 ```
 
 ## The drone
@@ -2097,7 +2185,7 @@ explores (the mapper and the planner run too). Training draws nothing at all.
 
 ## Tests
 
-`pytest` runs 911 checks (twenty to thirty-five minutes on a laptop, depending on
+`pytest` runs 939 checks (twenty to thirty-five minutes on a laptop, depending on
 what else it is doing). Some of what they pin down:
 
 - Free fall matches the textbook; a tumbling drone conserves angular momentum.
@@ -2276,6 +2364,37 @@ file; what they found is fixed, and each fix has a check):
   model with no body can still be looked at, and a big rounded one is put in
   paint order in one go.
 - The tests find the saved networks whichever folder pytest is started from.
+
+The game in the browser (`tests/test_web.py`; no browser is run, but the
+game is loaded the way the page loads it):
+
+- The game loads with numpy and nothing else: no pygame, no Gymnasium. The
+  page fetches exactly the files that loading it needs, no more and no fewer.
+- With the stand-in for Gymnasium, a course number builds the same room and
+  the same flight is flown as with the real one.
+- The page and the window fly the same game: with the same keys pressed at
+  the same ticks, through a take-off, a knock, the autopilot on and off, a
+  change of what it knows and a reset, the drone is in the same place at
+  every tick and the same words are on the screen.
+- The autopilot delivers on the page as it does in the window at all three
+  levels of knowing, tick for tick.
+- The camera is only on while something looks through it (taking a picture
+  is half the work of a tick), and a flight is the same, to the last
+  decimal, with it off. Turned back on in mid-flight for an autopilot that
+  maps the room, it has at once the picture it would have had: the map and
+  the flight are what they would have been had it never been off.
+- Leaving out the boxes a camera cannot see changes nothing in its picture,
+  and the mapper's quick way of marking what it has looked through marks the
+  same cubes as the long way.
+- The page only asks for colours, numbers and methods that the bridge
+  really sends.
+- A flight key takes the controls back from the autopilot; a demonstration
+  cannot be interrupted. The mouse steers only while the page has hold of it
+  or the right button is down: 300 pixels is an eighth of a turn.
+- The map an exploring autopilot draws, and the drone's own 32 x 32 picture,
+  reach the page whole.
+- The site serves the files whose names begin with an underscore, and the two
+  libraries are asked for at fixed versions.
 
 ## Changes from the original brief
 

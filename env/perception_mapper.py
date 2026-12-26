@@ -118,8 +118,8 @@ class Mapper:
         out from the position fix (the waypoint minus the measured vector to it).
         """
         image = readings.camera
-        if image is self._last:
-            return False  # the same picture as last step
+        if image is None or image is self._last:
+            return False  # no picture (the camera is turned off), or the same picture as last step
         self._last = image
         self.pictures += 1
         if position is None:
@@ -134,11 +134,13 @@ class Mapper:
         # --- empty space: every cube a ray passes through before it hits anything ---
         # (stopping half a cube short of whatever it hit, because the distance is a little noisy)
         clear_to = np.minimum(distance, self.camera.params.max_range) - 0.5 * cell
-        reached = self._ticks[None, :] < clear_to[:, None]
-        along = lens + self._ticks[None, :, None] * directions[:, None, :]
-        passed = np.floor(along[reached] / cell).astype(int)
-        passed = passed[((passed >= 0) & (passed < shape)).all(axis=1)]
-        self.seen[passed[:, 0], passed[:, 1], passed[:, 2]] = True
+        # (Worked out only for the points the rays reach, and written into the map as one flat list:
+        # the same cubes as doing it for every point of every ray, for half the work.)
+        ray, tick = np.nonzero(self._ticks[None, :] < clear_to[:, None])
+        passed = np.floor((lens + self._ticks[tick, None] * directions[ray]) / cell).astype(np.intp)
+        x, y, z = passed[:, 0], passed[:, 1], passed[:, 2]
+        inside = (x >= 0) & (x < shape[0]) & (y >= 0) & (y < shape[1]) & (z >= 0) & (z < shape[2])
+        self.seen.reshape(-1)[(x[inside] * shape[1] + y[inside]) * shape[2] + z[inside]] = True
         # The drone itself is somewhere too: there is nothing solid where it is.
         own = np.floor((np.asarray(position) + self._body) / cell).astype(int)
         own = own[((own >= 0) & (own < shape)).all(axis=1)]

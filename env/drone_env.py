@@ -812,7 +812,24 @@ class DroneEnv(gym.Env):
             dtype=np.float32,
         )  # fmt: skip
         np.clip(telemetry, -1.0, 1.0, out=telemetry)
-        return {"camera": r.camera, "telemetry": telemetry}
+        camera = r.camera
+        if camera is None:  # the camera is turned off (use_camera): a black picture, "nothing in sight"
+            camera = np.zeros(self.observation_space["camera"].shape, dtype=np.uint8)
+        return {"camera": camera, "telemetry": telemetry}
+
+    def use_camera(self, on: bool) -> None:
+        """Turn the drone's camera on or off.
+
+        Taking a picture is half the work of a step. A game in which nothing
+        is looking through the camera (no network, no mapper, nobody watching
+        its picture) can turn it off, and ``readings.camera`` is then None.
+        The flight is the same either way, to the last decimal, and a camera
+        turned back on has at once the picture it would have had: a mapper
+        that starts looking misses nothing.
+        """
+        self.sensors.camera_on = bool(on)
+        if on and self.readings is not None and self.readings.camera is None:
+            self.readings = replace(self.readings, camera=self.sensors.latest_picture(self.world))
 
     def _info(self, reward_terms: dict) -> dict:
         dyn = self.dyn

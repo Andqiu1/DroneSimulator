@@ -132,12 +132,23 @@ class World:
         directions: np.ndarray,
         target: tuple[float, float, float] | None = None,
         target_radius: float = 0.12,
+        within: float | None = None,
+        ahead: np.ndarray | None = None,
     ) -> tuple[np.ndarray, np.ndarray]:
         """Fire rays from ``origin`` (inside the room) along unit ``directions`` (N, 3).
 
         Returns ``(distance, kind)``: how far each ray travels before hitting
         something, and what it hit (``OBSTACLE``, ``WALL``, ``FLOOR`` or
         ``TARGET``). Every ray hits at least the room itself.
+
+        Two things a camera knows let most of the boxes be left out before
+        any ray is tried against them, which is most of the work. ``within``:
+        nothing farther than this matters (a camera's picture is black beyond
+        its range), so a box that is farther away than that at its nearest
+        point is left out; a ray that would have hit it is then given some
+        longer distance, still out of range. ``ahead``: every ray points into
+        the half of the room in front of this direction (true of a lens), so
+        a box wholly behind it cannot be hit.
         """
         d = np.where(np.abs(directions) < 1e-12, 1e-12, directions)
         inv = 1.0 / d
@@ -149,8 +160,17 @@ class World:
         kind = np.where((axis == 2) & (d[:, 2] < 0.0), FLOOR, WALL).astype(np.int8)
 
         # Obstacles: slab test of every ray against every box.
-        if len(self.obstacles):
-            o = self.obstacles
+        o = self.obstacles
+        if len(o) and (within is not None or ahead is not None):
+            keep = np.ones(len(o), dtype=bool)
+            low, high = o[:, :3] - origin, o[:, 3:] - origin  # the box's corners, from where the rays start
+            if within is not None:
+                gap = np.maximum(low, 0.0) + np.maximum(-high, 0.0)  # how far outside the box, along each axis
+                keep &= (gap * gap).sum(axis=1) <= (within + 1e-6) ** 2
+            if ahead is not None:
+                keep &= np.maximum(ahead * low, ahead * high).sum(axis=1) > -1e-9  # its foremost corner is in front
+            o = o[keep]
+        if len(o):
             t_enter = t_exit = None
             for k in range(3):  # x, y, z: where does the ray cross this pair of faces?
                 t1 = (o[:, k] - origin[k]) * inv[:, k : k + 1]

@@ -460,3 +460,38 @@ def test_the_bearing_points_at_the_carrot():
     navigator.go_to((1.6, 1.5, 1.2))  # hardly any distance at all: no bearing worth turning for
     navigator.update()
     assert navigator.heading() is None
+
+
+def test_the_quick_way_of_marking_what_was_looked_through_marks_the_same_cubes():
+    """The mapper works out the cubes each ray passes only up to where the ray stops, and writes them as one flat
+    list. The long way round (every point of every ray, then throw most away) must mark exactly the same cubes."""
+    from env.camera import Camera
+    from env.rotations import rotate
+
+    boxes = [BOX, (1.0, 0.5, 0.0, 1.6, 1.2, 3.0), (5.5, 1.0, 1.5, 7.0, 2.0, 2.2), (0.0, 4.5, 0.0, 8.0, 5.0, 0.6)]
+    marked = 0
+    for k, yaw in enumerate(np.linspace(-math.pi, math.pi, 9)):
+        place = (2.0 + 0.4 * k, 3.0 - 0.15 * k, 0.6 + 0.3 * k)
+        env = hovering(*boxes, noise=True, position=place, target=place, euler=(0.05 * k, -0.04 * k, float(yaw)))
+        mapper = Mapper(env)
+        readings = env.readings
+        assert mapper.look(readings) is not None and mapper.pictures == 1
+        # The long way:
+        long_way = np.zeros_like(mapper.seen)
+        position = tuple(w - t for w, t in zip(env.waypoint, readings.to_waypoint))
+        cell, shape = mapper.course.cell, np.array(mapper.course.shape)
+        distance, _ = mapper.camera.decode(readings.camera)
+        lens = np.asarray(position) + np.asarray(rotate(readings.quat, mapper._lens))
+        directions = mapper.camera.ray_directions(Camera.basis(readings.quat, mapper._tilt))
+        clear_to = np.minimum(distance.ravel(), mapper.camera.params.max_range) - 0.5 * cell
+        reached = mapper._ticks[None, :] < clear_to[:, None]
+        along = lens + mapper._ticks[None, :, None] * directions[:, None, :]
+        passed = np.floor(along[reached] / cell).astype(int)
+        passed = passed[((passed >= 0) & (passed < shape)).all(axis=1)]
+        long_way[passed[:, 0], passed[:, 1], passed[:, 2]] = True
+        own = np.floor((np.asarray(position) + mapper._body) / cell).astype(int)
+        own = own[((own >= 0) & (own < shape)).all(axis=1)]
+        long_way[own[:, 0], own[:, 1], own[:, 2]] = True
+        assert np.array_equal(long_way, mapper.seen), k
+        marked += int(mapper.seen.sum())
+    assert marked > 9 * 500
