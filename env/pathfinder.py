@@ -79,6 +79,10 @@ class Map:
         #: How close overhead the unseen space is: 2 = the cell right above has not been
         #: looked at, 1 = the one above that, 0 = neither. None when the course is known.
         self.roof: np.ndarray | None = None
+        #: True where a cell next to this one on its own level (corners included) has not been looked
+        #: at: the drone is wider than a cell, so part of it would be in there. None when the course is known.
+        self.beside: np.ndarray | None = None
+        self._boxes: list[tuple[float, ...]] = []  # the boxes it was told about (``block_box``)
         nx, ny, nz = self.shape
         centres = [(np.arange(n) + 0.5) * cell for n in self.shape]
         for axis, (c, s) in enumerate(zip(centres, size)):  # too close to a wall, the floor or the ceiling
@@ -98,6 +102,7 @@ class Map:
     # ------------------------------------------------------------------ building
     def block_box(self, xmin, ymin, zmin, xmax, ymax, zmax) -> None:
         """Block every cell whose centre is within the safety margin of this box."""
+        self._boxes.append((xmin, ymin, zmin, xmax, ymax, zmax))
         low = (xmin - self.margin, ymin - self.margin, zmin - self.margin)
         high = (xmax + self.margin, ymax + self.margin, zmax + self.margin)
         index = []
@@ -162,6 +167,8 @@ class Map:
                 return False  # through space nobody has looked at, only along a line the camera can watch
             if rise > 1e-9 and self.roof is not None and (self.roof[cells] == 2).any():
                 return False  # and no climbing where the headroom is unknown
+            if rise > 1e-9 and self.beside is not None and self.beside[cells].any():
+                return False  # ...or where what is right beside it is
         return True
 
     def note_headroom(self) -> None:
@@ -173,6 +180,17 @@ class Map:
         # (The outside layer of the array is the walls, floor and ceiling, which count as seen:
         # under the ceiling there is nothing unknown overhead.)
         self.roof = roof
+        # And sideways. Climbing, the camera looks ahead and down and never at what the drone is rising past,
+        # so a cell may only be climbed into if every cell round it on its own level has been looked at.
+        beside = np.zeros(unseen.shape, dtype=bool)
+        wide, deep = unseen.shape[:2]
+        for di in (-1, 0, 1):
+            for dj in (-1, 0, 1):
+                if di or dj:
+                    to = (slice(max(0, di), wide + min(0, di)), slice(max(0, dj), deep + min(0, dj)))
+                    of = (slice(max(0, -di), wide + min(0, -di)), slice(max(0, -dj), deep + min(0, -dj)))
+                    beside[to] |= unseen[of]
+        self.beside = beside
 
     def unseen_length(self, a, b) -> float:
         """How many metres of the line from ``a`` to ``b`` run through, or right underneath, space nobody has looked at."""
@@ -209,6 +227,8 @@ class Map:
         first, last = self.nearest_free(start), self.nearest_free(goal)
         if first is None or last is None:
             return None
+        if any(all(low < c < high for c, low, high in zip(goal, box[:3], box[3:])) for box in self._boxes):
+            return None  # the goal is inside something solid: nothing leads there
         cells = self._a_star(first, last, otherwise)
         if cells is None:
             return None
@@ -254,6 +274,7 @@ class Map:
         blocked = self.blocked.ravel().tolist()
         unseen = self.unseen.ravel().tolist() if self.unseen is not None else None
         roof = self.roof.ravel().tolist() if unseen is not None and self.roof is not None else None
+        beside = self.beside.ravel().tolist() if unseen is not None and self.beside is not None else None
         cost = self._costs()
         moves = []
         for di, dj, dk in _STEPS:
@@ -307,6 +328,8 @@ class Map:
                 if blocked[there] or there in done:
                     continue
                 price = cost[there]
+                if climbing and beside is not None and beside[there]:
+                    continue  # never climb past space nobody has looked at: the drone is wider than a cell
                 if unseen is not None and unseen[there]:
                     if blind:
                         continue
@@ -328,6 +351,33 @@ class Map:
         if otherwise == "highest":
             return route_to(min(done, key=lambda n: (-(n % sz), remaining(n), best[n])))
         return None
+
+    def reach(self, start) -> np.ndarray | None:
+        """Everywhere the search can get to from ``start``: True for each such cell (an array shaped like ``blocked``).
+
+        None if ``start`` is nowhere near a free cell. (In a course that is known in full. Asking the search
+        itself whether there is a way to one place costs as much as this does for every place at once.)
+        """
+        first = self.nearest_free(start)
+        if first is None:
+            return None
+        free = ~self.blocked
+        reached = np.zeros(free.shape, dtype=bool)
+        reached[first[0] + 1, first[1] + 1, first[2] + 1] = True
+        count = 1
+        while True:  # spread to the free cells next door, until there are no more
+            grown = reached.copy()
+            grown[1:] |= reached[:-1]
+            grown[:-1] |= reached[1:]
+            grown[:, 1:] |= reached[:, :-1]
+            grown[:, :-1] |= reached[:, 1:]
+            grown[:, :, 1:] |= reached[:, :, :-1]
+            grown[:, :, :-1] |= reached[:, :, 1:]
+            grown &= free
+            total = int(grown.sum())
+            if total == count:
+                return reached
+            reached, count = grown, total
 
     def _costs(self) -> list[float]:
         """How much each cell costs to fly through: 1 in the open, more right beside something blocked."""

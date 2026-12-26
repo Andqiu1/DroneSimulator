@@ -409,7 +409,10 @@ class DroneEnv(gym.Env):
 
     def step(self, action):
         cfg, rng = self.config, self.np_random
-        throttle = np.clip(np.asarray(action, dtype=np.float64).reshape(4), 0.0, 1.0)
+        throttle = np.asarray(action, dtype=np.float64).reshape(4)
+        if not np.isfinite(throttle).all():  # a throttle that is not a number (a network gone wrong) is left as it was
+            throttle = np.where(np.isnan(throttle), self._prev_action, throttle)
+        throttle = np.clip(throttle, 0.0, 1.0)
 
         commands = throttle.tolist()  # plain floats: much faster physics
         sub_dt = self.dt / cfg.physics_substeps

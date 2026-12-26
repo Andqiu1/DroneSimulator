@@ -231,6 +231,8 @@ class DroneDynamics:
             ]
         )
         thrusts = np.linalg.solve(a, [self.mass * self.gravity, 0.0, 0.0, 0.0])
+        if self.charge <= 0.0:
+            return (0.0, 0.0, 0.0, 0.0)  # a flat battery turns nothing: no speed would hold a hover
         full = max(self.motor.max_thrust * self.voltage_scale, 1e-6)
         return tuple(min(1.0, math.sqrt(max(0.0, t) / full)) for t in thrusts)
 

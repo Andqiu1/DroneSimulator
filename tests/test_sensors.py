@@ -109,7 +109,7 @@ def test_ahrs_keeps_up_while_the_spin_is_changing_fast():
     """
     dyn, suite, world, rng = rig()
     hover = math.sqrt(dyn.mass * GRAVITY / (4.0 * dyn.motor.max_thrust))
-    worst = 0.0
+    worst, fastest = 0.0, 0.0
     for step in range(90):
         nose_down = 0.12 * math.sin(2.0 * math.pi * step / 30.0)  # rock the nose down and up, twice a second
         front, rear = hover - nose_down, hover + nose_down
@@ -118,7 +118,8 @@ def test_ahrs_keeps_up_while_the_spin_is_changing_fast():
         dyn.refresh_accelerations()
         r = suite.read(dyn, world, FAR_AWAY, DT, rng)
         worst = max(worst, angle_between(r.quat, dyn.quat))
-    assert max(abs(w) for w in dyn.omega) > 0.5 or worst > 0.0  # it really was rocking
+        fastest = max(fastest, max(abs(w) for w in dyn.omega))
+    assert fastest > 0.5  # (rad/s) it really was rocking
     assert worst < math.radians(0.15)
 
 

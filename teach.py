@@ -31,7 +31,9 @@ throttles by itself. Nothing else about its flying is touched.
 It goes in rounds. In the first the teacher flies. In the later ones the
 student flies, a little clumsily on purpose, and the teacher only says what it
 would have done at each moment. So the student also learns what to do in
-places the teacher would never have got itself into.
+places the teacher would never have got itself into. (A run that is given a
+``--teacher`` carries on a lesson already begun, so there the student flies
+every round, the first included.)
 
 The landing lesson (``--lesson landing``) works the same way with another
 teacher. The network can already fly down to a spot on the floor and touch it
@@ -289,6 +291,11 @@ def teach(
     return teacher
 
 
+def default_run_name(lesson: str) -> str:
+    """What a lesson's network is called when no --run-name is given."""
+    return "land" if lesson == "landing" else "taught"
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--student", required=True, help="the network to teach (.zip); the teacher is made from it too")
@@ -302,8 +309,14 @@ def main() -> None:
         "--landing", type=float, default=0.5, metavar="SHARE",
         help="--lesson landing: the share of episodes that practise landing and taking off (the rest fly as before)",
     )  # fmt: skip
-    parser.add_argument("--run-name", default="taught", help="the taught network is saved as checkpoints/<run-name>_latest.zip")
-    parser.add_argument("--rounds", type=int, default=3, help="rounds of flying and learning; the teacher flies the first")
+    parser.add_argument(
+        "--run-name", default=None,
+        help="the taught network is saved as checkpoints/<run-name>_latest.zip (default: taught; land for --lesson landing)",
+    )  # fmt: skip
+    parser.add_argument(
+        "--rounds", type=int, default=3,
+        help="rounds of flying and learning; the teacher flies the first (with --teacher, the student flies them all)",
+    )  # fmt: skip
     parser.add_argument("--steps", type=int, default=120_000, help="steps flown in each round")
     parser.add_argument("--epochs", type=int, default=4, help="times all the lessons so far are gone through in each round")
     parser.add_argument("--lr", type=float, default=1e-4, help="learning rate")
@@ -323,6 +336,8 @@ def main() -> None:
     args = parser.parse_args()
     torch.set_num_threads(4)  # the simulators need the other CPU cores
     landing = args.lesson == "landing"
+    if args.run_name is None:  # (each lesson has a name of its own, so that one never overwrites the other's network)
+        args.run_name = default_run_name(args.lesson)
 
     if args.try_teacher:
         from env import DroneEnv
@@ -342,7 +357,7 @@ def main() -> None:
     venv = make_vec([landing_env_factory if landing else env_factory] * args.n_envs)
     venv.seed(args.seed)
     # A student from before the telemetry grew is given the new inputs, with nothing connected to them yet.
-    student = load_to_resume(args.student, venv, args.lr)
+    student = load_to_resume(args.student, venv, args.lr, args.seed)
     # The conditions of the latest lessons, at full strength from the first step.
     venv.env_method("set_terrain", args.terrain)
     venv.env_method("set_turning_practice", args.turning > 0.0, args.turning)

@@ -2,6 +2,7 @@
 __pycache__/
 .pytest_cache/
 logs/
+.claude/
 
 # Trained networks. Training writes many checkpoints here. Kept in the
 # repository: the supplied network, and the network as it was at the end of

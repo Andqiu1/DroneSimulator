@@ -204,7 +204,13 @@ def _nearest_is_painted_last(order: PaintOrder, eye, rays: int, rng) -> int:
         level = np.abs(slope) <= 1e-9  # the line of sight runs along this piece's plane: it never goes through it
         reach = (offsets - normals @ eye) / np.where(level, 1.0, slope)  # how far along the line it meets each piece's plane (1 = the target)
         hit = eye + reach[:, None] * way
-        inside = (np.einsum("pkc,pc->pk", np.cross(after - corners, hit[:, None, :] - corners), normals) >= -1e-10).all(axis=1)
+        # How far inside each of the piece's edges the line passes (m). Measured as a distance, so that a sliver
+        # a few thousandths of a millimetre wide which the line just misses is not taken for one it goes through.
+        edges = after - corners
+        lengths = np.linalg.norm(edges, axis=2)
+        clear = np.einsum("pkc,pc->pk", np.cross(edges, hit[:, None, :] - corners), normals) / np.where(lengths > 0.0, lengths, 1.0)
+        inside = (clear >= -1e-9).all(axis=1)
+        inside[target] = True  # (the line was aimed at the middle of this one)
         through = np.flatnonzero(inside & ~level & (reach > 1e-6))
         assert target in through
         if reach[through].max() - reach[through].min() < 1e-4:
@@ -381,3 +387,118 @@ def test_the_model_viewer_opens_any_model_file(tmp_path, monkeypatch):
     assert picture.shape[:2] == (900, 620)
     middle = picture[300:600, 200:420]
     assert (middle != view_model.BACKGROUND).any(axis=2).mean() > 0.2
+
+
+TRIANGLE = "v 0 0 0\nv 1 0 0\nv 0 1 0\n"
+
+
+def test_a_file_saved_by_notepad_or_with_carried_on_lines_still_reads(tmp_path):
+    marked = tmp_path / "marked.obj"
+    marked.write_bytes(b"\xef\xbb\xbf" + (TRIANGLE + "f 1 2 3\n").encode())  # Notepad's invisible mark comes first
+    assert len(Model.load(marked).points) == 3
+    carried = tmp_path / "carried.obj"
+    carried.write_text(TRIANGLE + "v 1 1 0\nf 1 2 \\\n  4 3\n")  # a line ending in a backslash goes on on the next
+    assert Model.load(carried).faces == [[0, 1, 3, 2]]
+    windows = tmp_path / "windows.obj"
+    windows.write_bytes((TRIANGLE + "f 1 2 3\n").replace("\n", "\r\n").encode())
+    assert Model.load(windows).faces == [[0, 1, 2]]
+
+
+@pytest.mark.parametrize(
+    "face, says",
+    [("f 1 2 9", "no point 9"), ("f 0 1 2", "no point 0"), ("f -1 -2 -7", "no point -7"), ("f 1 2 x", "not the number of a point")],
+)
+def test_a_face_that_names_a_point_that_is_not_there_is_reported_with_its_line(tmp_path, face, says):
+    path = tmp_path / "wrong.obj"
+    path.write_text(TRIANGLE + face + "\n")
+    with pytest.raises(ValueError, match="line 4") as problem:
+        Model.load(path)
+    assert says in str(problem.value) and "wrong.obj" in str(problem.value)
+    path.write_text("v 0 0 zero\n" + TRIANGLE + "f 1 2 3\n")
+    with pytest.raises(ValueError, match="line 1"):
+        Model.load(path)
+
+
+def test_a_face_may_name_a_point_that_comes_later_in_the_file(tmp_path):
+    path = tmp_path / "later.obj"
+    path.write_text("f 1 2 3\n" + TRIANGLE)
+    assert Model.load(path).faces == [[0, 1, 2]]
+
+
+def test_material_statements_it_does_not_know_are_passed_over(tmp_path):
+    path = tmp_path / "odd.mtl"
+    path.write_text("newmtl odd\nKd spectral file.rfl 1\nd -halo 0.5\nNs shiny\nKs 0.5 0.5 0.5\nnewmtl plain\nKd 0.1 0.2 0.3\n")
+    odd, plain = read_materials(path)
+    assert odd.name == "odd" and odd.colour == Material("x").colour and odd.solid == 1.0 and odd.shine == 0.5
+    assert plain.colour == (0.1, 0.2, 0.3)
+
+
+def test_a_model_with_no_body_or_with_faces_of_no_area_can_still_be_looked_at(tmp_path):
+    """The painter used to stop with an error on a part with nothing in it."""
+    import view_model
+
+    square = "v 0 0 0\nv 0.1 0 0\nv 0.1 0.1 0\nv 0 0.1 0\n"
+    only_propeller = tmp_path / "only_propeller.obj"
+    only_propeller.write_text(square + "o propeller_1\nf 1 2 3 4\n")
+    no_area = tmp_path / "no_area.obj"
+    no_area.write_text("v 0 0 0\nv 1 0 0\nv 2 0 0\nf 1 2 3\n")  # three points in a line
+    pygame.display.init()
+    pygame.font.init()
+    for path in (only_propeller, no_area):
+        stage = view_model.Stage(path)
+        picture = view_model.sheet(stage, (400, 300))
+        assert picture.get_size() == (400, 300)
+        stage.paint(pygame.Surface((200, 150)), 30.0, 20.0, 2.0, True, 0.5)
+
+
+def test_the_model_viewer_says_plainly_when_it_cannot_open_or_save(tmp_path, monkeypatch, capsys):
+    import view_model
+
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    for arguments, says in (
+        ([str(tmp_path / "missing.obj")], "missing.obj"),
+        (["--sheet", str(tmp_path / "no_such_folder" / "sheet.png")], "could not save"),
+    ):
+        monkeypatch.setattr("sys.argv", ["view_model.py", *arguments])
+        with pytest.raises(SystemExit) as stopped:
+            view_model.main()
+        assert stopped.value.code == 2 and says in capsys.readouterr().err
+
+
+def _ball(rings: int, around: int):
+    """A ball of flat faces: ``rings`` bands of ``around`` four-cornered faces each (three-cornered at the two ends)."""
+    points, faces = [(0.0, 0.0, 1.0)], []
+    for i in range(1, rings):
+        tilt = math.pi * i / rings
+        points += [(math.sin(tilt) * math.cos(2 * math.pi * j / around), math.sin(tilt) * math.sin(2 * math.pi * j / around), math.cos(tilt)) for j in range(around)]
+    points.append((0.0, 0.0, -1.0))
+    last = len(points) - 1
+    for j in range(around):
+        k = (j + 1) % around
+        faces.append([0, 1 + j, 1 + k])
+        faces.append([last, last - around + k, last - around + j])
+        for i in range(rings - 2):
+            a, b = 1 + i * around, 1 + (i + 1) * around
+            faces.append([a + j, b + j, b + k, a + k])
+    return points, faces
+
+
+def test_a_big_rounded_shape_is_ordered_in_one_go_however_many_faces_it_has():
+    """Its faces are all "on the outside", and used to be taken off 64 at a time: thousands of faces took for ever."""
+    points, faces = _ball(40, 60)
+    assert len(faces) == 2400
+    order = PaintOrder(points, faces)
+    assert len(order._planes) == 1  # one step...
+    assert len(order.pieces) == len(faces) and not order.cuts  # ... and not a face cut
+    spots = np.array(points)
+    for eye in ([3.0, 0.5, 1.0], [-2.0, -2.0, -2.5], [0.2, 0.1, 4.0]):
+        # From anywhere, what is painted is the faces turned towards the viewer and no others. (On a ball none of
+        # those is in front of another, so any order will do.)
+        shown = sorted(order.piece_face[piece] for piece in order.far_to_near(eye))
+        facing = []
+        for k, face in enumerate(faces):
+            a, b, c = spots[face[0]], spots[face[1]], spots[face[2]]
+            if (np.array(eye) - a) @ np.cross(b - a, c - a) > 0.0:
+                facing.append(k)
+        assert shown == facing and 0.2 * len(faces) < len(shown) < 0.5 * len(faces)
+

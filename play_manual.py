@@ -41,7 +41,7 @@ falls.
                                   is (not how far), and has to feel its way there with its
                                   camera and its rangefinders
     P            show / hide the planned path to the pad (the yellow line)
-    R            put the drone back on its pad (after a crash: bring out the next drone)
+    R            put the drone back on its pad, with the battery as it is (after a crash: bring out the next drone)
     N            new game on the next course
     K            knock the drone (a shove and a spin)
     C            show what the camera can see       H  hide / show the key list       ESC  quit
@@ -58,8 +58,8 @@ cannot land in it by accident.
 Every room is a numbered course (shown at the top left). The same number always
 builds the same course, so `python play_manual.py --seed 7 --terrain hills` is the
 same game for everyone. `--terrain` picks what the course is made of: scatter,
-pillars, walls, hills, mixed, blocks, tables, gates, everything, or any (a
-different kind each time). `--room small` is the 8 x 6 m room the networks
+pillars, walls, hills, mixed, city, platforms, gates, cave, everything, or any
+(a different kind each time). `--room small` is the 8 x 6 m room the networks
 practise in; the game is played in one four times that size.
 
 The legs can stand on anything flat: the floor, a roof, a table, the top of a
@@ -93,6 +93,7 @@ from env.rendering import CHARGER, CHASE, FPV, ROOM, TARGET, TEXT, VIEW_NAMES, R
 from env.rotations import rotate
 from env.sensors import SensorNoise
 from env.terrain import STYLES
+from options import number, whole
 
 EASY, SPORT, MANUAL = "EASY", "SPORT", "MANUAL"
 MODE_KEYS = {pygame.K_1: EASY, pygame.K_2: SPORT}  # manual is deliberately not on a key: see above
@@ -155,7 +156,7 @@ HELP = (
 )
 FLIGHT_KEYS = (
     pygame.K_w, pygame.K_s, pygame.K_a, pygame.K_d, pygame.K_SPACE, pygame.K_LSHIFT, pygame.K_RSHIFT,
-    pygame.K_LCTRL, pygame.K_q, pygame.K_e, pygame.K_LEFT, pygame.K_RIGHT, pygame.K_UP, pygame.K_DOWN,
+    pygame.K_LCTRL, pygame.K_q, pygame.K_e, pygame.K_LEFT, pygame.K_RIGHT,
 )  # fmt: skip
 
 
@@ -211,6 +212,10 @@ class Game:
         self.charger: tuple[float, float] | None = None  # where the charging station is (always on the floor)
         self.pad_height = self.home_height = 0.0  # m: how high each pad is. 0 = on the floor, otherwise up on a roof
         self.lost_to: str | None = None  # why the last drone was lost, when it was not a crash into something
+        self._ways = None  # the planner's map of the room, and everywhere that can be flown to from the pads
+        self._ways_for = None  # ...and the room those are of
+        self._sites: list[tuple[float, float]] = []  # where on the floor of this room pads have been
+        self._building = False  # is the room still being built? (only then may things be cleared away for a pad)
         self.autopilot = AutoPilot(self)
         self.new_game(seed)
 
@@ -235,11 +240,14 @@ class Game:
         self.env.reset(seed=seed, options={"on_ground": True})
         self.home = (self.env.dyn.x, self.env.dyn.y)  # the pad the drone is standing on
         self.home_height = 0.0
+        self._sites = [self.home]
         # Which pads go up on a roof is decided by dice of their own, so the
         # pads on the floor fall where they would have fallen without any roofs.
         self._roof_dice = np.random.default_rng([int(seed), 78])
+        self._building = True
         self._choose_pad()
         self._choose_charger()
+        self._building = False
         self._stand()
         self.flights += 1
         self.say("", "", TEXT, 0.0)
@@ -249,10 +257,18 @@ class Game:
         if self.state == GAME_OVER:
             self.new_game()
             return
-        room = self.env.world.obstacles.tolist()
+        room, built = self.env.world.obstacles.tolist(), self.env.terrain_built
+        # The next drone comes with a full battery. The same drone, put back on its pad, has the battery it had:
+        # R is not a charging station (and a drone falling with a flat battery is not saved by it).
+        charge = 1.0 if self.state == CRASHED else self.env.dyn.charge
         self.env.reset(
-            options={"on_ground": (*self.home, self.home_height), "obstacles": room, "target": (*self.pad, self.pad_height)}
+            options={
+                "on_ground": (*self.home, self.home_height), "obstacles": room, "target": (*self.pad, self.pad_height),
+                "charge": charge,
+            }  # fmt: skip
         )
+        self.env.terrain_built = built  # (the room is the one that was built, not a new one of no kind)
+        self.pad_time = 0.0  # the clock for a quick delivery starts again from the pad
         self._stand()
         self.flights += 1
         self.say("", "", TEXT, 0.0)
@@ -354,6 +370,11 @@ class Game:
         if self.charger is not None and self.env.dyn.charge < LOW_BATTERY:
             return None, f"BATTERY LOW ({battery}%): land on the yellow charging station", RED
         return None, None, TEXT
+
+    @property
+    def reckoned(self) -> tuple[float, float, float]:
+        """Where the drone is by dead reckoning: the flow sensor's speed, added up since the game began."""
+        return tuple(self._reckoned)
 
     def measured_position(self) -> tuple[float, float, float]:
         """Where the drone's own position sensor says it is."""
@@ -569,6 +590,8 @@ class Game:
             self.pad, self.pad_height = roof[:2], roof[2]
         else:
             self.pad, self.pad_height = self._floor_site(), 0.0
+            if self.pad not in self._sites:
+                self._sites.append(self.pad)
         self.pad_time = 0.0
         # The drone's "to waypoint" sensor and its camera now point at the pad.
         self.env.set_waypoint(*self.pad, self.pad_height)
@@ -586,9 +609,31 @@ class Game:
                 math.hypot(x - self.home[0], y - self.home[1]) >= 2.5
                 and self._off_the_charger(x, y)
                 and self._open_above(x, y, top)
+                and self._can_get_to(x, y, top)
             ):
                 return x, y, top
         return None
+
+    def _can_get_to(self, x: float, y: float, height: float = 0.0) -> bool:
+        """Could the planner find a way from the drone's pad to just above this spot?
+
+        Columns can stand so close together that the planner, which keeps half a
+        metre from everything, has no way between them, and a pad on the far
+        side could never be flown to by the path. So a pad only goes where
+        there is a way. (Everywhere the planner can get to is worked out once
+        for each room, from the first pad. Every later pad is one of those
+        places, so it holds for them all.)
+        """
+        room = (self.course, len(self.env.world.obstacles))
+        if self._ways_for != room:
+            course = Map.of_world(self.env.world)
+            self._ways = (course, course.reach((*self.home, self.home_height + self.env.dyn.rest_height)))
+            self._ways_for = room
+        course, reached = self._ways
+        if reached is None:
+            return True  # (the drone is shut in where it stands: no spot is better than another)
+        cell = course.nearest_free((x, y, height + AutoPilot.CRUISE))
+        return cell is not None and bool(reached[cell[0] + 1, cell[1] + 1, cell[2] + 1])
 
     def roofs(self) -> list[tuple[float, float, float, float, float]]:
         """The flat tops big enough for a pad: ``(xmin, ymin, xmax, ymax, height)`` of where its middle may go."""
@@ -624,11 +669,22 @@ class Game:
                 math.hypot(x - self.home[0], y - self.home[1]) >= far_enough
                 and not self._blocked(x, y)
                 and self._off_the_charger(x, y)
+                and self._can_get_to(x, y)
             ):
                 spot = (float(x), float(y))
                 break
         else:
-            # Nowhere is clear (hills everywhere): level a site for the pad.
+            # Nowhere is clear (hills everywhere). In the middle of a game nothing is cleared away:
+            # the pad goes back to where one has been before, the farthest such place from here.
+            been = [
+                site for site in self._sites
+                if math.hypot(site[0] - self.home[0], site[1] - self.home[1]) >= 1.2
+                and self._off_the_charger(*site) and not self._blocked(*site)
+            ]  # fmt: skip
+            if been and not self._building:
+                return max(been, key=lambda site: math.hypot(site[0] - self.home[0], site[1] - self.home[1]))
+            # While the room is being built (or if nowhere a pad has been is clear any more, which takes
+            # something being built in the middle of a game): level a site for the pad.
             # Only low ground is cleared; walls and columns are left standing.
             for _ in range(200):
                 x, y = rng.uniform(edge, width - edge), rng.uniform(edge, depth - edge)
@@ -655,19 +711,27 @@ class Game:
         edge = PAD_RADIUS + 0.4
         apart = 2 * PAD_RADIUS + 0.5  # m between the middle of the station and the middle of a pad
 
-        def free(x: float, y: float, tall_only: bool) -> bool:
+        def free(x: float, y: float, levelling: bool, anything: bool, with_a_way: bool) -> bool:
             return (
                 math.hypot(x - self.home[0], y - self.home[1]) >= apart
                 and math.hypot(x - self.pad[0], y - self.pad[1]) >= apart
-                and not self._blocked(x, y, tall_only=tall_only)
+                and (anything or not self._blocked(x, y, tall_only=levelling))
+                and (not with_a_way or self._can_get_to(x, y))
+                and (not levelling or not self._holds_a_pad(x, y))
             )
 
+        # First on clear floor. If nowhere is clear (hills everywhere): level a site, as for a pad. And if that
+        # finds nowhere either (a room built full of walls): clear a site of whatever stands on it. Each time,
+        # somewhere the planner can find a way to is looked for first, and anywhere at all only after that.
+        tries = [(600, False, False, True), (200, True, False, True), (200, True, False, False), (200, True, True, True), (200, True, True, False)]
         spot = None
-        for attempt in range(1000):
-            levelling = attempt >= 600  # nowhere is clear (hills everywhere): level a site, as for a pad
-            x, y = rng.uniform(edge, width - edge), rng.uniform(edge, depth - edge)
-            if free(x, y, tall_only=levelling):
-                spot = (float(x), float(y))
+        for count, levelling, anything, with_a_way in tries:
+            for _ in range(count):
+                x, y = rng.uniform(edge, width - edge), rng.uniform(edge, depth - edge)
+                if free(x, y, levelling, anything, with_a_way):
+                    spot = (float(x), float(y))
+                    break
+            if spot is not None:
                 if levelling:
                     self._level(spot)
                 break
@@ -696,6 +760,15 @@ class Game:
         world.clear()
         for box in keep:
             world.add_obstacle(*box)
+
+    def _holds_a_pad(self, x: float, y: float) -> bool:
+        """Would levelling this bit of floor take away something that a pad is standing on?"""
+        for box in self.env.world.obstacles.tolist():
+            if self._over(x, y, box):
+                for (px, py), height in ((self.home, self.home_height), (self.pad, self.pad_height)):
+                    if height > 0.0 and box[0] <= px <= box[3] and box[1] <= py <= box[4] and abs(box[5] - height) < 0.05:
+                        return True
+        return False
 
     def _blocked(self, x: float, y: float, clear: float = PAD_RADIUS + 0.45, tall_only: bool = False) -> bool:
         """Is there an obstacle on, or low over, this bit of floor? (``tall_only``: ignore low ground.)"""
@@ -800,6 +873,8 @@ class AutoPilot:
         self._finder_for = None  # the flight and the goal that Wayfinder is on
         self._anchor = (0.0, 0.0, 0.0)  # where in the room its dead reckoning starts from (only for drawing it)
         self._sketch: _Sketch | None = None  # what it remembers, laid over the room for the map panel
+        self._felt_at: int | None = None  # the tick it last felt its way on
+        self._ahead_by = np.zeros(3)  # how far the game's own dead reckoning was ahead of the Wayfinder's, that tick
 
     @property
     def path(self) -> list:
@@ -821,8 +896,12 @@ class AutoPilot:
     def mapper(self):
         """What the camera has shown it so far, for the map panel. None when the autopilot was simply given the map."""
         if self.feeling:
-            return self._sketch
+            return self._sketch if self._on_this_flight() else None  # (not what it remembers of another room)
         return None if self.aware or self.navigator is None else self.navigator.mapper
+
+    def _on_this_flight(self) -> bool:
+        """Is the Wayfinder it has the one for the drone that is on the pad now?"""
+        return self.finder is not None and self._finder_for is not None and self._finder_for[0] == self.game.flights
 
     @property
     def lost(self) -> bool:
@@ -852,7 +931,8 @@ class AutoPilot:
 
     def _wanted(self) -> tuple:
         game = self.game
-        return (self.goal, self.goal_height, game.course, len(game.env.world.obstacles), game.knows)
+        # (``flights``: stood back on its pad with R, the drone is somewhere else, and so the path starts somewhere else.)
+        return (self.goal, self.goal_height, game.course, len(game.env.world.obstacles), game.knows, game.flights)
 
     def plan(self) -> bool:
         """Plan a path from where the drone is to just above where it will land. False if there is no way (yet)."""
@@ -976,12 +1056,21 @@ class AutoPilot:
         """Kept to its sensors: ask the Wayfinder which way to go next, and press the keys for that."""
         game = self.game
         goal = (*self.goal, self.goal_height)
-        if self.finder is None or self._finder_for is None or self._finder_for[0] != game.flights:
+        if not self._on_this_flight():
             # A new drone, or a new room: it knows nothing about where it is standing.
             self.finder = Wayfinder.for_drone(game.env)
             self._anchor = tuple(game.env.dyn.position)
             self._sketch = _Sketch(self.finder.memory, self._anchor, game.env.world.size)
             self._finder_for = None
+        elif self._felt_at is not None and game.env.steps - self._felt_at > 1:
+            # Somebody else has been flying (the pilot took the controls, or it was allowed to know more for a
+            # while), and the Wayfinder was not keeping track of where it went. The game's own dead reckoning
+            # goes on all the time, from the same flow sensor: the Wayfinder moves on by as much as that has.
+            # Then it begins again from here. Whatever it was in the middle of is over.
+            self.finder.position = self.finder.position + (np.array(game.reckoned) - self.finder.position - self._ahead_by)
+            self._finder_for = None
+        self._felt_at = game.env.steps
+        self._ahead_by = np.array(game.reckoned) - self.finder.position
         if self._finder_for != (game.flights, goal):
             # (Going back to the charging station, it may follow its own trail from the last time it stood there.)
             self.finder.new_goal(back=self.to_charger)
@@ -1014,7 +1103,7 @@ class AutoPilot:
     def _next_stretch(self) -> list:
         """Where the Wayfinder has just decided to go: a short line from the drone, for drawing."""
         finder = self.finder
-        if finder is None or finder.choice is None or self.game.state != FLYING:
+        if not self._on_this_flight() or finder.choice is None or self.game.state != FLYING:
             return []
         way, height, _ = finder.choice
         x, y, z = self.game.env.dyn.position
@@ -1254,13 +1343,13 @@ class App:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--seed", type=int, default=None)
+    parser.add_argument("--seed", type=whole(0), default=None, help="the number of the course to start on (0 or more)")
     parser.add_argument(
         "--mode", choices=["easy", "sport", "manual"], default="easy",
         help="manual = no flight controller at all; it can only be chosen here, not from the keyboard",
     )  # fmt: skip
     parser.add_argument("--view", choices=["third", "first", "room"], default="third")
-    parser.add_argument("--obstacles", type=int, default=4, help="how much to build (0 = an empty room)")
+    parser.add_argument("--obstacles", type=whole(0), default=4, help="how much to build (0 = an empty room)")
     parser.add_argument(
         "--terrain", choices=terrain.ALL_STYLES + ("any",), default="any",
         help="what the course is made of; with --seed, the same course every time",
@@ -1269,9 +1358,9 @@ def main() -> None:
         "--room", choices=sorted(ROOMS), default="big",
         help="big = 16 x 12 x 5 m; small = the 8 x 6 x 4 m room the networks practise in",
     )  # fmt: skip
-    parser.add_argument("--drones", type=int, default=3, help="how many crashes before the game is over")
+    parser.add_argument("--drones", type=whole(1), default=3, help="how many crashes before the game is over")
     parser.add_argument(
-        "--drain", type=float, default=DRAIN,
+        "--drain", type=number(least=0.0), default=DRAIN,
         help="how many times faster than a real battery the game's battery runs down "
         "(6 = about two and a half minutes of flying, 1 = a real one: about a quarter of an hour)",
     )  # fmt: skip
@@ -1288,7 +1377,7 @@ def main() -> None:
         "map = only its own instruments, with a map it builds from its camera and plans on; "
         "sensors = no map and no planner, only which way the pad is",
     )  # fmt: skip
-    parser.add_argument("--max-frames", type=int, default=0, help="quit after this many frames (for testing)")
+    parser.add_argument("--max-frames", type=whole(0), default=0, help="quit after this many frames (for testing)")
     parser.add_argument("--screenshot", default="", help="save the last frame to this file")
     args = parser.parse_args()
 

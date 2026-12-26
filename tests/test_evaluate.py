@@ -623,3 +623,169 @@ def test_the_viewer_runs_without_a_window(mission, explore, tmp_path, capsys):
     watch([PidPilot(probe)], seed=4, max_frames=45, screenshot=str(shot), mission=mission, explore=explore)
     assert shot.stat().st_size > 5000
     assert "45 frames" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------- found by the audit
+def test_an_episode_that_never_settles_counts_as_never_and_is_not_left_out(capsys, monkeypatch):
+    """The settling time was the middle one of only the episodes that did settle: with 11 of 20 settling in a
+    wind, a pilot looked six times quicker than one that settled in 17 of 20."""
+    flights = {
+        "mostly": [1.0, 2.0, 19.9, 19.5, 3.0],  # s: three of five settle. The middle episode of all five: 3.0 s
+        "rarely": [1.0, 2.0, 19.9, 19.5, 19.7],  # two of five: the middle one never does
+        "always": [1.0, 2.0, 4.0, 5.0, 3.0],
+    }
+
+    class Pilot:
+        def __init__(self, name):
+            self.name = name
+
+    def flown(env, pilot, seed, charge=1.0):
+        settle = flights[pilot.name][seed - 100]
+        return dict(crashed=False, reward=1.0, settle=settle, seconds=20.0, past=0.01, error=0.02, tilt=0.5)
+
+    monkeypatch.setattr(evaluate, "fly_episode", flown)
+    score([Pilot(name) for name in flights], episodes=5, seed=100)
+    out = capsys.readouterr().out
+    rows = {line.split()[0]: line.split() for line in out.splitlines() if line.split() and line.split()[0] in flights}
+    assert rows["mostly"][3:6] == ["3.0", "s", "3/5"]
+    assert rows["rarely"][3:5] == ["never", "2/5"]
+    assert rows["always"][3:6] == ["3.0", "s", "5/5"]
+    assert "settled" in out and "half of them never do" in out
+
+
+def test_a_whole_battery_flight_too_short_to_measure_says_so(capsys):
+    """With the battery used up 100 times as fast the flight is over in under 10 s: "furthest away" used to read 0.0 cm."""
+    from evaluate import fly_battery, score_battery
+
+    pilot = PidPilot(DroneEnv())
+    run = fly_battery(pilot, 1000, drain=100.0)
+    assert run["seconds"] < 10.0 and run["furthest"] is None
+    score_battery([pilot], 1000, 100.0)
+    furthest = next(line for line in capsys.readouterr().out.splitlines() if line.startswith("furthest away"))
+    assert furthest.split()[-1] == "-" and "0.0 cm" not in furthest
+
+
+@pytest.mark.parametrize(
+    "arguments, says",
+    [
+        (["--pid", "--charging", "--land"], "choose one of --charging, --land"),
+        (["--pid", "--mission", "--turn", "--knock", "--episodes", "1"], "choose one of"),
+        (["--pid", "--knock", "--wind", "4", "--episodes", "1"], "still air"),
+        (["--pid", "--turn"], "--episodes"),
+        (["--pid", "--episodes", "-1"], "0 or more"),
+        (["--pid", "--episodes", "1", "--seed", "-1"], "0 or more"),
+        (["--pid", "--episodes", "1", "--spawn-speed", "-2"], "0 or more"),
+        (["--pid", "--episodes", "1", "--spawn-radius", "-2"], "0 or more"),
+        (["--pid", "--episodes", "1", "--wind", "-4"], "0 or more"),
+        (["--pid", "--episodes", "1", "--charge", "2"], "1 or less"),
+        (["--pid", "--episodes", "1", "--charge", "-1"], "more than 0"),
+        (["--pid", "--whole-battery", "--drain", "0"], "more than 0"),
+        (["--pid", "--whole-battery", "--drain", "-3"], "more than 0"),
+        (["--pid", "--charging", "--episodes", "1", "--minutes", "0"], "more than 0"),
+        (["--pid", "--blind", "--episodes", "1"], "--blind"),
+        (["--pid", "--mission", "--charge", "0.5", "--episodes", "1"], "--charge is for"),
+        (["no_such_network.zip", "--episodes", "1"], "no file called no_such_network.zip"),
+        (["README.md", "--episodes", "1"], "is not a network saved by"),
+    ],
+)  # fmt: skip
+def test_evaluate_turns_down_options_that_make_no_sense(arguments, says, monkeypatch, capsys):
+    """These used to end in an error from deep inside, a table of nonsense, a test that never ended,
+    or one test silently run in place of another."""
+    monkeypatch.setattr("sys.argv", ["evaluate.py", *arguments])
+    with pytest.raises(SystemExit) as stopped:
+        evaluate.main()
+    assert stopped.value.code == 2 and says in capsys.readouterr().err
+
+
+def test_a_landing_test_on_a_full_battery_can_be_asked_for(capsys, monkeypatch):
+    """--land --charge 1.0 used to be flown at 30%: a full battery was taken for "nothing was said"."""
+    asked = []
+    monkeypatch.setattr(evaluate, "score_landings", lambda pilots, episodes, seed, wind, charge: asked.append(charge))
+    for extra, charge in (([], 0.3), (["--charge", "1.0"], 1.0), (["--charge", "0.05"], 0.05)):
+        monkeypatch.setattr("sys.argv", ["evaluate.py", "--pid", "--land", "--episodes", "1", *extra])
+        evaluate.main()
+        assert asked[-1] == charge
+
+
+def _press(monkeypatch, keys_at):
+    """Have the viewer find keys pressed: ``keys_at(frame)`` gives the keys that go down in that frame."""
+    import pygame
+
+    real, frame = pygame.event.get, [0]
+
+    def get(*args, **kwargs):
+        events = list(real(*args, **kwargs))
+        frame[0] += 1
+        return events + [pygame.event.Event(pygame.KEYDOWN, key=key) for key in keys_at(frame[0])]
+
+    monkeypatch.setattr(pygame.event, "get", get)
+
+
+def test_l_in_a_working_day_does_nothing_and_filling_the_room_with_pillars_does_not_stop_the_viewer(monkeypatch, capsys):
+    """L (land / take off) is for the landing test: on a working day there is no station of that test's, and it
+    stopped the viewer with an error. So did O pressed often enough that the drone had nowhere left to go."""
+    import pygame
+
+    os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+    _press(monkeypatch, lambda frame: [pygame.K_l] if frame in (5, 9) else [pygame.K_o] * 4 if frame < 60 else [])
+    watch([PidPilot(DroneEnv())], seed=7, max_frames=150, screenshot="", charging=True, land=True, style="pillars")
+    assert "150 frames" in capsys.readouterr().out
+
+
+def test_a_working_day_with_nowhere_left_to_go_waits_and_the_station_is_kept_clear():
+    env = rounds_room()
+    rounds = start_rounds(env, 1, "pillars")
+    pilot = PidPilot(env)
+    pilot.reset()
+    rng = np.random.default_rng(1)
+    dropped = 0
+    for step in range(1500):
+        if step % 5 == 0 and step < 600:  # 120 pillars: far more than the room has room for
+            box = drop_obstacle(env, rng)
+            if box:
+                rounds.navigator.course.block_box(*box)
+                dropped += 1
+                gap = np.linalg.norm(np.array((*env.charger, 0.0)) - np.clip((*env.charger, 0.0), box[:3], box[3:]))
+                assert gap >= 0.7  # never on the charging station
+        rounds.update()  # (used to stop with "found nowhere in this room to fly to")
+        if pilot.can_look:
+            pilot.look(rounds.heading())
+        _, _, terminated, _, _ = env.step(pilot.act(env.observe(), env))
+        if terminated:
+            break
+    assert dropped > 40
+    assert not rounds._next_place() or rounds.navigator.follower is not None  # with nowhere to go, it says so
+    rounds._set_off()
+    rounds.update()
+
+
+def test_n_while_it_says_arrived_is_the_next_course_and_not_the_one_after(monkeypatch, capsys):
+    import pygame
+
+    from env.rendering import Renderer
+
+    os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+    flown, banners, pressed = [], [], []
+    real_mission, real_draw = evaluate.new_mission, Renderer.draw
+
+    def mission(env, course, *args, **kwargs):
+        flown.append(course)
+        return real_mission(env, course, *args, **kwargs)
+
+    def draw(self, *args, **kwargs):
+        banners.append(kwargs.get("banner"))
+        return real_draw(self, *args, **kwargs)
+
+    def keys(frame):
+        if banners and banners[-1] == "ARRIVED" and not pressed:
+            pressed.append(frame)
+            return [pygame.K_n]
+        return [pygame.K_ESCAPE] if pressed and frame > pressed[0] + 3 else []
+
+    monkeypatch.setattr(evaluate, "new_mission", mission)
+    monkeypatch.setattr(Renderer, "draw", draw)
+    _press(monkeypatch, keys)
+    watch([PidPilot(DroneEnv())], seed=7, max_frames=1500, screenshot="", mission="any")
+    capsys.readouterr()
+    assert pressed and flown == [7, 8]  # (it used to go from 7 to 9)
+

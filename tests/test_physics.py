@@ -362,3 +362,14 @@ def test_standing_on_the_floor_is_stable_at_the_environment_time_step():
     for _ in range(600):
         dyn.step(OFF, 1 / 120)  # what DroneEnv uses
     assert dyn.z == pytest.approx(dyn.rest_height, abs=5e-4) and dyn.tilt < math.radians(0.2)
+
+
+def test_with_a_flat_battery_no_rotor_speed_holds_a_hover():
+    """Asked for the hover speeds with nothing in the battery, the answer used to be "flat out"."""
+    dyn = DroneDynamics()
+    dyn.reset((0.0, 0.0, 2.0), charge=0.0)
+    assert dyn.hover_trim() == (0.0, 0.0, 0.0, 0.0) and dyn.n == [0.0, 0.0, 0.0, 0.0]
+    dyn.reset((0.0, 0.0, 2.0), charge=0.02)  # nearly flat: it still hovers, on more throttle than when full
+    nearly = dyn.hover_trim()
+    dyn.reset((0.0, 0.0, 2.0))
+    assert all(0.0 < full < low < 1.0 for full, low in zip(dyn.hover_trim(), nearly))

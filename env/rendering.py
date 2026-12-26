@@ -77,6 +77,9 @@ PANEL_W = 360
 #: The camera picture on the panel has this many pixels a side. The drone's own copy (the one
 #: the networks, the mapper and the Wayfinder are given) has 32, and is not changed by this.
 FEED = 128
+#: The big message in the middle of the picture is clear of this many lines of words at the top left. With more
+#: lines than this above it, it is moved down a line for each.
+BANNER_CLEAR = 4
 
 ROOM, CHASE, FPV = "room", "chase", "fpv"
 VIEW_NAMES = {ROOM: "room view", CHASE: "third person", FPV: "first person"}
@@ -687,6 +690,9 @@ class DronePainter:
             turning.append((away, k, (part, (part.xyz - shaft) @ turn.T + shaft, (inside - shaft) @ turn + shaft, part.normals @ turn.T)))
         turning = [job for _, _, job in sorted(turning, key=lambda t: (-t[0], t[1]))]  # the furthest propeller first
         jobs = turning + jobs if inside[2] < self.level else jobs + turning
+        jobs = [job for job in jobs if len(job[1])]  # (a model can have nothing in a part: no body, say)
+        if not jobs:
+            return None
 
         # Where on the picture does it all land?
         spots, lows, highs = [], [], []
@@ -936,8 +942,8 @@ def _helper_main(address: str, centre) -> None:
                 if fine is None or fine.params != params:
                     fine = Camera(params)
                 result = sharp_picture(fine, shot).tobytes()
-        except Exception:  # a picture that cannot be made is a picture not shown: the window paints it itself
-            result = None
+        except Exception:  # a picture that cannot be made: the window is told so, and paints it itself
+            result = False
         try:
             pipe.send((kind, slot, result))
         except (EOFError, OSError):
@@ -971,6 +977,7 @@ class Helper:
     """
 
     def __init__(self, centre):
+        import queue
         import secrets
         import subprocess
         import threading
@@ -979,10 +986,13 @@ class Helper:
 
         self.alive = True
         self._pipe = None  # the line to the helper, once it has rung in
+        self._lock = threading.Lock()  # (the two dictionaries below are also written from the receiving thread)
         self._asked: dict[tuple, object] = {}  # (kind, slot) -> the tag of the job that is out
         self._answers: dict[tuple, tuple] = {}  # (kind, slot) -> (tag, result) of the last answer
-        key = secrets.token_bytes(32)
+        self._jobs: queue.SimpleQueue = queue.SimpleQueue()  # jobs on their way to the helper
+        self._key = key = secrets.token_bytes(32)
         self._listener = Listener(authkey=key)  # a named pipe on Windows, a local socket elsewhere: never the network
+        self._address = self._listener.address
         code = "import sys; from env.rendering import _helper_main; _helper_main(sys.argv[1], [float(v) for v in sys.argv[2:5]])"
         quiet = dict(os.environ, PYGAME_HIDE_SUPPORT_PROMPT="1", SDL_VIDEODRIVER="dummy")  # it never opens a window
         self._process = subprocess.Popen(
@@ -992,16 +1002,47 @@ class Helper:
         )  # fmt: skip
         self._process.stdin.write(key)
         self._process.stdin.close()
-        threading.Thread(target=self._wait, daemon=True).start()
+        self._threads = [threading.Thread(target=self._receive, daemon=True)]
+        self._threads[0].start()
 
-    def _wait(self) -> None:
-        """Wait for the helper to ring in. (On a thread of its own: the game carries on meanwhile.)"""
+    # The window itself never touches the line to the helper: one thread sends the jobs down it and another
+    # takes the answers off it. If the window did both, between frames, this could happen: the helper is half
+    # way through sending a big picture back and cannot go on until the window takes it; the window is sending
+    # the helper a big job and cannot go on until the helper takes that. Each waits for the other, for ever,
+    # and the game freezes. (It needs a room of some 150 boxes for a job to be that big. It did happen.)
+    def _receive(self) -> None:
+        """Wait for the helper to ring in, then take its answers off the line as they come. (On a thread of its own.)"""
+        import threading
+
         try:
-            self._pipe = self._listener.accept()
+            pipe = self._listener.accept()
         except Exception:
             self.alive = False
+            return
         finally:
             self._listener.close()
+        sender = threading.Thread(target=self._send, args=(pipe,), daemon=True)
+        self._threads.append(sender)
+        sender.start()
+        self._pipe = pipe
+        try:
+            while True:
+                kind, slot, result = pipe.recv()
+                with self._lock:
+                    self._answers[(kind, slot)] = (self._asked.pop((kind, slot), None), result)
+        except Exception:  # the line has gone dead: the helper has stopped, or been stopped
+            self.alive = False
+
+    def _send(self, pipe) -> None:
+        """Pass the jobs on to the helper, in the order they were asked for. (On a thread of its own.)"""
+        try:
+            while True:
+                job = self._jobs.get()
+                pipe.send(job)
+                if job is None:  # that was "stop"
+                    return
+        except Exception:
+            self.alive = False
 
     @property
     def ready(self) -> bool:
@@ -1011,55 +1052,54 @@ class Helper:
         return self.alive and self._pipe is not None
 
     def ask(self, kind: str, slot, tag, payload) -> bool:
-        """Hand over a job, unless this slot's last one is still out. True if it was handed over."""
-        if (kind, slot) in self._asked or not self.ready:
+        """Hand over a job, unless this slot's last one is still out. True if it was handed over. Never waits."""
+        if not self.ready:
             return False
-        try:
-            self._pipe.send((kind, slot, payload))
-        except (OSError, ValueError):
-            self.alive = False
-            return False
-        self._asked[(kind, slot)] = tag
+        with self._lock:
+            if (kind, slot) in self._asked:
+                return False
+            self._asked[(kind, slot)] = tag
+        self._jobs.put((kind, slot, payload))
         return True
 
     def answer(self, kind: str, slot):
         """The last answer for this slot, as ``(tag, result)``; None if there has been none. Never waits."""
-        try:
-            while self.ready and self._pipe.poll():
-                got_kind, got_slot, result = self._pipe.recv()
-                self._answers[(got_kind, got_slot)] = (self._asked.pop((got_kind, got_slot), None), result)
-        except (EOFError, OSError):
-            self.alive = False
-        return self._answers.get((kind, slot))
+        with self._lock:
+            return self._answers.get((kind, slot))
 
     def close(self) -> None:
         """Tell the helper to stop, and do not come back until it has."""
-        told = False
+        told = self.ready
+        self.alive = False  # (nothing more is handed over)
+        self._jobs.put(None)  # "stop": the sending thread passes it on, and stops too
         try:
-            if self.ready:
-                self._pipe.send(None)
-                told = True
-                until = time.perf_counter() + 2.0
-                while self._process.poll() is None and time.perf_counter() < until:
-                    # (It may be half way through sending a picture back, and cannot stop until that has been taken.)
-                    if self._pipe.poll(0.02):
-                        self._pipe.recv()
-        except Exception:
-            pass  # (the line going dead is the helper going)
-        self.alive = False
-        try:
-            self._process.wait(timeout=2.0 if told else 0.0)
+            self._process.wait(timeout=3.0 if told else 0.0)
         except Exception:  # it did not go by itself (or was never told to: it had not started yet)
             self._process.terminate()
             try:
                 self._process.wait(timeout=5.0)
             except Exception:
                 pass
+        if self._pipe is None:
+            # It never rang in, so the receiving thread is still waiting for it to. Ring in ourselves and hang up:
+            # the thread takes that for the helper, finds the line dead, and ends.
+            try:
+                from multiprocessing.connection import Client
+
+                Client(self._address, authkey=self._key).close()
+            except Exception:
+                pass  # (the helper got there first after all, or the thread had already given up)
+        for thread in list(self._threads):  # (with the helper gone the line is dead, and both threads see that and end)
+            thread.join(timeout=2.0)
+        for thread in list(self._threads):  # (the receiving thread starts the sending one: wait for that too)
+            thread.join(timeout=2.0)
         if self._pipe is not None:
             self._pipe.close()
 
 
 class Renderer:
+    _open = 0  # how many renderers there are: they share pygame's display and its fonts
+
     def __init__(
         self, env, window: bool = True, title: str = "Quadcopter simulator", scale: float | None = None,
         helper: bool | None = None,
@@ -1076,6 +1116,8 @@ class Renderer:
         self.system_scale = system_scale() if on_screen else 1.0
         pygame.display.init()
         pygame.font.init()
+        Renderer._open += 1
+        self._closed = False
         if scale is None:
             scale = 1.0
             if on_screen:
@@ -1242,6 +1284,8 @@ class Renderer:
         elif self.show_hud:
             self._draw_hud(proj)
 
+        if self.view_mode == ROOM:  # (the close-up is in the top right corner: a long line goes on to the next)
+            hud = self._folded(hud, self.view_w - u(250) - u(12) - u(10))
         for i, line in enumerate(hud):
             self.view.blit(self._cached(line, self.font, TEXT), (u(12), u(10) + u(19) * i))
         top = u(210) if self.view_mode == ROOM else u(10)  # in the room view the close-up sits in this corner
@@ -1250,12 +1294,13 @@ class Renderer:
             self.view.blit(text, (self.view_w - u(14) - text.get_width(), top + u(24) * i))
         for i, line in enumerate(footer):
             self.view.blit(self._cached(line, self.small, DIM), (u(12), self.view_h - u(20) - u(16) * (len(footer) - 1 - i)))
+        lower = u(19) * max(0, len(hud) - BANNER_CLEAR)  # the big message moves down to stay clear of the lines above it
         if banner:
             text = self._cached(banner, self.big, banner_colour)
-            self.view.blit(text, text.get_rect(center=(self.view_w // 2, u(110))))
+            self.view.blit(text, text.get_rect(center=(self.view_w // 2, u(110) + lower)))
         if note:
             text = self._cached(note, self.font, note_colour)
-            self.view.blit(text, text.get_rect(center=(self.view_w // 2, u(142))))
+            self.view.blit(text, text.get_rect(center=(self.view_w // 2, u(142) + lower)))
         # The panel is only repainted on every third frame (20 times a second).
         # Numbers that change 60 times a second are a blur anyway, and the old
         # picture simply stays on the screen in between. The two frames in
@@ -1268,7 +1313,7 @@ class Renderer:
             # With a helper: it is asked for the next picture as each panel is painted, and the panel shows the
             # last one that has come back. (None yet, or the room has changed since: one is made on the spot.)
             got = helper.answer("feed", 0) if self.sharp_camera else None
-            if got is not None and got[1] is not None and got[0] is self.env.world.obstacles:
+            if got is not None and got[1] and got[0] is self.env.world.obstacles:
                 self._feed = np.frombuffer(got[1], dtype=np.uint8).reshape(FEED, FEED, 3)
             elif self._feed_of is not self.env.world.obstacles:
                 self._feed = None
@@ -1291,6 +1336,26 @@ class Renderer:
                 self._feed = np.concatenate((self._feed_top, self._camera_rows(self._shot, FEED // 2, FEED)))
             self._shot = None
         self._frame += 1
+
+    def _folded(self, lines, width: int) -> list[str]:
+        """``lines``, with any that is wider than ``width`` pixels carried on to a line of its own (indented)."""
+        out = []
+        for line in lines:
+            while self.font.size(line)[0] > width:
+                low, high = 0, len(line)  # how much of the line fits (found by halving: measuring words is slow)
+                while high - low > 1:
+                    middle = (low + high) // 2
+                    low, high = (middle, high) if self.font.size(line[:middle])[0] <= width else (low, middle)
+                # Break at the last gap that fits: between two remarks if there is one ("a   b"), else two words.
+                fits = [i for i in range(1, low + 1) if line[i] == " " and line[i - 1] != " "]
+                wide = [i for i in fits if line[i : i + 3] == "   " and i > len(line) // 4]
+                if not fits or fits[-1] < 8:
+                    break  # (one long word: it is left as it is)
+                cut = wide[-1] if wide else fits[-1]
+                out.append(line[:cut])
+                line = "    " + line[cut:].lstrip()
+            out.append(line)
+        return out
 
     def present(self, fps: int = 60) -> None:
         if self.window:
@@ -1333,8 +1398,14 @@ class Renderer:
         if self._helper is not None:
             self._helper.close()
             self._helper = None
-        pygame.display.quit()
-        pygame.font.quit()
+        if self._closed:
+            return
+        self._closed = True
+        Renderer._open -= 1
+        if Renderer._open <= 0:  # the last one: another renderer's fonts would stop working if pygame's were shut down
+            Renderer._open = 0
+            pygame.display.quit()
+            pygame.font.quit()
 
     # ------------------------------------------------------------------ the 3D view
     def _make_projection(self) -> _Projection:
@@ -1606,7 +1677,7 @@ class Renderer:
             kind, space = things[i]
             if kind == 0:
                 x0, y0, _, x1, y1, top = space
-                if under > 0.0 and top == under and x0 <= dyn.x <= x1 and y0 <= dyn.y <= y1:
+                if under > 0.0 and top == under and x0 <= dyn.x <= x1 and y0 <= dyn.y <= y1 and proj._eye[2] > top:
                     again(shadow(top), order[place + 1 :])  # the drone's shadow lies on this box
                 continue
             if kind == 1:
@@ -1659,7 +1730,8 @@ class Renderer:
         got = helper.answer("drone", slot)
         view = (proj.eye, proj.basis, proj.focal, proj.near, proj.cx, proj.cy, proj.smooth, proj.surface.get_size())
         helper.ask("drone", slot, (self._frame, look), (view, rotation, tuple(dyn.position), tuple(dyn.n), dyn.time))
-        if got is None or got[0] is None or got[0][1] != look or self._frame - got[0][0] > 6:
+        if got is None or got[0] is None or got[1] is False or got[0][1] != look or self._frame - got[0][0] > 6:
+            # No cut-out yet, one the helper could not make, one for another view, or one too old to use.
             self._model.paint(proj, rotation, dyn.position, dyn.n, dyn.time)
             return
         ahead = proj.camera([dyn.position])[0]

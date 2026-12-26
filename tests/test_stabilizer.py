@@ -425,3 +425,45 @@ def test_mixer_compensates_for_a_sagging_battery(controller):
     fresh = controller.mix(8.0, (0.0, 0.0, 0.0), controller.full_voltage)
     tired = controller.mix(8.0, (0.0, 0.0, 0.0), 0.9 * controller.full_voltage)
     assert tired[0] == pytest.approx(fresh[0] / 0.9)
+
+
+def _righting(roll_degrees: float, pitch_degrees: float = 0.0):
+    """Let go of the drone at an angle in open air, holding position: how far it falls (m), and how it ends up."""
+    from env.dynamics import DroneDynamics
+    from env.rotations import quat_from_euler
+    from env.sensors import SensorSuite
+    from env.world import World
+
+    start = (500.0, 500.0, 500.0)
+    dyn = DroneDynamics()
+    dyn.reset(start, quat=quat_from_euler(math.radians(roll_degrees), math.radians(pitch_degrees), 0.0))
+    world, sensors, rng = World((1000.0, 1000.0, 1000.0)), SensorSuite(), np.random.default_rng(0)
+    sensors.reset(dyn, rng)
+    controller = FlightController.for_drone(dyn)
+    lowest, dt = start[2], 1.0 / 60.0
+    for _ in range(600):
+        throttles = controller.hold_position(sensors.read(dyn, world, start, dt, rng), dt)
+        dyn.step(throttles, dt / 2)
+        dyn.step(throttles, dt / 2)
+        dyn.refresh_accelerations()
+        lowest = min(lowest, dyn.z)
+    return start[2] - lowest, math.dist(dyn.position, start), dyn.tilt
+
+
+def test_upside_down_it_asks_for_no_thrust_until_it_is_the_right_way_up():
+    """Thrust was divided by the cosine of the lean, floored at a half: upside down that doubled it, straight at the ground."""
+    from types import SimpleNamespace
+
+    controller = FlightController.for_drone(DroneEnv(EnvConfig(num_obstacles=0)).dyn)
+    weight = controller.mass * controller.gravity
+    thrust = lambda up: controller._thrust_for(SimpleNamespace(up=(0.0, math.sqrt(max(0.0, 1.0 - up * up)), up)), 0.0)  # noqa: E731
+    assert thrust(1.0) == pytest.approx(weight) and thrust(0.8) == pytest.approx(weight / 0.8)
+    assert thrust(0.3) == pytest.approx(2.0 * weight)  # (never more than twice the weight)
+    assert thrust(0.0) == 0.0 and thrust(-0.4) == 0.0 and thrust(-1.0) == 0.0
+    # Let go of upside down, it rights itself, and falls about half as far as it used to (5.6 m).
+    fell, off, tilt = _righting(180.0)
+    assert fell < 3.2 and off < 0.03 and tilt < 0.02
+    fell, off, tilt = _righting(135.0)
+    assert fell < 1.3 and off < 0.03 and tilt < 0.02  # (used to be 1.6 m)
+    # Leaning as far as it ever does in the game (past a right angle it counts as a crash), nothing has changed.
+    assert _righting(60.0)[0] < 0.05 and _righting(89.0)[0] < 0.25

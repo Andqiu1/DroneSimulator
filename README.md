@@ -165,7 +165,7 @@ moves on to the next one.
 | `F` | Autopilot: the computer plans a path, flies it and lands, and goes to charge when the battery is low. Any flight key takes over again, in the mode you had chosen |
 | `I` | What the autopilot is allowed to know: everything, only a map it draws for itself, or no map at all and just the direction of the pad (see below) |
 | `P` | Show or hide the planned path to the pad (the yellow line) |
-| `R` | Put the drone back on its pad. After a crash: bring out the next drone |
+| `R` | Put the drone back on its pad, with the battery as it is. After a crash: bring out the next drone, with a full one |
 | `N` | New game on the next course |
 | `K` | Knock the drone: a shove and a spin |
 | `C` | Show what the camera can see |
@@ -390,7 +390,7 @@ two pilots fairly.
 | Style | What it builds |
 | --- | --- |
 | `scatter` | a few loose boxes: pillars, blocks hanging from the ceiling, floating blocks |
-| `pillars` | a forest of floor-to-ceiling columns, never too close together to pass between |
+| `pillars` | a forest of floor-to-ceiling columns, never too close together for the drone to pass between (here and there too close for the planner, which keeps half a metre from everything) |
 | `walls` | walls right across the room, each with one doorway or window to find |
 | `hills` | blocky rolling ground, like a landscape made of bricks |
 | `mixed` | a wall, some hills, a couple of columns and a hanging block |
@@ -398,17 +398,19 @@ two pilots fairly.
 | `platforms` | tables, slabs floating in mid-air, shelves sticking out of the walls, steps, pyramids, slabs hung on rods |
 | `gates` | gates and windows to fly through, beams to go over, under or between, tunnels |
 | `cave` | spikes and curtains hanging from the ceiling, columns, floating slabs |
-| `everything` | a wall or two, some hills, and a few of every piece above |
+| `everything` | a wall or two, some hills, and as many of the pieces above as there is room for (two or three in the small room, seven or so in the big one) |
 | `any` | one of them, picked by the seed |
 
 Everything is built from boxes, because boxes are what the rest of the
 simulator understands (collisions, the camera, the pictures). The later kinds
 are put together from **pieces**: a bridge is two piers and a deck, a table is
-a top on four legs, a crane is a mast with an arm. A piece is placed whole or
+a top on one leg, a crane is a mast with an arm. A piece is placed whole or
 not at all, and a good many of them do not stand on the floor: they hang from
 the ceiling, stick out of a wall, or float. The space around the drone's start
 and around its target is always left empty, and in every course there is a
-way through for the planner (the tests check 160 of them).
+way through for the planner (the tests check 160 of them). In the game a pad,
+and the charging station, only go where the planner can find a way to them
+from the pad before.
 
 The first five kinds are the ones the network practised on, and they build
 exactly what they always built. So `any` means "one of the first five" for
@@ -593,8 +595,12 @@ way you would cross a dark room towards a ringing phone.
 It is slower than the planner, and it does not always find the short way,
 because it cannot know about a doorway it has not seen. A wrong guess at a
 long wall costs it twenty or thirty seconds. A room cut up by several
-ceiling-high walls with one door in each is the hardest thing for it: it gets
-there, but slowly. Its own trials, on courses it had never flown:
+ceiling-high walls with one door in each is the hardest thing for it: it
+nearly always gets there, but slowly, and now and then very slowly. (On
+course 117, a room of walls, it was once seen to take nearly five minutes over
+a single pad; on course 112 it reached the charging station with 6% left in
+the battery. Neither has been put right.) Its own trials, on courses it had
+never flown:
 
 | Room | Courses | Deliveries | Drones lost |
 | --- | --- | --- | --- |
@@ -639,6 +645,7 @@ view_model.py      look at the 3D model by itself, or at one of your own
 train.py           train a network by practice (PPO, reinforcement learning)
 teach.py           teach a network by showing it what a teacher does (imitation learning)
 evaluate.py        watch or score a pilot: hovering, missions, exploring, landing, working days
+options.py         checks on what is typed on the command line (a negative seed, no drones), shared by those two
 plot_training.py   draw the learning curves from a training run
 checkpoints/       the supplied network (hover_latest.zip), and lessons/ with the network after each lesson
 tests/             checks on the physics, sensors, controller, game, terrain, planner, mapper, model and picture
@@ -744,7 +751,8 @@ first: `view_model.py my_drone.obj`. Three things the game looks for:
   relative to the air, so wind is simply air that moves.
 - **Wind** (`env/wind.py`). A steady breeze plus gusts. Gusts are random but
   smooth: each lasts about a second and a half, and their typical size is 30%
-  of the steady wind. A "4 m/s wind" episode draws a steady wind of anything
+  of the steady wind along each axis (north-south, east-west, up-down: about
+  half the steady wind, all three together). A "4 m/s wind" episode draws a steady wind of anything
   up to 4 m/s from a random direction. Holding still in a 4 m/s wind takes a
   lean of about 9°.
 - **Ground effect.** A little extra lift within a rotor diameter or so of the
@@ -1032,9 +1040,10 @@ learns what to do in places the teacher would never have got itself into.
 After each round the network is nudged towards the teacher's answers for
 everything seen so far.
 
-Lesson 6 was six rounds, in two runs of `teach.py` (the teacher flies the
-first round of each run): the three rounds in the table, then three more with
-smaller steps, to copy the teacher more exactly
+Lesson 6 was six rounds, in two runs of `teach.py`: the three rounds in the
+table (the teacher flies the first of them), then three more with smaller
+steps, to copy the teacher more exactly. A run that is given a `--teacher` is
+carrying on a lesson, so in it the student flies every round
 (`teach.py --student checkpoints/taught_latest.zip --teacher checkpoints/steady_latest.zip --run-name taught2 --rounds 3 --epochs 6 --lr 0.00005 --seed 1`).
 Together they took 42 minutes.
 `teach.py --student checkpoints/steady_latest.zip --try-teacher 20` scores
@@ -1217,25 +1226,33 @@ when nobody has asked it to, and two of those are its two worst.
 **In wind.** A different steady wind in every episode, with gusts (add
 `--wind 4`, or `--wind 2`; 20 episodes):
 
-| Pilot | Crashes | Within 15 cm after | Error over the last 5 s, 4 m/s wind | Worst episode | Error, 2 m/s wind | Worst episode |
-| --- | --- | --- | --- | --- | --- | --- |
-| Network after lesson 1 | 0 / 20 | never | 17.4 cm | 42.1 cm | 7.9 cm | 19.4 cm |
-| Network after lesson 2 | 0 / 20 | never | 18.9 cm | 48.1 cm | 7.4 cm | 21.7 cm |
-| Network after lesson 3 | 0 / 20 | 1.0 s | 12.1 cm | 29.1 cm | 5.0 cm | 12.9 cm |
-| Network after lesson 4 | 0 / 20 | 2.6 s | 10.5 cm | 27.5 cm | 4.9 cm | 10.0 cm |
-| Network after lesson 5 | 0 / 20 | 1.5 s | 12.3 cm | 33.3 cm | 3.9 cm | 8.5 cm |
-| Network after lesson 6 | 0 / 20 | 2.0 s | 12.1 cm | 33.0 cm | 4.0 cm | 8.5 cm |
-| Network after lesson 7 | 0 / 20 | 2.0 s | 12.5 cm | 34.1 cm | 4.0 cm | 8.9 cm |
-| PID controller | 0 / 20 | 12.7 s | 7.2 cm | 16.8 cm | 3.6 cm | 8.8 cm |
+| Pilot | Crashes | Stays within 15 cm | From (the middle episode) | Error over the last 5 s, 4 m/s wind | Worst episode | Error, 2 m/s wind | Worst episode |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| Network after lesson 1 | 0 / 20 | 9 of 20 | never | 17.4 cm | 42.1 cm | 7.9 cm | 19.4 cm |
+| Network after lesson 2 | 0 / 20 | 8 of 20 | never | 18.9 cm | 48.1 cm | 7.4 cm | 21.7 cm |
+| Network after lesson 3 | 0 / 20 | 13 of 20 | 17.0 s | 12.1 cm | 29.1 cm | 5.0 cm | 12.9 cm |
+| Network after lesson 4 | 0 / 20 | 15 of 20 | 9.1 s | 10.5 cm | 27.5 cm | 4.9 cm | 10.0 cm |
+| Network after lesson 5 | 0 / 20 | 12 of 20 | 18.1 s | 12.3 cm | 33.3 cm | 3.9 cm | 8.5 cm |
+| Network after lesson 6 | 0 / 20 | 11 of 20 | 17.9 s | 12.1 cm | 33.0 cm | 4.0 cm | 8.5 cm |
+| Network after lesson 7 | 0 / 20 | 11 of 20 | 18.5 s | 12.5 cm | 34.1 cm | 4.0 cm | 8.9 cm |
+| PID controller | 0 / 20 | 17 of 20 | 14.2 s | 7.2 cm | 16.8 cm | 3.6 cm | 8.8 cm |
 
-"Within 15 cm after" is for the 4 m/s wind. Nobody crashed, but lessons 1 and
-2 had never met wind and were pushed almost half a metre off in the worst
-episodes. Lesson 3 is where the wind was taught, and it shows. Lesson 5 gave
-back some of lesson 4's hold in the strongest wind, and is the best network
-in a 2 m/s wind. The PID ends closest of all because it can feel the wind (see
-[Feeling the wind](#the-flight-controller-the-baseline)). Its "within 15 cm"
-time is long because a gust now and then pushes it past that mark late in an
-episode, and the clock starts again.
+The two "within 15 cm" columns are for the 4 m/s wind: in how many of the 20
+episodes the drone was inside 15 cm and stayed there to the end, and from
+when, in the middle episode of the 20 (an episode still wandering in and out
+at the end counts as "never"). The times are long for everybody, because a
+gust now and then pushes a drone past that mark late in an episode, and the
+clock starts again. (An earlier version of this table gave the middle one of
+only the episodes that did stay, which made the networks look many times
+quicker than the PID. They are not: the PID holds 15 cm in more episodes than
+any network.)
+
+Nobody crashed, but lessons 1 and 2 had never met wind and were pushed almost
+half a metre off in the worst episodes. Lesson 3 is where the wind was taught,
+and it shows. Lesson 5 gave back some of lesson 4's hold in the strongest
+wind, and is the best network in a 2 m/s wind. The PID ends closest of all
+because it can feel the wind (see
+[Feeling the wind](#the-flight-controller-the-baseline)).
 
 **Knocked hard in mid-hover.** At 8 s, a sudden shove of up to 1.5 m/s and a
 spin of up to 4 rad/s (`--knock --episodes 20 --seed 2000`):
@@ -1617,8 +1634,9 @@ Some hand-built rooms, to see what it does when it gets hard (PID controller):
 
 **Limits.** These are worth knowing:
 
-- Every one of these courses fits in one 8 × 6 × 4 m room. The drone has not
-  been tried in anything bigger.
+- Every course in this table fits in one 8 × 6 × 4 m room. In the game's
+  room, four times that size, this same explorer is the autopilot's "own map"
+  level: how it does there is under [Fly it yourself](#fly-it-yourself).
 - The "mind your head" rule is a preference, not a guarantee. Where the only
   way on runs right under unseen space, the drone takes it.
 - The map never forgets, so an obstacle that moved away would stay on it.
@@ -2079,7 +2097,7 @@ explores (the mapper and the planner run too). Training draws nothing at all.
 
 ## Tests
 
-`pytest` runs 834 checks (twenty to thirty-five minutes on a laptop, depending on
+`pytest` runs 911 checks (twenty to thirty-five minutes on a laptop, depending on
 what else it is doing). Some of what they pin down:
 
 - Free fall matches the textbook; a tumbling drone conserves angular momentum.
@@ -2118,8 +2136,9 @@ what else it is doing). Some of what they pin down:
   Faced with a wall with no way through, it gives up and hovers.
 - A 4 m/s wind that starts all at once: the controller feels it, leans in, and
   is blown less than 45 cm off, back within 4 cm in a few seconds. A
-  controller that cannot feel it is blown 60 cm off and takes three times as
-  long. In still air, feeling for wind changes the flight by less than 2 cm.
+  controller that cannot feel it is blown 60 cm off, and over the next four
+  seconds is on average more than twice as far from its place. In still air,
+  feeling for wind changes the flight by less than 2 cm.
 - A path mission through a doorway in a 4 m/s wind is flown without a crash.
 - The drone on the screen comes out of the model file and nowhere else: hand
   the painter a file with a red pyramid in it and a red pyramid is what flies.
@@ -2133,7 +2152,8 @@ what else it is doing). Some of what they pin down:
   given it.
 - The second process makes, byte for byte, the pictures the game would have
   made itself. It stops when the window closes, and when the game is killed.
-  If it cannot be started, or dies, the game paints everything itself.
+  If it cannot be started, or dies, the game paints everything itself. The
+  game never waits for it, however big the job it is handed.
 - The room view kept as a picture looks like the room view painted afresh
   (they differ only at the odd pixel on a smoothed edge), and a new room is
   never drawn from the old room's picture.
@@ -2218,6 +2238,44 @@ what else it is doing). Some of what they pin down:
 - A fully aware autopilot is flown on the simulator's own numbers every
   tick, and a pilot at the keys never is. Asking for those numbers changes
   nothing about the flight.
+
+Checks added after the first audit (seven reviewers went through the game,
+the autopilot, `evaluate.py`, the physics, the planner, the picture and this
+file; what they found is fixed, and each fix has a check):
+
+- Every pad, and the charging station, is somewhere the planner can find a
+  way to. Nothing is cleared away in the middle of a game. A room built full
+  of walls still has a charging station.
+- Mapping the room for itself, the autopilot never climbs past space it has
+  not looked at: it is wider than a cube of its map.
+- Kept to its sensors, the autopilot still knows where it is after somebody
+  else has flown, and does not show the sketch of the last room in the next.
+- `R` is not a charging station: the same drone comes back with the battery
+  it had. The yellow line starts from the pad again.
+- Only keys that fly take the controls back from the autopilot.
+- There is no path to a goal inside something solid.
+- An episode that never settles counts as "never" in the settling time, and
+  is not left out of it.
+- In the viewer, `N` goes to the next course and not the one after, `L` does
+  nothing on a working day, and filling the room with pillars (`O`) leaves the
+  drone waiting, and the charging station clear.
+- Options that make no sense (`--seed -1`, `--drones 0`, `--drain 0`, two
+  tests at once, a file that is not a network) are turned down in one line.
+- A throttle that is not a number is left as it was. Upside down, the flight
+  controller asks for no thrust until it is the right way up. A flat battery
+  has no hover speed.
+- `--seed` is the seed of a run that carries on from a saved network too, and
+  each taught lesson saves under a name of its own.
+- Closing one picture leaves the others working. The big message is never
+  written over the lines at the top left, and a long line is carried on below
+  instead of running under the close-up. A picture the second process cannot
+  make is painted by the window itself, and a second process closed before it
+  has started leaves nothing behind.
+- A model file saved by Notepad, or with a line carried on, still reads. A
+  face that names a point that is not there is reported with its line. A
+  model with no body can still be looked at, and a big rounded one is put in
+  paint order in one go.
+- The tests find the saved networks whichever folder pytest is started from.
 
 ## Changes from the original brief
 

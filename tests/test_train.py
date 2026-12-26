@@ -147,3 +147,21 @@ def test_landing_practice_gets_a_room_with_a_floor_to_stand_on():
     flying.unwrapped.set_landing_practice(1.0)
     flying.reset(seed=0)
     assert not flying.unwrapped._landing_now  # where the floor is a crash, it does not
+
+
+def test_the_seed_of_this_run_is_used_and_not_the_one_the_network_was_saved_with(tmp_path, old_network):
+    """Loading a saved network seeds everything with the seed it was made with: --seed then did nothing."""
+    venv = DummyVecEnv([make_env])
+    model = tiny_network(venv)  # (made with seed 3)
+    model.save(str(tmp_path / "now_latest.zip"))
+    for path in (str(tmp_path / "now_latest.zip"), old_network[0]):  # one that fits, and one that has to be widened
+        starts = {}
+        for seed in (11, 11, 12, None):
+            venv = DummyVecEnv([make_env])
+            venv.seed(99)
+            again = load_to_resume(path, venv, lambda remaining: 3e-4, seed)
+            assert again.seed == (3 if seed is None else seed)
+            starts.setdefault(seed, []).append(venv.reset()["telemetry"].copy())
+        assert np.array_equal(*starts[11])  # the same seed: the same first episode
+        assert not np.array_equal(starts[11][0], starts[12][0])  # another seed: another
+        assert not np.array_equal(starts[11][0], starts[None][0])

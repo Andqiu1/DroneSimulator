@@ -368,3 +368,8 @@ def test_the_landing_teacher_can_be_scored_without_teaching_anything(monkeypatch
     rows = [line for line in out.splitlines() if line.startswith("teacher")]
     assert len(rows) == 2 and "wind up to 4 m/s" in out  # once in still air, once in wind
     assert rows[0].split()[1:3] == ["0/1", "1/1"]  # no crash, and it landed
+
+
+def test_each_lesson_saves_under_a_name_of_its_own_unless_told_otherwise():
+    """Both used to be saved as "taught": teaching landing without a --run-name wrote over lesson 6's network."""
+    assert teach.default_run_name("battery") == "taught" and teach.default_run_name("landing") == "land"

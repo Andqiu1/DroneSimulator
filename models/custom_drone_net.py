@@ -3,7 +3,7 @@
 The observation has two very different parts, so the network has two branches:
 
     camera (3 x 32 x 32 picture)  ->  CNN  ->  64 numbers describing what it sees
-    telemetry (25 numbers)        ->  MLP  ->  64 numbers describing how it is moving
+    telemetry (27 numbers)        ->  MLP  ->  64 numbers describing how it is moving
 
 The two are glued together ("fusion") and mixed by one more layer into a single
 128-number summary. PPO's actor (which chooses the four throttles) and critic

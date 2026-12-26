@@ -376,7 +376,14 @@ class FlightController:
         return min(high, max(low, accel))
 
     def _thrust_for(self, s: SensorReadings, az: float) -> float:
-        """Total thrust (N) for a vertical acceleration. Leaning costs lift, so divide by cos(tilt)."""
+        """Total thrust (N) for a vertical acceleration. Leaning costs lift, so divide by cos(tilt).
+
+        (By no more than 2, which is a lean of 60 degrees. And upside down there is no thrust that would lift:
+        every newton pushes the drone at the ground. So none is asked for until it has turned itself the right
+        way up again, which the rotors can still do. It loses half as much height that way.)
+        """
+        if s.up[2] <= 0.0:
+            return 0.0
         return self.mass * (az + self.gravity) / max(0.5, s.up[2])
 
 

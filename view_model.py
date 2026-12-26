@@ -111,13 +111,19 @@ def main() -> None:
     parser.add_argument("--screenshot", default="", help="save the last frame to this file")
     args = parser.parse_args()
 
-    stage = Stage(args.model)
+    try:
+        stage = Stage(args.model)
+    except (OSError, ValueError) as problem:  # no such file, or not a model this can read
+        parser.error(str(problem))
     for line in stage.facts():
         print(line)
     pygame.display.init()
     pygame.font.init()
     if args.sheet:
-        pygame.image.save(sheet(stage), args.sheet)
+        try:
+            pygame.image.save(sheet(stage), args.sheet)
+        except (OSError, pygame.error) as problem:  # no such folder, or a kind of picture pygame cannot write
+            parser.error(f"could not save {args.sheet}: {problem}")
         print(f"saved {args.sheet}")
         return
 

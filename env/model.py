@@ -101,21 +101,31 @@ class Model:
         materials: list[Material] = [Material("default")]
         index = {"default": 0}
         material, name = 0, path.stem
-        for raw in path.read_text(encoding="utf-8", errors="replace").splitlines():
+        face_line: list[int] = []  # the line of the file each face came from (to say where a mistake is)
+        for number, raw in _lines(path):
             words = raw.split("#", 1)[0].split()
             if not words:
                 continue
             key = words[0]
             if key == "v" and len(words) >= 4:
-                points.append((float(words[1]), float(words[2]), float(words[3])))
+                try:
+                    points.append((float(words[1]), float(words[2]), float(words[3])))
+                except ValueError:
+                    raise ValueError(f"{path}, line {number}: a point needs three numbers, not {' '.join(words[1:4])!r}") from None
             elif key == "f" and len(words) >= 4:
                 corners = []
                 for word in words[1:]:
-                    i = int(word.split("/")[0])  # "7", "7/2" or "7/2/5": only the point's number matters here
+                    try:
+                        i = int(word.split("/")[0])  # "7", "7/2" or "7/2/5": only the point's number matters here
+                    except ValueError:
+                        raise ValueError(f"{path}, line {number}: {word!r} is not the number of a point") from None
+                    if i == 0 or len(points) + i < 0:  # (points are numbered from 1; -1 is the last one so far)
+                        raise ValueError(f"{path}, line {number}: there is no point {i} ({len(points)} points so far)")
                     corners.append(i - 1 if i > 0 else len(points) + i)  # (a negative number counts back from the end)
                 faces.append(corners)
                 face_material.append(material)
                 face_object.append(name)
+                face_line.append(number)
             elif key in ("o", "g") and len(words) >= 2:
                 name = " ".join(words[1:])
             elif key == "usemtl" and len(words) >= 2:
@@ -135,34 +145,56 @@ class Model:
                             materials.append(found)
         if not faces:
             raise ValueError(f"{path} has no faces in it")
+        for corners, number in zip(faces, face_line):
+            if max(corners) >= len(points):
+                raise ValueError(f"{path}, line {number}: there is no point {max(corners) + 1} (the file has {len(points)})")
         return cls(points, faces, materials, face_material, face_object, str(path))
 
 
+def _lines(path):
+    """The lines of a model or materials file, numbered from 1. A line that ends in a backslash carries on on the next."""
+    # ("utf-8-sig": a file saved by Windows Notepad begins with an invisible mark, which is not part of its first line.)
+    whole, began = "", 0
+    for number, raw in enumerate(Path(path).read_text(encoding="utf-8-sig", errors="replace").splitlines(), start=1):
+        began = began or number
+        if raw.rstrip().endswith("\\"):
+            whole += raw.rstrip()[:-1] + " "
+            continue
+        yield began, whole + raw
+        whole, began = "", 0
+    if whole:
+        yield began, whole
+
+
 def read_materials(path) -> list[Material]:
-    """Read a Wavefront MTL file."""
+    """Read a Wavefront MTL file. A statement it cannot make sense of is passed over: the material keeps its plain value."""
     found: list[dict] = []
-    for raw in Path(path).read_text(encoding="utf-8", errors="replace").splitlines():
+    for _, raw in _lines(path):
         words = raw.split("#", 1)[0].split()
         if not words:
             continue
         key = words[0]
         if key == "newmtl" and len(words) >= 2:
             found.append(dict(name=" ".join(words[1:])))
-        elif not found:
             continue
-        elif key == "Kd" and len(words) >= 4:
-            found[-1]["colour"] = tuple(float(w) for w in words[1:4])
-        elif key == "Ks" and len(words) >= 2:
-            found[-1]["shine"] = max(float(w) for w in words[1:4])
-        elif key == "Ns" and len(words) >= 2:
-            found[-1]["gloss"] = float(words[1])
-        elif key == "Ke" and len(words) >= 4:
-            glow = tuple(float(w) for w in words[1:4])
-            found[-1]["glow"] = glow if max(glow) > 0.0 else None
-        elif key == "d" and len(words) >= 2:
-            found[-1]["solid"] = float(words[1])
-        elif key == "Tr" and len(words) >= 2:  # (some programs write how see-through it is instead)
-            found[-1]["solid"] = 1.0 - float(words[1])
+        if not found:
+            continue
+        try:
+            if key == "Kd" and len(words) >= 4:
+                found[-1]["colour"] = tuple(float(w) for w in words[1:4])
+            elif key == "Ks" and len(words) >= 2:
+                found[-1]["shine"] = max(float(w) for w in words[1:4])
+            elif key == "Ns" and len(words) >= 2:
+                found[-1]["gloss"] = float(words[1])
+            elif key == "Ke" and len(words) >= 4:
+                glow = tuple(float(w) for w in words[1:4])
+                found[-1]["glow"] = glow if max(glow) > 0.0 else None
+            elif key == "d" and len(words) >= 2:
+                found[-1]["solid"] = float(words[1])
+            elif key == "Tr" and len(words) >= 2:  # (some programs write how see-through it is instead)
+                found[-1]["solid"] = 1.0 - float(words[1])
+        except ValueError:
+            pass  # (a colour given as a spectrum file, "d -halo 0.5", and other forms this reader does not know)
     return [Material(**each) for each in found]
 
 
@@ -283,7 +315,17 @@ class PaintOrder:
             back = (high <= near).sum(axis=1) - flat
 
             # 1. Faces on the outside of all the rest: off they come, all together, to be painted after the rest.
-            outside = [int(i) for i, c, f in zip(pick.tolist(), cut.tolist(), front.tolist()) if c == 0 and f == 0 and not both[group[i][1]]]
+            if count <= self.WHOLE:
+                outside = [int(i) for i, c, f in zip(pick.tolist(), cut.tolist(), front.tolist()) if c == 0 and f == 0 and not both[group[i][1]]]
+            else:
+                # (Every face is tried here, not only the ones picked: a big rounded shape, a ball of ten thousand
+                # faces, is nothing but outside faces, and taken off 64 at a time it would take all day. A face is
+                # on the outside when no corner of any face is in front of its plane.)
+                cloud = np.unique(spots.reshape(-1, 3), axis=0)
+                reach = np.empty(count)
+                for a in range(0, count, 256):
+                    reach[a : a + 256] = (cloud @ normals[a : a + 256].T).max(axis=0) - offsets[a : a + 256]
+                outside = [i for i in np.flatnonzero(reach <= near).tolist() if not both[group[i][1]]]
             if outside:
                 taken = set(outside)
                 for i in outside:

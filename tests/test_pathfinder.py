@@ -512,3 +512,63 @@ def test_starting_an_approach_takes_back_an_earlier_order_to_land():
     approach = LandingApproach(env, (5.0, 3.0))
     assert env.landing_spot is None and not approach.told  # it has to fly there first
     assert env.waypoint[2] > 0.5
+
+
+# ---------------------------------------------------------------- found by the audit
+def test_reach_is_everywhere_the_search_can_get_to():
+    wall = [(3.8, 0.0, 0.0, 4.2, 6.0, 4.0)]  # right across the room, floor to ceiling
+    course = Map.of_world(room(*wall))
+    start = (1.0, 3.0, 1.0)
+    reached = course.reach(start)
+
+    def got_to(point):
+        i, j, k = course.cell_of(point)
+        return bool(reached[i + 1, j + 1, k + 1])
+
+    assert got_to((2.0, 1.0, 2.5)) and not got_to((6.0, 3.0, 1.0)) and not got_to((4.0, 3.0, 1.0))
+    assert not reached[0].any() and not reached[:, :, -1].any()  # never out through the walls
+    door = [(3.8, 0.0, 0.0, 4.2, 2.0, 4.0), (3.8, 3.6, 0.0, 4.2, 6.0, 4.0)]
+    open_course = Map.of_world(room(*door))
+    rng = np.random.default_rng(0)
+    for course in (course, open_course):
+        reached = course.reach(start)
+        agree = 0
+        for point in rng.uniform((0.6, 0.6, 0.6), (7.4, 5.4, 3.4), size=(40, 3)).tolist():
+            if course.is_free(point):  # exactly the places the search finds a way to
+                assert got_to(point) == (course.find_path(start, point) is not None)
+                agree += 1
+        assert agree > 15
+    assert got_to((6.0, 3.0, 1.0))  # through the door
+    assert Map((0.9, 0.9, 0.9)).reach((0.4, 0.4, 0.4)) is None  # a room too small to be anywhere in
+
+
+def test_there_is_no_path_to_a_goal_inside_something_solid():
+    """It used to be given a path that ended inside the pillar."""
+    pillar = (3.0, 2.0, 0.0, 4.0, 3.0, 4.0)
+    course = Map.of_world(room(pillar))
+    assert course.find_path((1.0, 1.0, 1.0), (3.5, 2.5, 1.0)) is None
+    assert course.find_path((1.0, 1.0, 1.0), (3.5, 2.5, 1.0), otherwise="nearest") is None
+    beside = course.find_path((1.0, 1.0, 1.0), (2.8, 2.5, 1.0))  # inside the safety margin is still somewhere to go
+    assert beside is not None and beside[-1] == (2.8, 2.5, 1.0)
+
+
+def test_it_never_climbs_past_space_nobody_has_looked_at():
+    """The drone is wider than a cell. Climbing a shaft one cell wide, its propellers are in the cells beside it:
+    the game's autopilot once climbed up beside a box it had never seen, and into it."""
+    course = unexplored()
+    look_at(course, (0.5, 0.5, 0.5), (7.5, 5.5, 1.5))  # the bottom of the room: all seen
+    look_at(course, (3.0, 3.0, 1.5), (3.25, 3.25, 3.5))  # and one shaft going up, a single cell wide
+    course.note_headroom()
+    start, goal = (1.0, 3.1, 1.1), (3.1, 3.1, 3.0)
+    assert course.find_path(start, goal) is None
+    top = course.find_path(start, goal, otherwise="highest")
+    assert top[-1][2] < 1.5  # as high as the part it has seen all round, and no higher
+    assert not course.clear_line((3.1, 3.1, 1.1), (3.1, 3.1, 3.0))
+    look_at(course, (2.75, 2.75, 1.5), (3.5, 3.5, 3.5))  # the shaft is three cells wide now: seen all round the middle
+    course.note_headroom()
+    path = course.find_path(start, goal)
+    assert path is not None and path[-1] == goal
+    climbing = [b for a, b in zip(list(along(path)), list(along(path))[1:]) if b[2] > a[2] + 0.02 and b[2] > 1.6]
+    assert climbing and all(2.95 < p[0] < 3.3 and 2.95 < p[1] < 3.3 for p in climbing)  # up the middle of it
+    # Level flight, and coming down, are as they were: the camera looks where it is going then.
+    assert course.clear_line((1.0, 3.1, 1.1), (6.0, 3.1, 1.1))

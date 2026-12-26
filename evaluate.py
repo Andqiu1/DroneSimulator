@@ -18,7 +18,8 @@ Harder tests, for the later lessons (add them to the scoring line):
     --wind 4                               a different steady wind of up to 4 m/s, with gusts, in every episode
     --turn                                 told to face a new heading, then to look right round: does it turn on the spot?
     --knock                                knocked hard in mid-hover: how soon is it back on its target?
-    --charge 0.5                           the battery starts half used: the same throttle lifts less (hover scoring only)
+    --charge 0.5                           the battery starts half used: the same throttle lifts less
+                                           (scoring a hover; and with --land, the charge it lands with: 0.3 if left out)
     --land                                 sent to land on a charging station, stand on it until the battery is full,
                                            and take off again. Without --episodes: watch it (L = land / take off)
     --charging                             a working day: fly from place to place round a seeded course, and go and
@@ -28,6 +29,8 @@ Harder tests, for the later lessons (add them to the scoring line):
                                            (no --episodes needed; --drain 10 uses the battery up ten times as fast)
     --blind                                one more row in the table: the same network with its camera picture
                                            blacked out (nothing in its lessons needs the picture)
+    One test at a time: of --mission, --land, --charging, --turn, --knock and --whole-battery, choose one.
+    --turn and --knock are scored (--episodes) and flown in still air; --charge goes with a hover or --land.
 
 What the pilot is allowed to know (hovering and missions):
     --aware                                fully aware: perfect instruments (no noise, no bias, no drift), and on a
@@ -52,6 +55,7 @@ from __future__ import annotations
 
 import argparse
 import math
+import os
 import time
 
 import numpy as np
@@ -62,6 +66,7 @@ from env.drone_env import CHARGER_RADIUS, LOOK_ROUND, ROOMS
 from env.dynamics import BatteryParams
 from env.factory import hover_throttle, to_throttle
 from env.sensors import SensorNoise
+from options import number, whole
 
 FACE = TELEMETRY_FIELDS.index("face_x")  # where "which way to face" sits in the telemetry
 LAND = TELEMETRY_FIELDS.index("land")  # and where "land" does
@@ -228,7 +233,7 @@ def score(
     print(f"thrown in from up to {env.spawn_radius:.1f} m away at up to {env.spawn_speed:.1f} m/s, wind up to {wind:.0f} m/s")
     print(f"the battery starts {100 * charge:.0f}% full\n" if charge < 1.0 else "")
     print(
-        f"{'pilot':<9}{'crashes':>9}{'reward':>9}{'settles in':>12}{'flies past by':>15}"
+        f"{'pilot':<9}{'crashes':>9}{'reward':>9}{'settles in':>12}{'settled':>9}{'flies past by':>15}"
         f"{'final error':>13}{'worst':>9}{'final tilt':>12}"
     )
     for pilot in pilots:
@@ -236,15 +241,20 @@ def score(
         flown = [r for r in runs if not r["crashed"]]
         row = f"{pilot.name:<9}{len(runs) - len(flown):>6}/{episodes:<2}{np.mean([r['reward'] for r in runs]):>9.0f}"
         if flown:
-            settled = [r["settle"] for r in flown if r["settle"] < r["seconds"] - 1.0]
-            settle = f"{np.median(settled):.1f} s" if len(settled) > len(flown) / 2 else "never"
+            # An episode that is still wandering in and out of 15 cm at the end has not settled: its time is "never".
+            # The middle episode's time is the one given (so "never", if half of them never do).
+            times = [r["settle"] if r["settle"] < r["seconds"] - 1.0 else math.inf for r in flown]
+            middle = float(np.median(times))
+            settle = f"{middle:.1f} s" if math.isfinite(middle) else "never"
             row += (
-                f"{settle:>12}{100 * np.mean([r['past'] for r in flown]):>12.1f} cm"
+                f"{settle:>12}{f'{sum(math.isfinite(t) for t in times)}/{len(flown)}':>9}"
+                f"{100 * np.mean([r['past'] for r in flown]):>12.1f} cm"
                 f"{100 * np.mean([r['error'] for r in flown]):>10.1f} cm"
                 f"{100 * max(r['error'] for r in flown):>6.1f} cm{np.mean([r['tilt'] for r in flown]):>8.1f} deg"
             )
         print(row)
-    print("\nreward: total per episode (higher is better).  settles in: time until it stays within 15 cm.")
+    print("\nreward: total per episode (higher is better).  settles in: time until it stays within 15 cm, in the")
+    print("middle episode (never: half of them never do).  settled: how many episodes did stay within 15 cm.")
     print("flies past by: how far beyond the target it goes before coming back, along the line it flew in on.")
     print("final error / tilt: average over the last 5 s.  worst: the worst episode's final error.")
 
@@ -261,14 +271,14 @@ def fly_battery(pilot, seed: int, drain: float = 1.0) -> dict:
     observation, info = env.reset(seed=seed)
     pilot.reset()
     marks, noted = list(BATTERY_MARKS), {}
-    steps, recent, furthest = 0, [], 0.0
+    steps, recent, furthest = 0, [], None  # (None: the flight was over before there was anything to measure)
     last = int(5.0 / env.dt)  # each note is the average of the five seconds before it
     while env.dyn.charge > 0.0:
         observation, _, terminated, truncated, info = env.step(pilot.act(observation, env))
         steps += 1
         recent = (recent + [info["distance"]])[-last:]
         if steps * env.dt > 10.0:  # after it has had time to arrive
-            furthest = max(furthest, info["distance"])
+            furthest = max(furthest or 0.0, info["distance"])
         if marks and env.dyn.charge <= marks[0]:
             noted[marks.pop(0)] = float(np.mean(recent))
         if terminated or truncated:
@@ -283,11 +293,12 @@ def score_battery(pilots, seed: int, drain: float = 1.0) -> None:
     for mark in BATTERY_MARKS:
         row = [f"{100 * run['noted'][mark]:.1f} cm" if mark in run["noted"] else "crashed" for run in runs]
         print(f"{f'{100 * mark:.0f}%':<16}" + "".join(f"{cell:>14}" for cell in row))
-    print(f"{'furthest away':<16}" + "".join(f"{f'{100 * run['furthest']:.1f} cm':>14}" for run in runs))
+    far = ["-" if run["furthest"] is None else f"{100 * run['furthest']:.1f} cm" for run in runs]
+    print(f"{'furthest away':<16}" + "".join(f"{cell:>14}" for cell in far))
     print(f"{'in the air for':<16}" + "".join(f"{f'{run['seconds'] / 60:.1f} min':>14}" for run in runs))
     print(f"{'crashed':<16}" + "".join(f"{'yes' if run['crashed'] else 'no':>14}" for run in runs))
     print("\nat each battery level: the distance from the target, averaged over the five seconds before it.")
-    print("furthest away: the furthest from the target at any moment after the first 10 s.")
+    print("furthest away: the furthest from the target at any moment after the first 10 s (-: it did not fly that long).")
 
 
 LAND_AT = 5.0  # s into the episode: told to land
@@ -790,7 +801,7 @@ def watch(
     running = True
     while running:
         started = time.perf_counter()
-        restart = False
+        restart, chosen = False, False  # (chosen: N has picked the next course itself)
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 running = False
@@ -800,8 +811,8 @@ def watch(
                 elif event.key == pygame.K_r:
                     restart = True
                 elif event.key == pygame.K_n and (mission or rounds or land):
-                    restart, course = True, course + 1
-                elif event.key == pygame.K_l and land:  # land, or take off again
+                    restart, chosen, course = True, True, course + 1
+                elif event.key == pygame.K_l and land and station is not None:  # land, or take off again
                     on_schedule = False
                     if approach is None:
                         approach = LandingApproach(env, station)
@@ -837,7 +848,7 @@ def watch(
             restart = True
         if restart:
             if mission:
-                if ended_at is not None and env.crash is None:
+                if ended_at is not None and env.crash is None and not chosen:
                     course += 1  # that one is done: on to the next course
                 navigator = new_mission(env, course, mission, explore, anywhere=anywhere)
                 renderer.mapper = navigator.mapper
@@ -847,7 +858,7 @@ def watch(
                 navigator = rounds.navigator
                 observation = env.observe()
             elif land:
-                if ended_at is not None and env.crash is None:
+                if ended_at is not None and env.crash is None and not chosen:
                     course += 1  # that landing is done: on to the next
                 target, station = start_landing(env, course)
                 approach, on_schedule = None, True
@@ -954,13 +965,16 @@ def watch(
 
 
 def drop_obstacle(env: DroneEnv, rng: np.random.Generator) -> tuple | None:
-    """Add a pillar somewhere that is not right on top of the drone or its target. Returns its box."""
+    """Add a pillar somewhere that is not right on top of the drone, its target or the charging station. Returns its box."""
     width, depth, height = env.world.size
+    keep_clear = [env.dyn.position, env.waypoint, env.target]
+    if env.charger is not None:
+        keep_clear += [(*env.charger, 0.0), (*env.charger, 1.0)]  # the station, and the air it is landed on through
     for _ in range(50):
         w, d = rng.uniform(0.4, 1.0, size=2)
         x, y = rng.uniform(0.0, width - w), rng.uniform(0.0, depth - d)
         box = (x, y, 0.0, x + w, y + d, rng.uniform(1.0, height))
-        if not any(env.world._sphere_touches(box, *centre, 0.7) for centre in (env.dyn.position, env.waypoint)):
+        if not any(env.world._sphere_touches(box, *centre, 0.7) for centre in keep_clear):
             env.world.add_obstacle(*box)
             return box
     return None
@@ -974,19 +988,22 @@ def main() -> None:
         "--blind", action="store_true",
         help="also fly the network with its camera picture blacked out (a row called 'blind')",
     )  # fmt: skip
-    parser.add_argument("--episodes", type=int, default=0, help="score this many episodes without a window")
-    parser.add_argument("--seed", type=int, default=None)
-    parser.add_argument("--spawn-radius", type=float, default=None, help="scoring: throw it in from up to this far (m)")
-    parser.add_argument("--spawn-speed", type=float, default=None, help="scoring: throw it in at up to this speed (m/s)")
-    parser.add_argument("--wind", type=float, default=0.0, help="wind of up to this speed (m/s), new every episode")
-    parser.add_argument("--charge", type=float, default=1.0, help="scoring a hover: how full the battery starts (0.5 = half)")
+    parser.add_argument("--episodes", type=whole(0), default=0, help="score this many episodes without a window")
+    parser.add_argument("--seed", type=whole(0), default=None)
+    parser.add_argument("--spawn-radius", type=number(least=0.0), default=None, help="scoring: throw it in from up to this far (m)")
+    parser.add_argument("--spawn-speed", type=number(least=0.0), default=None, help="scoring: throw it in at up to this speed (m/s)")
+    parser.add_argument("--wind", type=number(least=0.0), default=0.0, help="wind of up to this speed (m/s), new every episode")
+    parser.add_argument(
+        "--charge", type=number(above=0.0, most=1.0), default=None,
+        help="scoring a hover or --land: how full the battery starts (0.5 = half; left out: full, and 0.3 for --land)",
+    )  # fmt: skip
     parser.add_argument("--whole-battery", action="store_true", help="scoring: one hover until the battery is flat")
     parser.add_argument(
-        "--drain", type=float, default=None,
+        "--drain", type=number(above=0.0), default=None,
         help="--whole-battery, --charging: use the battery up this many times as fast (as it comes: 1, and 10)",
     )  # fmt: skip
     parser.add_argument("--charging", action="store_true", help="a working day round a course, charging when the battery is low")
-    parser.add_argument("--minutes", type=float, default=ROUNDS_MINUTES, help="--charging: how long each working day is")
+    parser.add_argument("--minutes", type=number(above=0.0), default=ROUNDS_MINUTES, help="--charging: how long each working day is")
     parser.add_argument("--turn", action="store_true", help="scoring: face a new heading, then look right round")
     parser.add_argument("--knock", action="store_true", help="scoring: knocked hard in mid-hover, how soon is it back?")
     parser.add_argument("--land", action="store_true", help="land on a charging station, charge, and take off again")
@@ -1008,7 +1025,7 @@ def main() -> None:
         "--aware", action="store_true",
         help="fully aware: perfect instruments, and a mission's course is known in advance (hovering and missions)",
     )  # fmt: skip
-    parser.add_argument("--max-frames", type=int, default=0, help="quit after this many frames (for testing)")
+    parser.add_argument("--max-frames", type=whole(0), default=0, help="quit after this many frames (for testing)")
     parser.add_argument("--screenshot", default="", help="save the last frame to this file")
     parser.add_argument(
         "--scale", type=float, default=None,
@@ -1017,6 +1034,20 @@ def main() -> None:
     args = parser.parse_args()
     if not args.model and not args.pid:
         parser.error("give a trained model (.zip), or --pid to fly the classical controller")
+    # One test at a time. (Given two, only one of them used to be run, and nothing said which.)
+    tests = [name for name in ("whole_battery", "charging", "mission", "turn", "knock", "land") if getattr(args, name)]
+    if len(tests) > 1:
+        parser.error("choose one of " + ", ".join("--" + name.replace("_", "-") for name in tests))
+    if (args.turn or args.knock) and not args.episodes:
+        parser.error("--turn and --knock are scored, not watched: add --episodes 20")
+    if (args.turn or args.knock) and args.wind > 0.0:
+        parser.error("--turn and --knock are flown in still air: leave --wind out")
+    if (args.turn or args.knock or args.whole_battery or args.charging or args.mission) and args.charge is not None:
+        parser.error("--charge is for scoring a hover, and for --land")
+    if args.blind and (args.pid or not args.model):
+        parser.error("--blind blacks out a network's camera picture: give a trained model (.zip), and no --pid")
+    if args.model and not args.pid and not any(os.path.isfile(args.model + ending) for ending in ("", ".zip")):
+        parser.error(f"there is no file called {args.model}")
     if args.aware and args.explore:
         parser.error("--aware knows the whole course; --explore does not. Choose one")
     if args.aware and (args.whole_battery or args.charging or args.turn or args.knock or args.land):
@@ -1025,7 +1056,10 @@ def main() -> None:
         parser.error("--room and --anywhere are for --mission")
 
     probe = DroneEnv()  # only used to read the drone's spec sheet
-    pilots = [NetworkPilot(args.model, probe)] if args.model and not args.pid else []
+    try:
+        pilots = [NetworkPilot(args.model, probe)] if args.model and not args.pid else []
+    except Exception as problem:  # not a zip file at all, or a zip with something else in it
+        parser.error(f"{args.model} is not a network saved by train.py or teach.py ({type(problem).__name__}: {problem})")
     if pilots and args.blind:
         pilots.append(NetworkPilot(args.model, probe, blind=True))
     pilots.append(PidPilot(probe))
@@ -1054,9 +1088,10 @@ def main() -> None:
         elif args.knock:
             score_knocks(pilots, args.episodes, seed)
         elif args.land:
-            score_landings(pilots, args.episodes, seed, args.wind, args.charge if args.charge < 1.0 else 0.3)
+            score_landings(pilots, args.episodes, seed, args.wind, 0.3 if args.charge is None else args.charge)
         else:
-            score(pilots, args.episodes, seed, args.spawn_radius, args.spawn_speed, args.wind, args.charge, args.aware)
+            charge = 1.0 if args.charge is None else args.charge
+            score(pilots, args.episodes, seed, args.spawn_radius, args.spawn_speed, args.wind, charge, args.aware)
     else:
         watch(
             pilots, args.seed, args.max_frames, args.screenshot, args.terrain if args.mission else "", args.explore, args.wind,

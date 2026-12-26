@@ -287,6 +287,8 @@ class Navigator:
     def _explore(self, here: Point) -> Point:
         """One step of finding the way through a course nobody described. Returns the carrot."""
         mapper, now = self.mapper, self.env.steps * self.env.dt
+        if now < self._planned_at:  # the clock has gone back (the drone was stood on its pad again): start timing afresh
+            self._planned_at, self._held_at = now, None
         found_something = mapper.look(self.env.readings, here)
         yaw = self.env.readings.euler[2]
         if self.stuck and self._yaw is not None:
@@ -344,7 +346,11 @@ class Navigator:
                 along += 0.5 * self.course.cell
             self.course._cost = None
             self.replan(self._aim)
-            carrot = self.follower.update(here)
+            f = self.follower
+            carrot = f.update(here)
+            edge = self._edge_of_the_seen(f)  # (the new path's carrot stays out of unseen space as well)
+            if edge is not None and max(f.along, edge - self.course.cell) < f.carrot_along:
+                carrot = f.point_at(max(f.along, edge - self.course.cell))
         return carrot
 
     def _unseen(self, point) -> bool:
@@ -457,7 +463,8 @@ class Rounds:
         self.stops: list[dict] = []
         self.approach: LandingApproach | None = None
         self._since = 0.0
-        self._next_place()
+        self._waiting_since: float | None = None  # when it last found nowhere to go (None: it has somewhere)
+        self._set_off()
 
     @property
     def charges(self) -> int:
@@ -478,8 +485,17 @@ class Rounds:
         around += [(x + a, y + b, z) for a in (-near, near) for b in (-near, near)]
         return free(place) and all(free(point) for point in around)
 
-    def _next_place(self) -> None:
-        """Pick somewhere new to fly to: with room to stop in, more than 2 m away, and with a way to it."""
+    LOOK_AGAIN = 3.0  # s: with nowhere to go, how long it stays where it is before it looks for somewhere again
+
+    def _set_off(self) -> None:
+        """On to the next place. If there is none to be found, stay here for now, and look again in a while."""
+        self._waiting_since = None if self._next_place() else self.env.steps * self.env.dt
+
+    def _next_place(self) -> bool:
+        """Pick somewhere new to fly to: with room to stop in, more than 2 m away, and with a way to it.
+
+        False if there is nowhere: a room can be filled up with things while the drone is at work in it.
+        """
         nav = self.navigator
         width, depth, height = self.env.world.size
         here = nav.position()
@@ -490,8 +506,8 @@ class Rounds:
                 float(self.rng.uniform(0.8, min(2.4, height - 0.8))),
             )
             if math.dist(place, here) > 2.0 and self._roomy(place) and nav.go_to(place):
-                return
-        raise RuntimeError("found nowhere in this room to fly to")
+                return True
+        return False
 
     def update(self) -> str:
         """Decide what the drone should be doing now, and move its waypoint. Returns ``state``."""
@@ -504,9 +520,12 @@ class Rounds:
                 self.stops.append({"left": now, "battery": r.battery, "down": None, "up": None, "charged": False, "tries": 0})
                 nav.go_to(self.above)
                 self.state = "returning"
+            elif self._waiting_since is not None:
+                if now < self._waiting_since or now - self._waiting_since > self.LOOK_AGAIN:
+                    self._set_off()
             elif nav.arrived and speed < 0.2:
                 self.visits += 1
-                self._next_place()
+                self._set_off()
         elif self.state == "returning":
             nav.update()
             if nav.arrived:
@@ -523,7 +542,7 @@ class Rounds:
             if r.battery >= 0.999:  # full: back to work
                 stop["up"], stop["charged"] = now, True
                 env.set_landing(None)
-                self._next_place()
+                self._set_off()
                 self.state = "working"
             elif now - self._since > self.patience:  # it is not charging (it missed the station?): go round again
                 env.set_landing(None)

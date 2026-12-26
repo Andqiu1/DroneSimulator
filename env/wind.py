@@ -5,7 +5,8 @@ nothing. The physics computes drag from the drone's speed relative to the air,
 so wind is simply air that moves.
 
 ``DroneEnv.set_wind_strength(4)`` gives every episode a steady wind of up to
-4 m/s from a random direction, with gusts 30% as strong. Training raises that
+4 m/s from a random direction, with gusts 30% as strong along each of the
+three axes (so about half as strong, taken all together). Training raises that
 number gradually (``train.py --max-wind 4``).
 
 Gusts are an Ornstein-Uhlenbeck process: random, but smooth in time, and
@@ -24,7 +25,7 @@ import numpy as np
 @dataclass(frozen=True)
 class WindConfig:
     steady: tuple[float, float, float] = (0.0, 0.0, 0.0)  # m/s, world frame
-    turbulence: float = 0.0  # RMS gust speed, m/s
+    turbulence: float = 0.0  # RMS gust speed along each axis, m/s (all three together: 1.7 times this)
     torque_turbulence: float = 0.0  # RMS disturbance torque, N*m
     gust_time: float = 1.5  # s, how long a gust lasts
 

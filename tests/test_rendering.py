@@ -14,7 +14,7 @@ import play_manual
 from env import terrain
 from env.camera import Camera
 from env.drone_env import DroneEnv, EnvConfig
-from env.rendering import CHASE, FEED, FPV, PANEL_W, ROOM, VIEW_H, VIEW_W, Renderer, fitting_scale, paint_order
+from env.rendering import CHASE, FEED, FPV, PANEL_W, ROOM, VIEW_H, VIEW_W, Helper, Renderer, fitting_scale, paint_order
 
 
 def _picture(renderer) -> np.ndarray:
@@ -457,6 +457,47 @@ def test_only_what_is_off_the_floor_has_a_shadow_on_the_floor():
     env.close()
 
 
+def test_the_window_never_waits_for_the_helper_however_big_the_job(game):
+    """The freeze this guards against: the helper is sending a big picture back, the window is sending it a big
+    job, and each waits for the other to take what it is sending. Nothing here may wait on the line at all."""
+    import time
+
+    from env.rotations import quat_to_matrix
+
+    renderer = Renderer(game.env, window=False)  # (only to borrow a view and a camera shot from)
+    renderer.view_mode = CHASE
+    helper = Helper(game.env.dyn.airframe.com)
+    try:
+        assert _wait_for(lambda: helper.ready)
+        proj = renderer._make_projection()
+        dyn = game.env.dyn
+        view = (proj.eye, proj.basis, proj.focal, proj.near, proj.cx, proj.cy, proj.smooth, proj.surface.get_size())
+        job = (view, np.array(quat_to_matrix(dyn.quat)).reshape(3, 3), tuple(dyn.position), tuple(dyn.n), dyn.time)
+        assert helper.ask("drone", 0, "the drone", job)
+        time.sleep(1.5)  # by now the helper has made the picture (a few hundred thousand bytes) and sent it back
+        _, room, lens, basis, waypoint = renderer._camera_shot()
+        params = renderer._fine_camera().params
+        for count in (150, 400, 2000):  # rooms far bigger than any course: jobs of 7,000 to 96,000 bytes
+            many = np.tile(np.array([[1.0, 1.0, 0.0, 1.2, 1.2, 0.5]]), (count, 1))
+            began = time.perf_counter()
+            assert helper.ask("feed", count, count, (params, (many, room, lens, basis, waypoint)))
+            assert time.perf_counter() - began < 0.5, f"asking with {count} boxes took {time.perf_counter() - began:.2f} s"
+        # ... and every one of them is answered.
+        assert _wait_for(lambda: helper.answer("drone", 0) is not None)
+        assert helper.answer("drone", 0) == ("the drone", renderer._model.sprite(*job))
+        for count in (150, 400, 2000):
+            assert _wait_for(lambda: helper.answer("feed", count) is not None), count
+            tag, picture = helper.answer("feed", count)
+            assert tag == count and len(picture) == FEED * FEED * 3
+        assert not helper._asked
+    finally:
+        process = helper._process
+        began = time.perf_counter()
+        helper.close()
+        renderer.close()
+    assert process.poll() is not None and time.perf_counter() - began < 4.0  # it went when it was told to
+
+
 def test_without_a_helper_the_window_paints_everything_itself(game, monkeypatch):
     import env.rendering as rendering
 
@@ -629,3 +670,132 @@ def test_boxes_surveyed_all_at_once_land_where_each_would_alone(game):
             seen += 1
     assert seen >= 3
     renderer.close()
+
+
+def test_closing_one_renderer_leaves_the_others_working():
+    """They share pygame's fonts: shutting those down under a renderer that is still open would break it."""
+    first, second = DroneEnv(EnvConfig(landing=True)), DroneEnv(EnvConfig(landing=True))
+    first.reset(seed=1)
+    second.reset(seed=2)
+    one, other = Renderer(first, window=False), Renderer(second, window=False)
+    one.draw(hud=("one",))
+    other.draw(hud=("other",))
+    one.close()
+    one.close()  # (twice is once)
+    other.draw(hud=("words it has not written before",), banner="STILL HERE")
+    assert _picture(other).any()
+    other.close()
+    again = Renderer(first, window=False)  # and after the last one has closed, a new one starts afresh
+    again.draw(hud=("back again",))
+    again.close()
+    first.close()
+    second.close()
+
+
+@pytest.mark.parametrize("view", [CHASE, FPV, ROOM])
+@pytest.mark.parametrize("scale", [1.0, 1.5])
+def test_the_big_message_is_never_written_over_the_lines_at_the_top_left(view, scale):
+    """With the autopilot flying there are up to seven lines of words there, and the message used to go through them."""
+    env = DroneEnv(EnvConfig(landing=True))
+    env.reset(seed=4)
+    renderer = Renderer(env, window=False, scale=scale)
+    renderer.view_mode = view
+    lines = [
+        "AUTOPILOT: flies the easy way", "FLYING   third person", "course 12345 (everything)",
+        "AUTOPILOT (any flight key takes over)", "SENSORS ONLY: no map, no planner, just which way the pad is  (I)",
+        "no way found yet: looking again", "feeling its way: going round to the left of it",
+    ]  # fmt: skip
+    for count in (3, 5, 6, 7):
+        renderer.draw(hud=lines[:count])
+        plain = _picture(renderer)[:, : renderer.view_w].copy()
+        renderer.draw(hud=lines[:count], banner="DELIVERED  +250", note="soft landing 50    on target 50    quick 50")
+        written = (_picture(renderer)[:, : renderer.view_w] != plain).any(axis=2)
+        rows = np.flatnonzero(written.any(axis=1))
+        assert len(rows) > 20  # the message is there...
+        last_line = renderer.u(10) + renderer.u(19) * (count - 1) + renderer.font.get_height()
+        left = np.flatnonzero(written.any(axis=0)).min()
+        clear_of_words = rows.min() >= last_line or left > renderer.u(12) + max(renderer.font.size(line)[0] for line in lines[:count])
+        assert clear_of_words, (view, scale, count, rows.min(), last_line)  # ... and not on top of the lines
+        assert rows.max() < renderer.view_h // 2 - renderer.u(40)  # nor down among the speed and height boxes
+    renderer.close()
+    env.close()
+
+
+def test_a_long_line_is_carried_on_below_instead_of_running_under_the_close_up():
+    env = DroneEnv(EnvConfig(landing=True))
+    env.reset(seed=4)
+    for scale in (1.0, 1.5, 2.0):
+        renderer = Renderer(env, window=False, scale=scale)
+        renderer.view_mode = ROOM
+        long = "EXPLORING (GAVE UP: no way it can check with its camera): 1234 cubes mapped, 45% of the room seen, 12 plans"
+        two = "mission 7 (everything: 43 boxes, up to 5.0 m tall)   path 17.5 m, 16.9 m to go"
+        room = renderer.view_w - renderer.u(250) - renderer.u(22)
+        folded = renderer._folded(["short", long, two], room)
+        assert folded[0] == "short" and len(folded) >= 5
+        assert all(renderer.font.size(line)[0] <= room for line in folded)
+        assert " ".join(" ".join(folded).split()) == " ".join(f"short {long} {two}".split())  # not a word lost
+        assert folded[-2].rstrip().endswith("tall)") and folded[-1].strip().startswith("path")  # (cut between two remarks)
+        assert renderer._folded(["x" * 400], room) == ["x" * 400]  # one endless word is left alone (and does not hang)
+        # Nothing is written where the close-up is.
+        renderer.draw()
+        plain = _picture(renderer).copy()
+        renderer.draw(hud=["short", long, two])
+        changed = (_picture(renderer) != plain).any(axis=2)
+        box = renderer.inset.get_abs_offset()
+        size = renderer.inset.get_size()
+        assert not changed[box[1] : box[1] + size[1], box[0] : box[0] + size[0]].any()
+        assert changed[:, : renderer.view_w].any()
+        renderer.close()
+    env.close()
+
+
+class _FailingHelper:
+    """A helper that has started, takes every job, and cannot make any picture."""
+
+    ready = True
+
+    def __init__(self):
+        self.tags = {}
+
+    def ask(self, kind, slot, tag, payload):
+        self.tags[(kind, slot)] = tag
+        return True
+
+    def answer(self, kind, slot):
+        return (self.tags[(kind, slot)], False) if (kind, slot) in self.tags else None
+
+    def close(self):
+        pass
+
+
+@pytest.mark.parametrize("view", [CHASE, ROOM])
+def test_a_picture_the_helper_cannot_make_is_painted_by_the_window_itself(view):
+    """It used to be taken for "the drone is out of sight", and the drone vanished."""
+    env = DroneEnv(EnvConfig(landing=True))
+    env.reset(seed=4)
+    pictures = []
+    for helper in (None, _FailingHelper()):
+        renderer = Renderer(env, window=False)
+        renderer.view_mode = view
+        renderer._helper = helper
+        for _ in range(4):
+            renderer.draw()
+        pictures.append(_picture(renderer)[:, :VIEW_W].copy())
+        renderer._helper = None
+        renderer.close()
+    assert (pictures[0] == pictures[1]).all()
+    env.close()
+
+
+def test_a_helper_closed_before_it_has_started_leaves_nothing_behind():
+    """Its receiving thread used to wait for ever for a helper that would never ring in."""
+    import threading
+
+    before = threading.active_count()
+    for _ in range(3):
+        helper = Helper((0.0, 0.0, 0.0))
+        helper.close()
+        helper.close()
+        assert not helper.ready and helper._process.poll() is not None
+    assert _wait_for(lambda: threading.active_count() <= before, seconds=10.0)
+

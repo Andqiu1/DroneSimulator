@@ -1362,3 +1362,17 @@ def test_a_box_out_of_reach_changes_nothing_about_standing_and_flying():
             states.append((*env.dyn.position, *env.dyn.velocity, *env.dyn.quat))
         flights.append(states)
     assert flights[0] == flights[1]  # exactly, not just nearly
+
+
+def test_a_throttle_that_is_not_a_number_is_left_as_it_was(env):
+    """A network gone wrong can say "not a number". The reward used to become not-a-number too, for two steps."""
+    env.reset(seed=0)
+    env.step(np.array([0.6, 0.5, 0.4, 0.3], dtype=np.float32))
+    was = list(env.dyn.cmd)
+    for action in ([np.nan, 0.2, np.nan, 0.9], [np.nan] * 4, [np.inf, -np.inf, np.nan, 0.5]):
+        observation, reward, terminated, truncated, info = env.step(np.array(action, dtype=np.float32))
+        wanted = [old if math.isnan(new) else min(1.0, max(0.0, new)) for old, new in zip(was, action)]
+        assert env.dyn.cmd == pytest.approx(wanted)
+        assert math.isfinite(reward) and all(math.isfinite(v) for v in info["reward_terms"].values())
+        assert np.isfinite(observation["telemetry"]).all()
+        was = list(env.dyn.cmd)

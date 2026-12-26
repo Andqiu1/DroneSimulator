@@ -317,6 +317,28 @@ def test_r_while_flying_goes_back_to_the_pad_for_free():
     assert (game.env.dyn.x, game.env.dyn.y) == pytest.approx(game.home)
 
 
+def test_r_is_not_a_charging_station():
+    """R in mid-flight used to hand back a full battery: no need to charge, and a flat drone falling was saved."""
+    game = Game(seed=4, terrain="hills", obstacles=6)
+    kind = game.env.terrain_built
+    play(game, Controls(up=1), 0.8)
+    play(game, HANDS_OFF, 1.0)
+    game.env.dyn.charge = 0.4
+    game.pad_time = 50.0
+    game.respawn()
+    assert game.state == LANDED and game.drones == 3 and game.env.dyn.charge == pytest.approx(0.4, abs=0.01)
+    assert game.pad_time == 0.0  # the clock for a quick delivery starts again
+    assert game.env.terrain_built == kind == "hills"  # (the label at the top left used to change to "custom")
+    # Flat in the air, and R: back on the pad, still flat, and so lost.
+    play(game, Controls(up=1), 0.8)
+    game.env.dyn.charge = 0.0
+    game.respawn()
+    play(game, HANDS_OFF, 0.2)
+    assert game.state == CRASHED and game.drones == 2 and game.lost_to == "battery"
+    game.respawn()  # the next drone comes with a full one
+    assert game.state == LANDED and game.env.dyn.charge == 1.0
+
+
 # ---------------------------------------------------------------- the whole thing, driven by key presses
 @pytest.fixture()
 def app():
@@ -915,13 +937,27 @@ def test_the_game_can_be_started_mapping_the_room_for_itself(monkeypatch, capsys
 
 # ---------------------------------------------------------------- nothing but its senses, and which way the pad is
 def no_planning(monkeypatch):
-    """From here on, planning a path, or mapping the room for a planner, fails the test."""
+    """From here on, planning a path, or mapping the room for a planner, fails the test.
+
+    With one exception, which is not the autopilot's doing: before the game puts a pad anywhere it asks the
+    planner whether there is a way to it at all (``Game._can_get_to``). The autopilot is never told the answer.
+    """
+    import sys
+
     import controllers.navigator as navigator
     import env.pathfinder as pathfinder
     import env.perception_mapper as perception_mapper
 
-    def never(*args, **kwargs):
-        pytest.fail("kept to its senses, the autopilot has no planner and no map to plan on")
+    def guarded(real):
+        def method(*args, **kwargs):
+            frame = sys._getframe(1)
+            while frame is not None:
+                if frame.f_code.co_name == "_can_get_to":
+                    return real(*args, **kwargs)  # the game, choosing where a pad may go
+                frame = frame.f_back
+            pytest.fail("kept to its senses, the autopilot has no planner and no map to plan on")
+
+        return method
 
     for owner, names in (
         (pathfinder.Map, ("__init__", "of_world", "find_path", "_a_star", "clear_line")),
@@ -930,7 +966,20 @@ def no_planning(monkeypatch):
         (navigator.PathFollower, ("__init__", "update")),
     ):
         for name in names:
-            monkeypatch.setattr(owner, name, never)
+            monkeypatch.setattr(owner, name, guarded(getattr(owner, name)))
+
+
+def test_the_guard_against_planning_lets_the_game_place_its_pads_and_nothing_else(monkeypatch):
+    from env.pathfinder import Map
+
+    no_planning(monkeypatch)
+    game = Game(seed=2, terrain="pillars", obstacles=6, knows=SENSORS)  # (pads are placed: the planner is asked)
+    assert game._can_get_to(*game.pad)
+    with pytest.raises(pytest.fail.Exception):
+        Map.of_world(game.env.world)
+    with pytest.raises(pytest.fail.Exception):
+        game.set_knows(AWARE)
+        game.autopilot.plan()
 
 
 @pytest.mark.parametrize("style,seed", [("pillars", 2), ("walls", 3), ("hills", 1), ("mixed", 2), ("scatter", 1)])
@@ -1715,3 +1764,147 @@ def test_a_pad_on_a_roof_is_drawn_on_the_roof_in_every_view(app):
     x, y, ahead = spot._point((ON_IT[0] + 0.4, ON_IT[1], 1.0))  # on the pad's outer ring
     pixel = app.renderer.view.get_at((int(spot.cx + x * spot.focal / ahead), int(spot.cy - y * spot.focal / ahead)))
     assert pixel.g > pixel.r and pixel.g > pixel.b
+
+
+def test_only_keys_that_fly_take_the_controls_back_from_the_autopilot(app):
+    """The up and down arrows do nothing in flight, and used to switch the autopilot off all the same."""
+    from play_manual import FLIGHT_KEYS
+
+    press(app, pygame.K_f, frames=1)
+    release(app, pygame.K_f)
+    assert app.auto
+    for key in (pygame.K_UP, pygame.K_DOWN, pygame.K_v, pygame.K_p, pygame.K_c, pygame.K_h):
+        assert key not in FLIGHT_KEYS
+        press(app, key, frames=2)
+        release(app, key)
+        assert app.auto, pygame.key.name(key)
+    for key in FLIGHT_KEYS:
+        app.auto = True
+        press(app, key, frames=1)
+        release(app, key)
+        assert not app.auto, pygame.key.name(key)
+
+
+# ---------------------------------------------------------------- found by the audit
+@pytest.mark.parametrize("seed", [26, 139, 321])
+def test_every_pad_is_somewhere_the_planner_can_find_a_way_to(seed):
+    """Columns can stand too close together for the planner to pass between (it keeps half a metre from
+    everything). A pad on the far side left the autopilot standing on its pad for ever."""
+    from env.pathfinder import Map
+
+    game = Game(seed=seed, terrain="pillars", room="small", kinds=terrain.ALL_STYLES)
+    course = Map.of_world(game.env.world)
+    standing = game.env.dyn.rest_height
+    assert course.find_path((*game.home, standing), (*game.charger, AutoPilot.CRUISE)) is not None
+    for _ in range(6):
+        way = course.find_path((*game.home, game.home_height + standing), (*game.pad, game.pad_height + AutoPilot.CRUISE))
+        assert way is not None, (seed, game.home, game.pad)
+        game.home, game.home_height = game.pad, game.pad_height
+        game._choose_pad()
+
+
+def test_the_autopilot_delivers_where_the_first_pad_used_to_be_cut_off():
+    game = Game(seed=26, terrain="pillars", room="small", kinds=terrain.ALL_STYLES)
+    for _ in range(40):
+        autoplay(game, 1.0)
+        if game.deliveries:
+            break
+    assert game.deliveries >= 1
+
+
+@pytest.mark.parametrize("seed", [47, 274])
+def test_nothing_is_cleared_away_in_the_middle_of_a_game(seed):
+    """Where no floor was clear for the next pad, a site used to be levelled for it: boxes vanished after a delivery."""
+    game = Game(seed=seed, terrain="hills", room="small", kinds=terrain.ALL_STYLES)
+    room = game.env.world.obstacles.copy()
+    pads = []
+    for _ in range(8):
+        game.home, game.home_height = game.pad, game.pad_height
+        game._choose_pad()
+        pads.append((game.pad, game.pad_height))
+        assert np.array_equal(game.env.world.obstacles, room)
+        assert math.hypot(game.pad[0] - game.home[0], game.pad[1] - game.home[1]) >= 1.2  # still a flight away
+        assert game.pad_height > 0.0 or not game._blocked(*game.pad)  # and on clear floor (or up on a roof)
+    assert len(set(pads)) >= 2
+
+
+@pytest.mark.parametrize("room", ["big", "small"])
+def test_a_room_built_full_of_walls_still_has_a_charging_station(room):
+    """With 20 obstacles' worth of walls nowhere was clear, and the room was left with no station at all."""
+    from env.pathfinder import Map
+
+    for seed in range(4):
+        game = Game(seed, 20, terrain="walls", room=room, kinds=terrain.ALL_STYLES)
+        assert game.charger is not None, seed
+        assert not game._blocked(*game.charger)  # clear floor (cleared, if it had to be)
+        for (x, y), height in ((game.home, game.home_height), (game.pad, game.pad_height)):
+            assert abs(game.env.world.top_under(x, y, height + 0.2) - height) < 0.06  # no pad left in mid-air
+            assert math.hypot(x - game.charger[0], y - game.charger[1]) >= 2 * PAD_RADIUS + 0.5
+    game = Game(12, 8, terrain="walls", room="small", kinds=terrain.ALL_STYLES)
+    assert game.charger is not None
+
+
+def test_kept_to_its_senses_it_still_knows_where_it_is_after_someone_else_has_flown():
+    """Its dead reckoning used to stop while the pilot had the controls: handed them back, it believed it was
+    still where it had been, metres away, and flew by a memory of the room that no longer fitted."""
+    game = Game(seed=5, obstacles=0, knows=SENSORS)
+    pilot = game.autopilot
+    start = np.array(game.env.dyn.position)
+
+    def out_by():
+        return float(np.linalg.norm(pilot.finder.position - (np.array(game.env.dyn.position) - start)))
+
+    autoplay(game, 3.0)
+    finder, sketch = pilot.finder, pilot.mapper
+    assert out_by() < 0.2
+    was = np.array(game.env.dyn.position)
+    play(game, Controls(forward=1.0), 1.5)  # the pilot takes over, and flies somewhere else
+    play(game, HANDS_OFF, 1.5)
+    assert game.state == FLYING and np.linalg.norm(np.array(game.env.dyn.position) - was) > 1.5
+    game.update(pilot.controls())  # the autopilot has it again
+    assert pilot.finder is finder and pilot.mapper is sketch  # with what it remembered of the room...
+    assert out_by() < 0.35  # ...and knowing where in it the drone is now
+    autoplay(game, 1.0)
+    # The same when it is allowed to know everything for a while, and then kept to its senses again.
+    game.set_knows(AWARE)
+    was = np.array(game.env.dyn.position)
+    for _ in range(150):
+        game.update(pilot.controls())
+        if game.state != FLYING:
+            break
+    game.set_knows(SENSORS)
+    game.update(pilot.controls())
+    assert pilot.finder is finder and out_by() < 0.4
+
+
+def test_stood_back_on_its_pad_the_path_starts_from_the_pad():
+    """With R pressed on the ground somewhere else, the yellow line still led from where the drone had been."""
+    game = Game(seed=1, obstacles=0)
+    pilot = game.autopilot
+
+    def fly(controls, seconds):  # by hand, with the path shown (P): the window keeps it up to date every tick
+        for _ in range(int(seconds * 60)):
+            pilot.refresh()
+            game.update(controls)
+
+    fly(Controls(up=1.0), 1.0)
+    fly(Controls(forward=1.0), 1.2)
+    fly(Controls(up=-1.0), 6.0)
+    assert game.state == LANDED and math.dist((game.env.dyn.x, game.env.dyn.y), game.home) > 1.0
+    pilot.refresh()
+    assert math.dist(pilot.path[0][:2], (game.env.dyn.x, game.env.dyn.y)) < 0.3  # from where it came down
+    game.respawn()
+    pilot.refresh()
+    assert math.dist(pilot.path[0][:2], game.home) < 0.3  # and from the pad, once it is back on it
+
+
+def test_kept_to_its_senses_the_sketch_of_one_room_is_not_shown_in_the_next():
+    game = Game(seed=5, obstacles=4, knows=SENSORS)
+    pilot = game.autopilot
+    autoplay(game, 3.0)
+    sketch = pilot.mapper
+    assert sketch is not None and game.state == FLYING
+    game.new_game()
+    assert pilot.mapper is None and pilot.path == []  # nothing of the last room, until it has looked at this one
+    game.update(pilot.controls())
+    assert pilot.mapper is not None and pilot.mapper is not sketch

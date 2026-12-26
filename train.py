@@ -15,7 +15,8 @@
     python train.py --run-name steady --resume checkpoints/look_latest.zip --start-noise 0.05 --lr 0.0001 --turning 0.5 \
                     --spawn-radius 1.5 --spawn-speed 2.0 --terrain any --max-wind 4 --timesteps 2500000
     python teach.py --student checkpoints/steady_latest.zip --run-name taught
-    python teach.py --lesson landing --student checkpoints/taught_latest.zip --run-name land
+    python teach.py --lesson landing --student checkpoints/taught2_latest.zip --run-name land --rounds 6
+    (each of those two was followed by more runs of teach.py: the README's "Teaching" section has every command)
 
 Without --run-name the run is called "hover", and overwrites checkpoints/hover_latest.zip.
 
@@ -243,8 +244,13 @@ def sliding_rate(start: float, end: float, already: list[int], timesteps: int):
     return learning_rate
 
 
-def load_to_resume(path: str, venv, learning_rate) -> PPO:
+def load_to_resume(path: str, venv, learning_rate, seed: int | None = None) -> PPO:
     """Load a saved network to carry on training it.
+
+    ``seed``: the seed for this run. (A saved network remembers the seed it was
+    first made with, and loading it seeds everything with that one again,
+    simulators included. So without this, ``--seed`` would do nothing to a run
+    that carries on from a saved network.)
 
     A network saved before an input was added to the telemetry (the "which way
     to face" pair, say) has too few inputs for today's simulator. It is given
@@ -254,7 +260,8 @@ def load_to_resume(path: str, venv, learning_rate) -> PPO:
     saved = PPO.load(path, device="cpu")
     had, has = saved.observation_space["telemetry"].shape[0], venv.observation_space["telemetry"].shape[0]
     if had == has:
-        return PPO.load(path, env=venv, device="cpu", custom_objects=dict(learning_rate=learning_rate))
+        model = PPO.load(path, env=venv, device="cpu", custom_objects=dict(learning_rate=learning_rate))
+        return _seeded(model, seed)
     print(f"{path} takes {had} telemetry numbers and the simulator now gives {has}: widening its first layer.")
     model = PPO(
         "MultiInputPolicy", venv, policy_kwargs=saved.policy_kwargs, learning_rate=learning_rate,
@@ -271,6 +278,14 @@ def load_to_resume(path: str, venv, learning_rate) -> PPO:
             weights[name] = wider
     model.policy.load_state_dict(weights)
     model.num_timesteps = saved.num_timesteps
+    return _seeded(model, seed)
+
+
+def _seeded(model: PPO, seed: int | None) -> PPO:
+    """Seed a loaded network, and the simulators it will fly in, for this run."""
+    if seed is not None:
+        model.seed = seed
+        model.set_random_seed(seed)
     return model
 
 
@@ -359,7 +374,7 @@ def main() -> None:
     learning_rate = sliding_rate(args.lr, args.final_lr, already, args.timesteps)
 
     if args.resume:
-        model = load_to_resume(args.resume, venv, learning_rate)
+        model = load_to_resume(args.resume, venv, learning_rate, args.seed)
         already[0] = model.num_timesteps
     else:
         model = PPO(
