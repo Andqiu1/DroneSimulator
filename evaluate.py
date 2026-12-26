@@ -745,7 +745,7 @@ def score_missions(
 def watch(
     pilots, seed: int | None, max_frames: int, screenshot: str, mission: str = "", explore: bool = False, wind: float = 0.0,
     land: bool = False, charging: bool = False, style: str = "any", drain: float = ROUNDS_DRAIN, aware: bool = False,
-    room: str = "small", anywhere: bool = False,
+    room: str = "small", anywhere: bool = False, scale: float | None = None,
 ) -> None:  # fmt: skip
     """Watch the pilots fly. ``mission``: a kind of course to cross. ``land``: landings on a charging station.
 
@@ -779,7 +779,7 @@ def watch(
     elif land:
         target, station = start_landing(env, course)
     observation, _ = (env.observe(), None) if mission or rounds or land else env.reset(seed=seed)
-    renderer = Renderer(env, title="Quadcopter simulator - evaluation")
+    renderer = Renderer(env, title="Quadcopter simulator - evaluation", scale=scale)
     if navigator:
         renderer.path, renderer.mapper = navigator.path, navigator.mapper
     current = 0
@@ -825,6 +825,8 @@ def watch(
                         navigator.course.block_box(*box)
                 elif event.key == pygame.K_c:
                     renderer.show_frustum = not renderer.show_frustum
+                elif event.key == pygame.K_x:  # the panel's camera picture: sharp, or the 32 x 32 the drone is given
+                    renderer.sharp_camera = not renderer.sharp_camera
                 elif event.key == pygame.K_v:
                     renderer.next_view()  # room -> third person -> first person -> room
         keys = pygame.key.get_pressed()
@@ -926,9 +928,10 @@ def watch(
             hud.append(line)
             renderer.charger = None if env.charger is None else (*env.charger, CHARGER_RADIUS)
         footer = (
-            "SPACE knock   G gust   O obstacle   P swap pilot   R new episode   V view   Q/E orbit   C camera   ESC quit"
+            "SPACE knock   G gust   O obstacle   P swap pilot   R new episode   ESC quit"
             + ("   N next course" if mission or rounds else "")
             + ("   L land / take off   N next" if land else ""),
+            "V view   Q/E orbit   C what the camera sees   X the camera's own 32 x 32 picture",
         )
         banner = None
         if env.crash:
@@ -1007,6 +1010,10 @@ def main() -> None:
     )  # fmt: skip
     parser.add_argument("--max-frames", type=int, default=0, help="quit after this many frames (for testing)")
     parser.add_argument("--screenshot", default="", help="save the last frame to this file")
+    parser.add_argument(
+        "--scale", type=float, default=None,
+        help="how big to draw the window: pixels per layout unit (1 is 1240 x 680). Left out: the display's own scale",
+    )  # fmt: skip
     args = parser.parse_args()
     if not args.model and not args.pid:
         parser.error("give a trained model (.zip), or --pid to fly the classical controller")
@@ -1054,7 +1061,7 @@ def main() -> None:
         watch(
             pilots, args.seed, args.max_frames, args.screenshot, args.terrain if args.mission else "", args.explore, args.wind,
             land=args.land, charging=args.charging, style=args.terrain, drain=drain, aware=args.aware,
-            room=args.room, anywhere=args.anywhere,
+            room=args.room, anywhere=args.anywhere, scale=args.scale,
         )  # fmt: skip
 
 

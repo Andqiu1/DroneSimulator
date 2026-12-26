@@ -45,6 +45,9 @@ falls.
     N            new game on the next course
     K            knock the drone (a shove and a spin)
     C            show what the camera can see       H  hide / show the key list       ESC  quit
+    X            the camera picture on the panel: sharp (128 x 128), or the drone's own 32 x 32
+
+`--scale 2` draws the window twice as big (1 is 1240 x 680; left out, the display's own scale).
 
 In both modes the flight controller does the stabilising: you never have to
 balance the drone yourself. To find out what that is like, start the game with
@@ -146,8 +149,9 @@ CRASH_REASONS = {
 }
 HELP = (
     "MOUSE turn   W/S forward/back   A/D left/right   SPACE up   SHIFT down   Q/E turn   M free the mouse",
-    "V first/third person   B room view   1 easy  2 sport   R back to pad   N next course   K knock   C camera",
-    f"F autopilot   I what it knows (everything / own map / sensors only)   P show the path   H hide these lines   yellow pad: recharge in {CHARGE_SECONDS:.0f} s",
+    "V first/third person   B room view   1 easy  2 sport   R back to pad   N next course   K knock",
+    "F autopilot   I what it knows (everything / own map / sensors only)   P show the path   H hide these lines",
+    f"C what the camera sees   X the camera's own 32 x 32 picture   yellow pad: recharge in {CHARGE_SECONDS:.0f} s",
 )
 FLIGHT_KEYS = (
     pygame.K_w, pygame.K_s, pygame.K_a, pygame.K_d, pygame.K_SPACE, pygame.K_LSHIFT, pygame.K_RSHIFT,
@@ -1094,13 +1098,20 @@ class App:
     """The window: reads the keyboard and mouse, runs the game, draws it."""
 
     def __init__(
-        self, game: Game, view: str = CHASE, window: bool = True, demo: bool = False, mouse_turn: float = MOUSE_TURN
+        self,
+        game: Game,
+        view: str = CHASE,
+        window: bool = True,
+        demo: bool = False,
+        mouse_turn: float = MOUSE_TURN,
+        scale: float | None = None,
     ):
+        """``scale``: how big to draw (pixels per unit of layout). Left out, the window is made to suit the screen."""
         self.game = game
         self.demo = demo  # the computer flies, and cannot be interrupted
         self.auto = demo  # the autopilot is flying (F)
         self.show_path = demo  # draw the planned path to the pad (P)
-        self.renderer = Renderer(game.env, window=window, title="Quadcopter simulator - fly it yourself")
+        self.renderer = Renderer(game.env, window=window, title="Quadcopter simulator - fly it yourself", scale=scale)
         self.renderer.view_mode = view
         self.renderer.show_hud = True
         self.renderer.show_waypoint = False  # the landing pad is the target here, not a ball in the air
@@ -1146,7 +1157,10 @@ class App:
             if self._skip_motion:
                 self._skip_motion = False
             else:
-                self.mouse_dx += max(-150, min(150, event.rel[0]))
+                # A caught mouse reports how far the hand moved. A free one (dragging) reports how far the pointer
+                # moved, which on a display set to 150% is one and a half times as many pixels: allow for that.
+                moved = event.rel[0] if self.mouse_look else event.rel[0] / self.renderer.system_scale
+                self.mouse_dx += max(-150, min(150, moved))
         elif event.type == pygame.KEYDOWN:
             self.held.add(event.key)
             if event.key == pygame.K_ESCAPE:
@@ -1176,6 +1190,8 @@ class App:
                 self.show_path = not self.show_path
             elif event.key == pygame.K_c:
                 renderer.show_frustum = not renderer.show_frustum
+            elif event.key == pygame.K_x:  # the panel's camera picture: sharp, or the 32 x 32 the drone itself is given
+                renderer.sharp_camera = not renderer.sharp_camera
             elif event.key == pygame.K_h:
                 self.show_help = not self.show_help
 
@@ -1261,6 +1277,10 @@ def main() -> None:
     )  # fmt: skip
     parser.add_argument("--no-noise", action="store_true", help="perfect sensors")
     parser.add_argument("--mouse", type=float, default=MOUSE_TURN, help="degrees of turn per pixel of mouse movement")
+    parser.add_argument(
+        "--scale", type=float, default=None,
+        help="how big to draw: 1 = a 1240 x 680 window, 2 = twice that each way (default: the display's own scale)",
+    )  # fmt: skip
     parser.add_argument("--demo", action="store_true", help="the computer flies: it plans a path and follows it")
     parser.add_argument(
         "--knows", choices=sorted(KNOWS_WORDS), default="everything",
@@ -1276,7 +1296,8 @@ def main() -> None:
         args.seed, args.obstacles, not args.no_noise, args.mode.upper(), args.drones, args.terrain, args.drain,
         knows=KNOWS_WORDS[args.knows], room=args.room, kinds=terrain.ALL_STYLES,
     )  # fmt: skip
-    app = App(game, {"third": CHASE, "first": FPV, "room": ROOM}[args.view], demo=args.demo, mouse_turn=args.mouse)
+    view = {"third": CHASE, "first": FPV, "room": ROOM}[args.view]
+    app = App(game, view, demo=args.demo, mouse_turn=args.mouse, scale=args.scale)
 
     tick = game.env.dt  # one tick of the game: 1/60 s
     headless = os.environ.get("SDL_VIDEODRIVER") == "dummy"  # no real window (tests): exactly one tick per frame

@@ -89,13 +89,30 @@ class Camera:
         noise_std: float = 0.0,
     ) -> np.ndarray:
         """Take a picture. Returns ``(n, n, 3)`` uint8."""
-        p = self.params
-        n = p.resolution
+        n = self.params.resolution
         origin = np.asarray(position, dtype=np.float64)
         directions = self.rays @ basis
         dist, kind = world.raycast(origin, directions, target)
         self.last_depth = dist.reshape(n, n)
+        return self.develop(origin, directions, dist, kind, rng, noise_std).reshape(n, n, 3)
 
+    def develop(
+        self,
+        origin: np.ndarray,
+        directions: np.ndarray,
+        dist: np.ndarray,
+        kind: np.ndarray,
+        rng: np.random.Generator | None = None,
+        noise_std: float = 0.0,
+    ) -> np.ndarray:
+        """Turn what each ray hit into its pixel: ``(rays, 3)`` uint8.
+
+        ``dist`` is how far each ray went and ``kind`` what it met there. This
+        is the second half of ``render``, on its own so that a picture can be
+        made from rays that were cast some other way (the game's panel shows a
+        sharper picture, and casts its rays a quicker way: ``env/rendering.py``).
+        """
+        p = self.params
         # Floor tiles: alternate two shades so the floor has visible texture.
         colour = kind.astype(np.intp)
         floor = kind == FLOOR
@@ -110,7 +127,7 @@ class Camera:
         pixels = _PALETTE[colour] * (255.0 * brightness[:, None])
         if rng is not None and noise_std > 0.0:
             pixels += noise_std * rng.standard_normal(pixels.shape, dtype=np.float32) * seen[:, None]
-        return np.clip(pixels, 0.0, 255.0).astype(np.uint8).reshape(n, n, 3)
+        return np.clip(pixels, 0.0, 255.0).astype(np.uint8)
 
     def decode(self, image: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         """Read a picture back into ``(distance, kind)`` per pixel.

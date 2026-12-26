@@ -1,0 +1,148 @@
+# Materials for quadcopter.obj. Kd: colour. Ks, Ns: how shiny. Ke: glows (a light). d: 1 = solid.
+
+newmtl shell_white
+Kd 0.860 0.880 0.910
+Ks 0.300 0.300 0.300
+Ns 48.0
+d 1.000
+
+newmtl shell_dark
+Kd 0.170 0.180 0.220
+Ks 0.220 0.220 0.220
+Ns 32.0
+d 1.000
+
+newmtl accent
+Kd 0.980 0.760 0.100
+Ks 0.300 0.300 0.300
+Ns 40.0
+d 1.000
+
+newmtl visor
+Kd 0.050 0.060 0.090
+Ks 0.900 0.900 0.900
+Ns 140.0
+d 1.000
+
+newmtl carbon
+Kd 0.130 0.140 0.170
+Ks 0.300 0.300 0.300
+Ns 30.0
+d 1.000
+
+newmtl gear
+Kd 0.460 0.490 0.550
+Ks 0.250 0.250 0.250
+Ns 30.0
+d 1.000
+
+newmtl rubber
+Kd 0.070 0.070 0.080
+Ks 0.050 0.050 0.050
+Ns 8.0
+d 1.000
+
+newmtl aluminium
+Kd 0.700 0.720 0.770
+Ks 0.850 0.850 0.850
+Ns 110.0
+d 1.000
+
+newmtl motor_top
+Kd 0.300 0.310 0.350
+Ks 0.600 0.600 0.600
+Ns 80.0
+d 1.000
+
+newmtl copper
+Kd 0.800 0.440 0.200
+Ks 0.500 0.500 0.500
+Ns 50.0
+d 1.000
+
+newmtl prop_black
+Kd 0.090 0.090 0.110
+Ks 0.450 0.450 0.450
+Ns 60.0
+d 1.000
+
+newmtl prop_tip_front
+Kd 0.980 0.760 0.100
+Ks 0.400 0.400 0.400
+Ns 60.0
+d 1.000
+
+newmtl prop_tip_rear
+Kd 0.800 0.860 0.950
+Ks 0.400 0.400 0.400
+Ns 60.0
+d 1.000
+
+newmtl blur_front
+Kd 1.000 0.800 0.160
+Ks 0.000 0.000 0.000
+Ns 10.0
+d 0.500
+
+newmtl blur_rear
+Kd 0.800 0.900 1.000
+Ks 0.000 0.000 0.000
+Ns 10.0
+d 0.420
+
+newmtl blur_inner
+Kd 0.620 0.680 0.800
+Ks 0.000 0.000 0.000
+Ns 10.0
+d 0.100
+
+newmtl blur_blade
+Kd 0.050 0.050 0.070
+Ks 0.000 0.000 0.000
+Ns 10.0
+d 0.260
+
+newmtl battery
+Kd 0.120 0.130 0.160
+Ks 0.200 0.200 0.200
+Ns 24.0
+d 1.000
+
+newmtl battery_label
+Kd 0.930 0.720 0.250
+Ks 0.200 0.200 0.200
+Ns 24.0
+d 1.000
+
+newmtl camera_body
+Kd 0.110 0.120 0.140
+Ks 0.350 0.350 0.350
+Ns 40.0
+d 1.000
+
+newmtl lens_glass
+Kd 0.040 0.070 0.160
+Ks 1.000 1.000 1.000
+Ns 220.0
+d 1.000
+
+newmtl led_white
+Kd 1.000 1.000 1.000
+Ks 0.000 0.000 0.000
+Ns 10.0
+Ke 1.000 0.970 0.860
+d 1.000
+
+newmtl led_red
+Kd 1.000 0.200 0.150
+Ks 0.000 0.000 0.000
+Ns 10.0
+Ke 1.000 0.160 0.120
+d 1.000
+
+newmtl led_green
+Kd 0.300 1.000 0.450
+Ks 0.000 0.000 0.000
+Ns 10.0
+Ke 0.250 1.000 0.420
+d 1.000

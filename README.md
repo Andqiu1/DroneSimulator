@@ -127,6 +127,12 @@ see [Training](#training-the-neural-network) for the lessons after it).
 .\.venv\Scripts\python.exe train.py --run-name mine --timesteps 3000000
 ```
 
+Look at the drone's 3D model by itself (drag to turn it round):
+
+```powershell
+.\.venv\Scripts\python.exe view_model.py
+```
+
 Run the tests:
 
 ```powershell
@@ -163,6 +169,7 @@ moves on to the next one.
 | `N` | New game on the next course |
 | `K` | Knock the drone: a shove and a spin |
 | `C` | Show what the camera can see |
+| `X` | The camera picture on the panel: sharp, or the drone's own 32 x 32 pixels |
 | `H` | Hide or show the key list |
 
 **The flight controller always does the stabilising.** You never have to
@@ -250,6 +257,28 @@ the drone turns, so "forward" is always into the screen.
 Both have a head-up display: a compass with a green marker for the pad, speed,
 height and climb rate.
 
+**The picture.** Three things keep it sharp:
+
+- The window is drawn at the display's own pixels. On a laptop set to 150%,
+  Windows would otherwise draw the window small and stretch it, which turns
+  every pixel into a smudge. The window is the size it always was; what has
+  changed is that all of its pixels are drawn. `--scale 2` draws everything
+  twice as big, and `--scale 1` is a 1240 x 680 window.
+- Every edge is smoothed (anti-aliased), so slanted lines are not staircases.
+  Far boxes are a little hazier than near ones, which helps to tell how far
+  away each is.
+- The drone is a real 3D model, read from a file: see [The drone](#the-drone).
+  The room view has a close-up of it in the corner.
+
+There is no graphics card behind any of this. Every pixel is worked out by the
+processor, in Python, which is why three more things are there to keep it at
+60 pictures a second: a second Python process paints the drone and takes the
+sharp camera picture on another core while the game carries on; in the room
+view the room and its boxes are painted once and kept; and if frames still
+come late, the faint grid lines lose their smoothing until there is time to
+spare again. What that comes to is measured at the end of
+[How it learned](#how-it-learned).
+
 **The mouse.** The game catches the mouse pointer when it starts. Sliding the
 mouse sideways turns the drone by 0.15° per pixel (`--mouse 0.3` doubles
 that). The flight controller does the turning, at up to about 140° per second,
@@ -266,7 +295,9 @@ commanded), the gyroscope, the accelerometer, a map of the room, flight data
 and the battery. Almost all of it is what the drone's own sensors report, which
 is all the drone itself knows. The exceptions are the obstacle outlines on the
 map and the thrust, power and current figures, which come straight from the
-simulator.
+simulator, and the camera picture: it is drawn at 128 x 128 pixels so that you
+can make out what the camera is looking at. That is for your eyes only. The
+drone gets a 32 x 32 picture, as it always has, and `X` shows you that one.
 
 **The autopilot** (`F`) uses the planner described under
 [Finding a path](#finding-a-path): it takes off, follows the yellow line round
@@ -277,7 +308,7 @@ for a full battery and goes back to work. In 20 six-minute games across all
 five kinds of course it made 1,174 deliveries and charged 60 times without
 losing a drone, and its battery never fell below 25%.
 
-![The autopilot taking off on course 10. The yellow line is its plan: through the window in the wall, to the pad](docs/game_autopilot.png)
+![The autopilot setting off on course 10. The yellow line is its plan to the pad](docs/game_autopilot.png)
 
 **What the autopilot knows** (`I`). It can be asked to fly at three levels,
 and `I` steps through them, in mid-flight if you like:
@@ -329,15 +360,17 @@ or `any`, the default), `--room small` (the practice room), `--obstacles 8` (how
 6 unless told otherwise, 1 for a real one), `--no-noise` (perfect sensors),
 `--demo` (the autopilot flies from the start), `--knows map` or
 `--knows sensors` (the autopilot starts out on its own map, or kept to its
-sensors and the pad's direction).
+sensors and the pad's direction), `--scale 2` (how big to draw the window: 1
+is 1240 x 680; left out, the display's own scale).
 
 On Windows, pressing `Shift` five times in a row brings up the "Sticky Keys"
 offer. Say no and switch that shortcut off (Settings, Accessibility, Keyboard),
 or descend with `Left Ctrl` instead.
 
 `evaluate.py` has its own keys: `Space` knock, `R` new episode, `N` next
-course, `V` next view, `Q` / `E` walk around the room, `C` camera, `P` swap
-pilot, `G` gust of wind, `O` drop a surprise obstacle.
+course, `V` next view, `Q` / `E` walk around the room, `C` camera, `X` the
+camera's own 32 x 32 picture, `P` swap pilot, `G` gust of wind, `O` drop a
+surprise obstacle. It takes `--scale` too.
 
 ## Courses from a seed
 
@@ -588,6 +621,7 @@ env/
   sensors.py       gyro, accelerometer, AHRS, optical flow, rangefinders, battery monitor
   drone_env.py     the Gymnasium environment: observations, reward, episode end
   factory.py       how the network's outputs become throttles
+  model.py         reads the drone's 3D model file, and works out which face is in front of which
   rendering.py     the 3D viewer (room, third person, first person) and instrument panel
 controllers/
   flight_controller.py   classical cascaded PID controller (the baseline)
@@ -597,13 +631,17 @@ controllers/
                          and the pad's direction (the game's "sensors only" level)
 models/
   custom_drone_net.py    the network's CNN + MLP "front end"
+assets/
+  quadcopter.obj   the drone's 3D model: what you see flying (a Wavefront OBJ file) ...
+  quadcopter.mtl   ... and its materials: colours, shine, glow, see-through
 play_manual.py     fly it yourself: the game
+view_model.py      look at the 3D model by itself, or at one of your own
 train.py           train a network by practice (PPO, reinforcement learning)
 teach.py           teach a network by showing it what a teacher does (imitation learning)
 evaluate.py        watch or score a pilot: hovering, missions, exploring, landing, working days
 plot_training.py   draw the learning curves from a training run
 checkpoints/       the supplied network (hover_latest.zip), and lessons/ with the network after each lesson
-tests/             checks on the physics, sensors, controller, game, terrain, planner and mapper
+tests/             checks on the physics, sensors, controller, game, terrain, planner, mapper, model and picture
 ```
 
 ## The drone
@@ -642,6 +680,48 @@ Weight distribution matters. The battery sits slightly behind centre and the
 camera hangs off the nose, so the centre of mass ends up 2.3 mm ahead of the
 frame's centre and 4 mm below it. To hover level the front motors have to run
 at 62.7% and the rear at 61.5%. With equal throttle the nose slowly drops.
+
+**What you see is a 3D model.** The drone on the screen is not drawn by the
+program out of boxes and circles. It is a model in a file,
+`assets/quadcopter.obj`, in the Wavefront OBJ format that every 3D program
+reads: 1,684 flat faces in 30 named parts (a canopy with a visor, four arms,
+four motors, propellers, a camera with its lens, a battery, landing skids,
+aerials, a GPS puck, lamps). `env/model.py` reads the file, and the viewer
+paints whatever is in it: lit from above, with smooth edges, a blur where a
+propeller is spinning, and a glow on the lamps (white at the front, red at the
+back, so you can tell which way it is facing).
+
+![The model: four views from view_model.py](docs/quadcopter_model.png)
+
+```powershell
+.\.venv\Scripts\python.exe view_model.py
+```
+
+shows it by itself: drag to turn it, roll the wheel to come closer, `Space`
+stops the propellers.
+
+The model is only what the drone looks like. What it weighs, where its motors
+are and how it flies all come from `env/airframe.py`, and the tests check that
+the two agree: the model's propellers sit on the airframe's rotors and are the
+right size, its feet are where the landing legs touch down, and its lens is
+where the camera looks out from, at the same 30° downward tilt.
+
+**Changing it, or using your own.** Open `assets/quadcopter.obj` in Blender
+(File, Import, Wavefront; set Forward to Y and Up to Z, which is how the file
+is laid out: x toward the nose, y to the drone's left, z up, in metres, with
+the middle of the frame at the origin). Change what you like and export it
+the same way, over the old file. Or point the viewer at any other OBJ file
+first: `view_model.py my_drone.obj`. Three things the game looks for:
+
+- Parts named `propeller_1` to `propeller_4` turn with the motors (the
+  numbers are the rotor numbers in the diagram above). Parts named
+  `propeller_blur_1` to `_4`, if there are any, are shown instead while a
+  propeller is spinning. A model with neither still works: nothing turns.
+- A material's colour is `Kd` in the `.mtl` file, its shine `Ks` and `Ns`.
+  `Ke` makes it glow whatever the light (a lamp), and `d` below 1 makes it
+  see-through (the blur).
+- Faces should be flat (they can have any number of corners). Ticking
+  "Triangulated Mesh" when you export from Blender makes sure of it.
 
 ## The physics
 
@@ -1971,22 +2051,35 @@ practice lessons (3, 3, 4, 4 and 2.5 million steps) took 81, 72, 94, 101 and
 three-quarter hours in all. Lesson 6, the taught one, took 42 minutes for its
 720,000 steps, and lesson 7 took 77 minutes for its 1.56 million.
 
-The game runs the physics 60 times a second. Without a window, on an idle
-laptop, flying and drawing one frame takes about 5 ms in the game. Watching
-the network with `evaluate.py` takes 5 ms a frame when it hovers, 6 ms on a
-planned path and 9 ms when it explores (the mapper and the planner run too).
-60 fps allows 16.7 ms. When the laptop is busy with something else these
-times double or treble.
+The game runs the physics 60 times a second, and 60 pictures a second allows
+16.7 ms for each. In a real window on this laptop (a 2560 x 1600 display set
+to 150%, so the window is 1860 x 1020 pixels), on the big room's course 301
+with the autopilot flying, and with the laptop rested and doing nothing else,
+flying and drawing one frame takes:
 
-In a real window the game has been timed once, early on, and most likely while
-a training run was also using the laptop: 14.6 ms in third person and 17.5 ms
-in first person, which is about 50 frames a second. That has not been repeated
-on an idle laptop. When a frame is late, the game runs the physics steps it
-missed before drawing the next one, so the drone always flies at real speed.
+| | Third person | First person | Room view |
+| --- | --- | --- | --- |
+| The sharp picture (now) | 9.6 ms | 7.8 ms | 8.9 ms |
+| The picture before it: blocky, drawn at 1240 x 680 and stretched | 7.1 ms | | 7.5 ms |
+
+That is 60 pictures a second in all three views. (The first row is the middle
+frame of 570; one frame in ten took longer than 11 to 13 ms.) The laptop
+slows down a good deal when it is warm or busy, and the same measurement in
+third person has then come out at 13 to 21 ms, which is 40 to 55 pictures a
+second. When a frame is late, the game runs the physics steps it missed
+before drawing the next one, so the drone always flies at real speed. If it
+bothers you, `--scale 1` draws less than half as many pixels.
+
+Without a window (the tests, and `--screenshot` with no display) there is no
+second process and nothing is kept from frame to frame, so that the same
+picture comes out every time, and a frame takes longer: 12 ms in the game in
+third person and 20 ms in the room view, and with `evaluate.py` flying the
+network 15 ms when it hovers, 18 ms on a planned path and 21 ms when it
+explores (the mapper and the planner run too). Training draws nothing at all.
 
 ## Tests
 
-`pytest` runs 760 checks (twenty to thirty-five minutes on a laptop, depending on
+`pytest` runs 834 checks (twenty to thirty-five minutes on a laptop, depending on
 what else it is doing). Some of what they pin down:
 
 - Free fall matches the textbook; a tumbling drone conserves angular momentum.
@@ -2028,6 +2121,22 @@ what else it is doing). Some of what they pin down:
   controller that cannot feel it is blown 60 cm off and takes three times as
   long. In still air, feeling for wind changes the flight by less than 2 cm.
 - A path mission through a doorway in a 4 m/s wind is flown without a crash.
+- The drone on the screen comes out of the model file and nowhere else: hand
+  the painter a file with a red pyramid in it and a red pyramid is what flies.
+  Every face in the file is flat. The model's propellers, feet and lens are
+  where the airframe's rotors, legs and camera are.
+- From five viewpoints, the face of the model nearest the viewer along any
+  line of sight is the one painted last.
+- The picture is drawn at the size asked for, not stretched to it. The sharp
+  camera picture on the panel is, to the last pixel, the picture the drone's
+  camera would take with sixteen times as many pixels, and the drone is never
+  given it.
+- The second process makes, byte for byte, the pictures the game would have
+  made itself. It stops when the window closes, and when the game is killed.
+  If it cannot be started, or dies, the game paints everything itself.
+- The room view kept as a picture looks like the room view painted afresh
+  (they differ only at the odd pixel on a smoothed edge), and a new room is
+  never drawn from the old room's picture.
 - Looking round is counted by how far the drone has really turned. A drone
   that is asked to look round and does not turn is not credited with a look.
 - Turning when asked earns more reward than ignoring the request, by a clear
@@ -2181,3 +2290,10 @@ What could come next (there is no fixed schedule):
    to be checked on every other test first: so far only hovering has been
    flown blind.
 8. **Moving obstacles**, and a mapper that can forget.
+9. **A graphics card for the picture.** Every pixel is worked out by the
+   processor, in Python. That is why each face of the drone is one flat
+   colour, why shadows only ever fall straight down, and why the window is no
+   bigger. A 3D engine could be handed the same model file and the same
+   room, and be sent the drone's position 60 times a second by the simulator,
+   which would stay exactly as it is: the physics, the sensors and the
+   training do not depend on how the picture is made.
