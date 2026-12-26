@@ -7,10 +7,11 @@ import os
 import numpy as np
 import pytest
 
+from controllers import new_mission
 from env import DroneEnv, EnvConfig
 from env.sensors import SensorNoise
 import evaluate
-from evaluate import MISSION_SECONDS, NetworkPilot, PidPilot, clearance, drop_obstacle, fly_episode, fly_mission, score, score_missions, watch  # fmt: skip
+from evaluate import MISSION_SECONDS, NetworkPilot, PidPilot, clearance, drop_obstacle, fly_episode, fly_mission, mission_room, score, score_missions, watch  # fmt: skip
 from evaluate import fly_landing, fly_rounds, landing_room, rounds_room, score_landings, score_rounds, start_landing, start_rounds  # fmt: skip
 
 STILL = dict(euler=(0.0, 0.0, 0.0), omega=(0.0, 0.0, 0.0), velocity=(0.0, 0.0, 0.0))
@@ -305,21 +306,30 @@ def test_a_fully_aware_pilot_is_given_perfect_instruments(capsys, monkeypatch):
     assert "fully aware" not in capsys.readouterr().out and made[-1].config.noise == SensorNoise()
 
 
-def test_fully_aware_and_sensors_only_missions(capsys, monkeypatch):
+def test_fully_aware_missions_and_missions_on_its_own_map(capsys, monkeypatch):
     monkeypatch.setattr("sys.argv", ["evaluate.py", "--pid", "--mission", "--episodes", "1", "--seed", "3", "--aware"])
     evaluate.main()
     shown = capsys.readouterr().out
     assert "the whole course known in advance" in shown and "NOT known" not in shown and "1/1" in shown
 
-    monkeypatch.setattr("sys.argv", ["evaluate.py", "--pid", "--mission", "--episodes", "1", "--seed", "3", "--sensors"])
+    monkeypatch.setattr("sys.argv", ["evaluate.py", "--pid", "--mission", "--episodes", "1", "--seed", "3", "--explore"])
     evaluate.main()
     shown = capsys.readouterr().out
     assert "the course is NOT known in advance" in shown and "fully aware" not in shown and "1/1" in shown
 
 
+def test_nothing_that_plans_on_a_map_is_called_sensors_only(monkeypatch, capsys):
+    """Mapping the course and planning on that map is --explore. "Sensors only" means no map and no planner: the game's."""
+    monkeypatch.setattr("sys.argv", ["evaluate.py", "--pid", "--mission", "--episodes", "1", "--sensors"])
+    with pytest.raises(SystemExit):
+        evaluate.main()
+    assert "--sensors" in capsys.readouterr().err
+    assert "--knows sensors" in evaluate.__doc__ and "wayfinder" in evaluate.__doc__
+
+
 @pytest.mark.parametrize(
     "arguments",
-    [["--mission", "--aware", "--sensors"], ["--mission", "--aware", "--explore"], ["--sensors"], ["--aware", "--land"]],
+    [["--mission", "--aware", "--explore"], ["--aware", "--land"], ["--room", "big"], ["--anywhere"], ["--mission", "--room", "huge"]],
 )
 def test_evaluate_refuses_ways_of_knowing_that_make_no_sense(arguments, monkeypatch, capsys):
     monkeypatch.setattr("sys.argv", ["evaluate.py", "--pid", "--episodes", "1", *arguments])
@@ -514,6 +524,71 @@ def test_the_mission_table_lists_what_went_wrong(capsys):
     assert next(line for line in out.splitlines() if line.startswith("PID")).rstrip().endswith("0/1")
     score_missions([PidPilot(env)], episodes=1, seed=3, style="pillars", wind=2.0)
     assert "steady wind of up to 2 m/s" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------- the big room, and goals anywhere in it
+def test_the_big_room_is_twice_as_far_across_and_its_missions_are_given_twice_as_long():
+    small, big = mission_room(), mission_room(room="big")
+    assert small.world.size == (8.0, 6.0, 4.0) and big.world.size == (16.0, 12.0, 5.0)
+    assert small.config.episode_seconds == MISSION_SECONDS and big.config.episode_seconds == 2 * MISSION_SECONDS
+    assert mission_room(explore=True, room="big").config.episode_seconds == 2 * mission_room(explore=True).config.episode_seconds
+    assert mission_room(aware=True, room="big").config.noise == SensorNoise.none()
+    assert big.config.noise == SensorNoise()
+
+
+@pytest.mark.parametrize("room", ["small", "big"])
+def test_anywhere_puts_the_start_and_the_goal_all_over_the_room_and_a_good_way_apart(room):
+    env = mission_room(room=room)
+    width, depth, height = env.world.size
+    ends, goals = 0, []
+    for seed in range(10):
+        navigator = new_mission(env, seed, "any", anywhere=True)
+        start, goal = np.array(env.dyn.position), np.array(navigator.goal)
+        for x, y, z in (start, goal):
+            assert 0.8 <= x <= width - 0.8 and 0.8 <= y <= depth - 0.8 and 0.8 <= z <= height - 0.8
+        assert math.dist(start[:2], goal[:2]) >= 0.45 * math.hypot(width, depth) - 1e-9
+        assert navigator.follower.path[-1] == pytest.approx(tuple(goal))  # and there is a way from one to the other
+        ends += goal[0] < 1.4 or goal[0] > width - 1.4
+        goals.append(goal[0] / width)
+    assert ends < 5  # an ordinary mission's goal is always within 1.4 m of an end wall: these mostly are not
+    assert min(goals) < 0.25 and max(goals) > 0.75 and any(0.3 < x < 0.7 for x in goals)
+    # The same number is still the same mission...
+    again = new_mission(env, 3, "any", anywhere=True)
+    once_more = new_mission(env, 3, "any", anywhere=True)
+    assert again.goal == once_more.goal and again.follower.path == once_more.follower.path
+    # ...and it is not the mission that number gives from end to end.
+    assert new_mission(env, 3, "any").goal != again.goal
+
+
+def test_a_mission_across_the_big_room_with_the_goal_anywhere_is_flown_and_reported(capsys):
+    env = mission_room(room="big")
+    pilot = PidPilot(env)
+    run = fly_mission(env, pilot, seed=501, style="any", anywhere=True)
+    assert run["arrived"] and not run["crashed"] and run["plans"] == 1
+    assert run["planned"] > 0.45 * math.hypot(16.0, 12.0) and run["flown"] < run["planned"] + 1.0
+    assert run["closest"] > 0.2 and run["error"] < 0.1
+    score_missions([pilot], episodes=1, seed=501, style="any", room="big", anywhere=True)
+    out = capsys.readouterr().out
+    assert "in the big room (16 x 12 x 5 m), start and goal anywhere in it" in out
+    assert "1/1" in next(line for line in out.splitlines() if line.startswith("PID"))
+    score_missions([pilot], episodes=1, seed=3, style="pillars")  # (the ordinary kind says nothing about rooms)
+    assert "room" not in capsys.readouterr().out
+
+
+def test_the_command_line_flies_big_room_missions_on_any_of_the_ten_kinds_of_course(monkeypatch, capsys):
+    line = ["evaluate.py", "--pid", "--mission", "--episodes", "1", "--seed", "500", "--room", "big", "--anywhere"]
+    monkeypatch.setattr("sys.argv", line + ["--terrain", "platforms"])
+    evaluate.main()
+    out = capsys.readouterr().out
+    assert "(platforms)" in out and "in the big room" in out and "anywhere" in out
+    assert "1/1" in next(line for line in out.splitlines() if line.startswith("PID"))
+
+
+def test_the_viewer_shows_a_big_room_mission_without_a_window(tmp_path, capsys):
+    os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+    shot = tmp_path / "big.png"
+    watch([PidPilot(DroneEnv())], seed=500, max_frames=30, screenshot=str(shot), mission="any", room="big", anywhere=True)
+    assert shot.stat().st_size > 5000 and "30 frames" in capsys.readouterr().out
 
 
 # ---------------------------------------------------------------- the viewer

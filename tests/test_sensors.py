@@ -385,3 +385,67 @@ def test_the_rangefinder_has_dice_of_its_own():
             seen.append((r.quat, r.gyro, r.accel, r.velocity, r.to_waypoint, observation["camera"].tobytes()))
         flights.append(seen)
     assert flights[0] == flights[1] == flights[2]
+
+
+# ---------------------------------------------------------------- the rangefinder that looks up
+def test_the_world_knows_what_is_over_a_spot():
+    world = World()
+    assert world.underside_over(4.0, 3.0, 1.0) == 4.0  # nothing in the room: the ceiling
+    world.add_obstacle(3.0, 2.0, 2.5, 5.0, 4.0, 3.0)  # a slab hanging in the air
+    world.add_obstacle(3.5, 2.5, 3.2, 4.5, 3.5, 3.6)  # and a smaller one above it
+    assert world.underside_over(4.0, 3.0, 1.0) == 2.5  # the lowest of what is overhead
+    assert world.underside_over(4.0, 3.0, 3.1) == 3.2  # from between the two: the one still above
+    assert world.underside_over(4.0, 3.0, 3.7) == 4.0  # above them both
+    assert world.underside_over(4.0, 3.0, 2.7) == 2.7  # inside the slab: no room at all
+    assert world.underside_over(2.9, 3.0, 1.0) == 4.0  # just beside it...
+    assert world.underside_over(2.9, 3.0, 1.0, reach=0.2) == 2.5  # ...unless the spot is that wide
+
+
+def test_the_upward_rangefinder_says_how_much_air_is_over_the_drone():
+    from env.sensors import HEAD
+
+    env = room(position=(4.0, 3.0, 1.5))
+    assert env.readings.above == pytest.approx(4.0 - 1.5 - HEAD)
+    assert env.exact_readings().above == env.readings.above
+    slab = (3.0, 2.0, 2.5, 5.0, 4.0, 3.0)
+    under, beside = room([slab], position=(4.0, 3.0, 1.5)), room([slab], position=(2.0, 3.0, 1.5))
+    assert under.readings.above == pytest.approx(2.5 - 1.5 - HEAD)
+    assert beside.readings.above == pytest.approx(4.0 - 1.5 - HEAD)
+    # A block underneath is not overhead.
+    over = room([(3.0, 2.0, 0.0, 5.0, 4.0, 1.0)], position=(4.0, 3.0, 1.5))
+    assert over.readings.above == pytest.approx(4.0 - 1.5 - HEAD)
+
+
+def test_the_upward_rangefinder_covers_the_whole_drone_not_just_its_middle():
+    """A propeller under the edge of a slab would hit it, so the beam is as wide as the drone."""
+    from env.sensors import HEAD
+
+    slab = (3.0, 2.0, 2.5, 5.0, 4.0, 3.0)
+    reach = room().dyn.airframe.radius
+    just_under = room([slab], position=(3.0 - 0.8 * reach, 3.0, 1.5))  # its middle is outside the edge, a propeller is not
+    clear = room([slab], position=(3.0 - 1.2 * reach, 3.0, 1.5))
+    assert just_under.readings.above == pytest.approx(2.5 - 1.5 - HEAD)
+    assert clear.readings.above == pytest.approx(4.0 - 1.5 - HEAD)
+
+
+def test_the_upward_rangefinder_is_a_little_noisy_with_dice_of_its_own():
+    env = room(noise=True, position=(4.0, 3.0, 1.5))
+    trim = np.array(env.dyn.hover_trim(), dtype=np.float32)
+    up, down = [], []
+    for _ in range(300):
+        env.step(trim)
+        exact = env.exact_readings()
+        up.append(env.readings.above - exact.above)
+        down.append(env.readings.below - exact.below)
+    assert 0.006 < np.std(up) < 0.014 and abs(np.mean(up)) < 0.003
+    assert abs(np.corrcoef(up, down)[0, 1]) < 0.2  # the two do not share their noise
+    # And the one that looks down still rolls exactly the dice it always did: adding this one changed no flight.
+    rng = np.random.default_rng(5)
+    old = np.random.default_rng(5).spawn(1)[0].standard_normal(8)
+    first, second = rng.spawn(2)
+    assert (first.standard_normal(8) == old).all() and not (second.standard_normal(8) == old).any()
+
+
+def test_under_the_ceiling_the_upward_rangefinder_reads_nothing_and_never_less():
+    env = room(position=(4.0, 3.0, 3.94))
+    assert 0.0 <= env.readings.above < 0.02

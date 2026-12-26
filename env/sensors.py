@@ -5,7 +5,8 @@
     AHRS             attitude estimate made by fusing the gyro with a reference
     Optical flow     velocity estimate from the downward-facing flow sensor
     Position fix     where the next waypoint is relative to the drone
-    Rangefinder      how far the feet are above whatever is underneath (floor or obstacle)
+    Rangefinders     one looking down: how far the feet are above whatever is underneath
+                     (floor or obstacle). One looking up: how much clear air is overhead
     Battery monitor  charge remaining and present voltage
     Camera           the 32x32 forward/downward depth picture (see camera.py)
 
@@ -42,6 +43,7 @@ from .world import World
 
 
 STEP = 0.02  # m: ground this little above a foot still counts as under it (a standing leg is pressed in a little)
+HEAD = 0.05  # m: how far the top of the drone (its propellers) is above its centre of mass
 
 
 @dataclass(frozen=True)
@@ -55,7 +57,7 @@ class SensorNoise:
     flow_noise: float = 0.04  # m/s
     position_noise: float = 0.015  # m
     camera_noise: float = 2.0  # grey levels
-    range_noise: float = 0.01  # m, the downward rangefinder
+    range_noise: float = 0.01  # m, each of the two rangefinders (down and up)
 
     @staticmethod
     def none() -> "SensorNoise":
@@ -77,6 +79,7 @@ class SensorReadings:
     camera: np.ndarray  # (32, 32, 3) uint8
     feet: int = 0  # how many of the four feet are pressed against the floor (a switch in each foot)
     below: float = 0.0  # m, rangefinder: how far the feet are above whatever is underneath them (0 = standing on it)
+    above: float = math.inf  # m, rangefinder: how much clear air there is over the drone (to the ceiling, or a box)
 
     @property
     def euler(self) -> Vec3:
@@ -103,6 +106,7 @@ class SensorSuite:
         self._image: np.ndarray | None = None
         self._frames = 0
         self._range_rng: np.random.Generator = np.random.default_rng(0)
+        self._up_rng: np.random.Generator = np.random.default_rng(0)
 
     def reset(self, dyn: DroneDynamics, rng: np.random.Generator) -> None:
         nz = self.noise
@@ -110,8 +114,8 @@ class SensorSuite:
         self._accel_bias = tuple((rng.standard_normal(3) * nz.accel_bias).tolist())
         # The rangefinder's noise has a stream of random numbers of its own, split off from
         # the episode's. (Drawing it from the episode's stream would shift every number that
-        # comes after, and change every flight that was ever measured.)
-        self._range_rng = rng.spawn(1)[0]
+        # comes after, and change every flight that was ever measured.) So has the one looking up.
+        self._range_rng, self._up_rng = rng.spawn(2)
         self._quat_est = dyn.quat  # the AHRS is aligned before take-off
         self._gyro_last = None
         self._image = None
@@ -189,9 +193,10 @@ class SensorSuite:
         self._frames += 1
 
         # --- rangefinder: straight down to whatever is underneath ---------------------
-        below = self._below(dyn, world)
+        below, above = self._below(dyn, world), self._above(dyn, world)
         if nz.range_noise > 0.0:
             below = max(0.0, below + nz.range_noise * float(self._range_rng.standard_normal()))
+            above = max(0.0, above + nz.range_noise * float(self._up_rng.standard_normal()))
 
         return SensorReadings(
             quat=self._quat_est,
@@ -205,6 +210,7 @@ class SensorSuite:
             camera=self._image,
             feet=dyn.feet_on_ground,
             below=below,
+            above=above,
         )
 
     @staticmethod
@@ -222,6 +228,17 @@ class SensorSuite:
         for x, y, z in dyn.feet_positions():
             least = min(least, z - world.top_under(x, y, z + STEP))
         return max(0.0, least)
+
+    @staticmethod
+    def _above(dyn: DroneDynamics, world: World) -> float:
+        """How much clear air there is over the drone: up to the ceiling, or to the underside of a box.
+
+        The camera looks forwards and down and cannot see what is overhead,
+        so a second rangefinder on the drone's back looks straight up. Its
+        beam is as wide as the drone: anything over any part of it counts.
+        """
+        top = dyn.z + HEAD
+        return max(0.0, world.underside_over(dyn.x, dyn.y, top, dyn.airframe.radius) - top)
 
     def exact(self, dyn: DroneDynamics, world: World, waypoint: Vec3) -> SensorReadings:
         """What perfect instruments would read right now: the simulator's own numbers, with nothing added.
@@ -251,4 +268,5 @@ class SensorSuite:
             camera=self._image,
             feet=dyn.feet_on_ground,
             below=self._below(dyn, world),
+            above=self._above(dyn, world),
         )

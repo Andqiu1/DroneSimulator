@@ -321,6 +321,7 @@ class Renderer:
         self.show_hud = False  # compass, speed and height drawn over the 3D view
         self.show_waypoint = True  # draw the green ball at the waypoint
         self.waypoint_name = "WAYPOINT"  # what the panel calls it
+        self.direction_only = False  # the panel gives only which way the waypoint is, not how far (see below)
         #: Round markers painted on the floor: (x, y, radius, colour). A fifth number is the
         #: height of a marker that is up on top of a box.
         self.pads: list[tuple] = []
@@ -850,8 +851,15 @@ class Renderer:
         self._label("OPTICAL FLOW  (m/s)", left, y)
         self._text(f"east {r.velocity[0]:+5.2f}  north {r.velocity[1]:+5.2f}  up {r.velocity[2]:+5.2f}", left, y + 17)
         y += 42
-        self._label(f"TO {self.waypoint_name}  (m)", left, y)
-        self._text(f"east {way[0]:+5.2f}  north {way[1]:+5.2f}  up {way[2]:+5.2f}", left, y + 17)
+        if self.direction_only:
+            # Whoever is flying is told which way it is and nothing else, so that is all the panel says.
+            bearing = (90.0 - math.degrees(math.atan2(way[1], way[0]))) % 360.0  # clockwise from north, like the compass
+            slope = math.degrees(math.atan2(way[2], math.hypot(way[0], way[1])))
+            self._label(f"WHICH WAY TO {self.waypoint_name}", left, y)
+            self._text(f"bearing {bearing:03.0f}  {'up' if slope >= 0.0 else 'down'} {abs(slope):2.0f} deg  no distance", left, y + 17)
+        else:
+            self._label(f"TO {self.waypoint_name}  (m)", left, y)
+            self._text(f"east {way[0]:+5.2f}  north {way[1]:+5.2f}  up {way[2]:+5.2f}", left, y + 17)
         y += 42
         self._label("BATTERY", left, y)
         pygame.draw.rect(screen, WELL, (left, y + 20, 150, 14))

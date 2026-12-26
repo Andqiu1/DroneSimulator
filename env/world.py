@@ -88,6 +88,20 @@ class World:
         under = (o[:, 0] <= x) & (x <= o[:, 3]) & (o[:, 1] <= y) & (y <= o[:, 4]) & (o[:, 5] <= z)
         return float(o[under, 5].max()) if under.any() else 0.0
 
+    def underside_over(self, x: float, y: float, z: float, reach: float = 0.0) -> float:
+        """How high the lowest thing over a spot is: the underside of a box above ``z``, or else the ceiling.
+
+        ``reach`` widens the spot into a square that far each way, and a box
+        over any part of the square counts. A box that ``z`` is inside of
+        gives ``z`` itself: there is no room at all.
+        """
+        o = self.obstacles
+        if not len(o):
+            return self.size[2]
+        over = (o[:, 0] <= x + reach) & (x - reach <= o[:, 3]) & (o[:, 1] <= y + reach) & (y - reach <= o[:, 4])
+        over &= o[:, 5] > z
+        return float(min(self.size[2], np.maximum(o[over, 2], z).min())) if over.any() else self.size[2]
+
     def tops_near(self, x: float, y: float, reach: float) -> tuple[tuple[float, float, float, float, float], ...]:
         """The boxes that come within ``reach`` of ``(x, y)`` on the map, as ``(xmin, ymin, xmax, ymax, top)``.
 

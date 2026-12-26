@@ -26,6 +26,10 @@ room it has been told nothing about, using only its camera.
   its own map from its depth camera as it flies, and plans on that. The PID
   controller can fly it, and so can the trained network. See
   [Exploring](#exploring-a-room-it-was-told-nothing-about).
+- **Finding the way with no map at all.** Told only which way the pad is, not
+  how far, and with no map and no planner, the game's autopilot feels its way
+  there with its camera and two rangefinders. See
+  [Finding the way with no map](#finding-the-way-with-no-map).
 - **A game.** Fly it yourself: take off, cross the course to a landing pad and
   set it down on its legs, in first or third person. Or press `F` and watch the
   autopilot do it. See [Fly it yourself](#fly-it-yourself).
@@ -153,7 +157,7 @@ moves on to the next one.
 | `B` | Room view: stand outside and look in. `[` and `]` walk around the room |
 | `1` / `2` | Easy / Sport flying (see below) |
 | `F` | Autopilot: the computer plans a path, flies it and lands, and goes to charge when the battery is low. Any flight key takes over again, in the mode you had chosen |
-| `I` | What the autopilot is allowed to know: everything, or only what its own sensors tell it (see below) |
+| `I` | What the autopilot is allowed to know: everything, only a map it draws for itself, or no map at all and just the direction of the pad (see below) |
 | `P` | Show or hide the planned path to the pad (the yellow line) |
 | `R` | Put the drone back on its pad. After a crash: bring out the next drone |
 | `N` | New game on the next course |
@@ -275,32 +279,47 @@ losing a drone, and its battery never fell below 25%.
 
 ![The autopilot taking off on course 10. The yellow line is its plan: through the window in the wall, to the pad](docs/game_autopilot.png)
 
-**What the autopilot knows** (`I`). It can fly in two ways, and `I` switches
-between them, in mid-flight if you like:
+**What the autopilot knows** (`I`). It can be asked to fly at three levels,
+and `I` steps through them, in mid-flight if you like:
 
-| | Fully aware | Sensors only |
-| --- | --- | --- |
-| The room | the whole map, before it takes off | nothing to begin with. It maps what its camera sees as it flies, and keeps that map while it stays in the room |
-| Where it is, how fast, which way up | the simulator's own numbers | its instruments: position fix, optical flow, gyroscope and AHRS, each a little noisy |
-| The pad and the charging station | where they are (both modes: each has a radio beacon) | the same |
-| The battery | the drone's own gauge (both modes) | the same |
+| | Fully aware | Own map | Sensors only |
+| --- | --- | --- | --- |
+| The room | the whole map, before it takes off | nothing to begin with. It maps what its camera sees as it flies, and keeps that map while it stays in the room | no map to plan on. It keeps a rough sketch of what it has seen, only so as not to fly into it |
+| Finding the way | the planner, on the whole map | the planner, on its own map. It plans again whenever something turns up in the way | no planner. It heads for the pad and feels its way round whatever it meets |
+| Where it is, how fast, which way up | the simulator's own numbers | its instruments: position fix, optical flow, gyroscope and AHRS, each a little noisy | the same instruments without the position fix. It adds up its own speed to keep track of how far it has moved |
+| The pad and the charging station | where they are (each has a radio beacon) | the same | only which way each one is: a direction, not a distance |
+| The battery | the drone's own gauge | the same | the same |
 
-Fully aware is how it starts. Kept to its sensors it flies as the explorer
-under [Exploring a room it was told nothing about](#exploring-a-room-it-was-told-nothing-about)
+Fully aware is how it starts. On its own map it flies as the explorer under
+[Exploring a room it was told nothing about](#exploring-a-room-it-was-told-nothing-about)
 does: it only flies into space it has looked at, points its camera where it
 is going, and plans again whenever something turns up in the way. The map on
 the panel then shows what it has found so far, with grey for the parts it has
-not looked at. Only the autopilot changes: a pilot at the keys is always
-flown on the instruments.
+not looked at.
 
-Over 20 four-minute games on courses of every kind (courses 100 to 119):
+Kept to its sensors it has no plan at all, and the yellow line is only the
+next stretch it has chosen. How it gets to the pad is under
+[Finding the way with no map](#finding-the-way-with-no-map). The map on the
+panel shows its sketch, and the panel's "to landing pad" instrument reads only
+what the autopilot is told: a compass bearing and an angle up or down, with no
+distance. It also goes to charge sooner, at 50% instead of 30%: the first
+trip to the charging station from a new part of the room can take a minute.
 
-| | Deliveries | Charges | Drones lost |
-| --- | --- | --- | --- |
-| Fully aware | 752 | 114 | 0 |
-| Sensors only | 731 | 121 | 0 |
+Only the autopilot changes: a pilot at the keys is always flown on the
+instruments.
 
-Not knowing the room costs it 3% of its deliveries, and nothing else.
+Over 20 four-minute games in the big room, on courses of every kind (courses
+100 to 119, the same twenty for all three):
+
+| | Deliveries | of them up on a roof | Charges | Drones lost |
+| --- | --- | --- | --- | --- |
+| Fully aware | 562 | 61 | 120 | 0 |
+| Own map | 496 | 55 | 120 | 0 |
+| Sensors only | 297 | 35 | 119 | 0 |
+
+Drawing its own map costs it 12% of its deliveries. Having no map and no
+planner, and not knowing how far away the pad is, costs it 47%: it
+makes 53% of the deliveries the fully aware autopilot makes.
 
 Options: `--view first`, `--mode sport`, `--mouse 0.3` (mouse sensitivity),
 `--seed 7` (start on course 7), `--terrain hills` (what the courses are made
@@ -308,8 +327,9 @@ of: any of the ten kinds listed under [Courses from a seed](#courses-from-a-seed
 or `any`, the default), `--room small` (the practice room), `--obstacles 8` (how much to build; 0 is an empty room), `--drones 5`,
 `--drain 3` (how many times faster than a real battery the game's runs down:
 6 unless told otherwise, 1 for a real one), `--no-noise` (perfect sensors),
-`--demo` (the autopilot flies from the start), `--knows sensors` (the
-autopilot starts out kept to its own sensors).
+`--demo` (the autopilot flies from the start), `--knows map` or
+`--knows sensors` (the autopilot starts out on its own map, or kept to its
+sensors and the pad's direction).
 
 On Windows, pressing `Shift` five times in a row brings up the "Sticky Keys"
 offer. Say no and switch that shortcut off (Settings, Accessibility, Keyboard),
@@ -463,6 +483,95 @@ and `evaluate.py` says so if you ask one of them to explore).
 
 Results are under [Results](#results).
 
+## Finding the way with no map
+
+The game's autopilot has a third level, **sensors only** (the `I` key, or
+`play_manual.py --demo --knows sensors`), and `controllers/wayfinder.py` is
+what flies it. It has no map to plan on and no planner. What it is told about
+the pad is a direction: "the pad is that way". Not how far, and not where the
+drone itself is. (Think of a radio beacon and a direction-finding aerial.)
+Everything else comes from the drone's own instruments: the camera, the two
+rangefinders, the AHRS and the optical flow. So it has to feel its way, the
+way you would cross a dark room towards a ringing phone.
+
+![Sensors only: the map on the right is the drone's own sketch, and the yellow line is only the next stretch it has chosen](docs/game_sensors_only.png)
+
+1. **Remember what has been seen.** Each picture shows where there is
+   something (a ray ended there) and where there is nothing (the ray passed
+   through). The drone keeps a sketch of both, drawn around the place it took
+   off from. It places things in the sketch by *dead reckoning*: adding up its
+   own speed to keep track of how far it has moved. After four minutes of
+   flying that sum was 20 cm out.
+2. **Only fly where it has looked.** A move is allowed only through air it
+   has seen to be empty, and not close to anything it has seen to be solid.
+   It flies nose first, so the camera sees a place before the drone gets
+   there. To go up it uses the rangefinder on its back, because the camera
+   cannot look up. Whatever that rangefinder touches goes into the sketch too.
+3. **Pick a direction, a little at a time.** Ten times a second it weighs up
+   flying level in every direction, at its own height and at heights above and
+   below: how far that points from the pad, how far it could fly that way,
+   whether it has been that way already. It takes the best. There is no path,
+   only the next stretch.
+4. **Go round things with one hand on the wall.** If it can see an opening a
+   little to one side, with something on both sides of it (a doorway, a
+   window), it simply flies through. Otherwise, when the way to the pad is
+   shut, it turns aside, puts a hand on the thing that is in the way and keeps
+   it on that hand, sliding along it and round its corners however far from
+   the pad's direction that takes it. (This is how you get out of a maze.
+   Without it the drone dithers in front of a long wall, because turning back
+   always looks a little better than going on.) It lets go when a way towards
+   the pad opens up *and* taking it would get the drone further on than it has
+   yet been. Five more things keep that from taking all day:
+   - **A dead end.** Led into a corner, it turns back and tries the other end
+     of the wall before it follows the next wall all the way round the room.
+   - **Doors and windows.** Feeling along a wall, it also feels the wall a
+     metre higher and a metre lower. If it has seen that the wall opens sooner
+     there (a doorway under it, a window over it), it changes height and
+     carries on from there.
+   - **A hand on nothing.** If it has turned a full circle without going
+     anywhere, its hand was never on anything. It lets go and looks again,
+     instead of writing that height off.
+   - **It remembers where it got past.** The next time something is in the
+     way near a place where it found a way through, that is the way round it
+     tries first. So its second trip through a doorway is quicker than its
+     first.
+   - **It remembers the way back to the charging station.** From the moment
+     it stands on the station it lays a trail of its own positions, and
+     forgets any loop it flies in. When the battery runs low it follows the
+     trail back, cutting every corner it can see across, instead of finding
+     the way all over again. (This is still dead reckoning: its own positions,
+     not a map of the room.)
+5. **Fly at door height, and come in from above.** Left to itself it travels
+   a metre and a half above the ground. But it likes to see the pad a little
+   below the horizon, so it climbs for a pad up on a roof, and when the pad is
+   almost straight below, it comes down on it.
+6. **Notice a mistake.** If it lands and the pad is still straight below, the
+   pad is *underneath* what it landed on: it takes off, flies clear, comes
+   down beside the thing and goes in underneath. It works the same thing out
+   without touching down if it finds itself over the edge of a roof with the
+   pad straight below: an edge is no place to put four feet. And if the pad is
+   well above it with something over its head, the pad is *on top* of that
+   thing: it flies straight on until there is open sky over it, climbs, and
+   comes back in over the top.
+7. **Put down.** The last hand's breadth of a landing is a commitment. That
+   close to the pad its direction swings a long way for a small drift, so the
+   drone does not hang there lining up again. It puts its feet down.
+
+It is slower than the planner, and it does not always find the short way,
+because it cannot know about a doorway it has not seen. A wrong guess at a
+long wall costs it twenty or thirty seconds. A room cut up by several
+ceiling-high walls with one door in each is the hardest thing for it: it gets
+there, but slowly. Its own trials, on courses it had never flown:
+
+| Room | Courses | Deliveries | Drones lost |
+| --- | --- | --- | --- |
+| Small (8 x 6 x 4 m), the five kinds the network practised on | 10 of 90 s | 93 | 0 |
+| Small, all ten kinds | 12 of 120 s | 142 | 0 |
+| Big (16 x 12 x 5 m), all ten kinds | 12 of 150 s | 108 | 0 |
+
+The comparison with the two levels that plan is under
+[Fly it yourself](#fly-it-yourself).
+
 ## Project layout
 
 ```
@@ -476,7 +585,7 @@ env/
   pathfinder.py    the map of blocked and free cells, and the A* search
   perception_mapper.py   builds that map from the camera's pictures
   camera.py        the 32x32 depth camera
-  sensors.py       gyro, accelerometer, AHRS, optical flow, battery monitor
+  sensors.py       gyro, accelerometer, AHRS, optical flow, rangefinders, battery monitor
   drone_env.py     the Gymnasium environment: observations, reward, episode end
   factory.py       how the network's outputs become throttles
   rendering.py     the 3D viewer (room, third person, first person) and instrument panel
@@ -484,6 +593,8 @@ controllers/
   flight_controller.py   classical cascaded PID controller (the baseline)
   navigator.py           follows a planned path (the "carrot"), replans, explores;
                          brings the drone over a spot to land on; sends it to charge
+  wayfinder.py           finds the pad with no map and no planner: only its senses
+                         and the pad's direction (the game's "sensors only" level)
 models/
   custom_drone_net.py    the network's CNN + MLP "front end"
 play_manual.py     fly it yourself: the game
@@ -579,6 +690,8 @@ at 62.7% and the rear at 61.5%. With equal throttle the nose slowly drops.
 | AHRS | attitude, by fusing the gyro with a noisy absolute reference | about 1° of error |
 | Optical flow | velocity | noise |
 | Position fix | vector to the waypoint | noise |
+| Rangefinder, down | how far the feet are above whatever is under them: the floor, a roof, a table | noise. Its beam is as wide as the legs, and it hears the nearest thing in it |
+| Rangefinder, up | how much clear air there is over the drone, to the ceiling or the underside of something | noise. Its beam is as wide as the drone |
 | Battery monitor | charge and voltage | |
 | Foot switches | how many of the four feet are pressed against the floor | |
 | Camera | 32×32 colour picture, 30 per second | noise, and it cannot see through things |
@@ -1268,6 +1381,30 @@ Nor did lesson 7. Its network arrived on 201. It crashed on three of lesson
 6's four (the two courses of walls and the one of scatter), passed 2 cm clear
 on the fourth, and did not finish one course of pillars in time.
 
+### The big room, and goals anywhere in it
+
+`--room big` flies missions in the game's room (16 x 12 x 5 m, four times the
+floor of the practice room), and `--anywhere` puts the start and the goal
+anywhere in it, at least 9 m apart, and not at opposite ends. The networks
+never practised in a room this size. The supplied network and the PID
+controller, on the same courses
+(`evaluate.py checkpoints/hover_latest.zip --mission --room big --anywhere --episodes 40 --seed 500`,
+then 20 with `--terrain everything`, then 20 with `--explore`):
+
+| Courses | Pilot | Arrived | Crashes | Time | Path | Closest it came to anything |
+| --- | --- | --- | --- | --- | --- | --- |
+| 40 of the five kinds it practised on, map known | Network after lesson 7 | 39 / 40 | 1 | 8.5 s | 12.7 m | hit something |
+| | PID controller | 40 / 40 | 0 | 8.9 s | 12.7 m | 24 cm |
+| 20 of `everything`, map known | Network after lesson 7 | 20 / 20 | 0 | 9.2 s | 13.5 m | 15 cm |
+| | PID controller | 20 / 20 | 0 | 9.6 s | 13.5 m | 31 cm |
+| 20 of the five kinds, exploring | Network after lesson 7 | 19 / 20 | 1 | 12.5 s | 11.5 m | hit something |
+| | PID controller | 20 / 20 | 0 | 14.8 s | 14.2 m flown | 15 cm |
+
+The network crashed on mission 502 (pillars) with the map known and on
+mission 514 (hills) while exploring. Neither crash has been looked into. It
+cuts its corners as closely here as it does in the small room, and here the
+paths are more than twice as long.
+
 ### Exploring
 
 205 seeded courses the drone was told nothing about, flown by the PID
@@ -1412,15 +1549,17 @@ Some hand-built rooms, to see what it does when it gets hard (PID controller):
   6 cm. In a 4 m/s wind lesson 5's passed 1 cm from a wall, lesson 6's hit
   it, and lesson 7's passed it 3 cm clear and hit something on another course.
 
-### Fully aware, or only its own sensors
+### Fully aware, or its own map
 
-`evaluate.py` has the same two ways of knowing as the game's autopilot.
+`evaluate.py` has the first two of the game autopilot's three levels.
 `--aware` gives the pilot perfect instruments (no noise, no bias, no drift)
-and, on a mission, the whole course in advance. `--sensors` gives it the
+and, on a mission, the whole course in advance. `--explore` gives it the
 ordinary instruments and a course it has to map with its camera, which is the
 test under [Exploring](#exploring). Without either, the instruments are the
 ordinary ones and the course is known: that is every other table in this
-file.
+file. The third level, sensors only, has no path for these pilots to follow:
+it is flown by the game's autopilot
+([Finding the way with no map](#finding-the-way-with-no-map)).
 
 Hovering, the same 30 episodes as the first table
 (`evaluate.py checkpoints/hover_latest.zip --episodes 30 --seed 5000 --aware`):
@@ -1847,7 +1986,7 @@ missed before drawing the next one, so the drone always flies at real speed.
 
 ## Tests
 
-`pytest` runs 689 checks (fifteen to twenty-five minutes on a laptop, depending on
+`pytest` runs 760 checks (twenty to thirty-five minutes on a laptop, depending on
 what else it is doing). Some of what they pin down:
 
 - Free fall matches the textbook; a tumbling drone conserves angular momentum.
@@ -1940,11 +2079,33 @@ what else it is doing). Some of what they pin down:
 - In the game the autopilot delivers whichever flying mode the pilot has
   chosen, flies exactly the same in all of them, and hands the pilot their
   own mode back when they take over.
-- The autopilot delivers on four kinds of course both fully aware and kept
-  to its sensors. Kept to its sensors it starts with an empty map, everything
-  it comes to believe solid really is there, it keeps the map for the next
+- The autopilot delivers on four kinds of course both fully aware and on
+  its own map. On its own map it starts with an empty one, everything it
+  comes to believe solid really is there, it keeps the map for the next
   delivery and throws it away in a new room, and it still goes and charges.
   With the pad walled in it keeps looking and hits nothing.
+- Kept to its sensors, the autopilot delivers on five kinds of course while
+  every part of the planner, the mapper and the path follower is rigged to
+  fail the test if it is touched. It is told the pad's direction and never
+  its distance, has no position fix, and holds its place by dead reckoning
+  to within 30 cm. It lands on a pad that is up on a roof, and still goes
+  and charges. While it flies, the panel shows the pad's bearing and no
+  distance.
+- A ghost drone (no weight, real camera and rangefinders) steered by the
+  Wayfinder crosses an empty room, goes round a wall nobody told it about,
+  finds the doorway in a wall right across the room, lands on a roof, and
+  finds a pad that is underneath a roof and one that is on the roof over its
+  head. At a dead end it turns back. The second time through a gap it goes
+  straight there. It flies straight through a window it can see and finds it
+  again from the other side. With its hand on nothing it lets go. Over the
+  edge of a roof with the pad straight down it does not touch down to find
+  out. Sent back where it came from, it follows its own trail, which has no
+  loops in it. It never flies into air it has not looked at.
+- The rangefinder on the drone's back reads the air up to the ceiling or to
+  the underside of a slab, with a beam as wide as the drone.
+- Missions in the big room put the start and the goal anywhere in it, at
+  least 9 m apart, the same every time for the same number. Nothing in
+  `evaluate.py` that plans on a map is called "sensors only".
 - A fully aware autopilot is flown on the simulator's own numbers every
   tick, and a pilot at the keys never is. Asking for those numbers changes
   nothing about the flight.

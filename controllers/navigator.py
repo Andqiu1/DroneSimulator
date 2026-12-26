@@ -533,9 +533,14 @@ class Rounds:
 
 
 def new_mission(
-    env, seed: int, style: str = "any", explore: bool = False, cell: float = 0.25, margin: float = 0.5, **follow
-) -> Navigator:
+    env, seed: int, style: str = "any", explore: bool = False, cell: float = 0.25, margin: float = 0.5,
+    anywhere: bool = False, **follow,
+) -> Navigator:  # fmt: skip
     """Start a mission: cross course number ``seed`` from one end of the room to the other.
+
+    With ``anywhere``, the start and the goal can be anywhere in the room (a
+    good way apart), not at opposite ends: the goal is somewhere different
+    every time, and so is the way to it.
 
     With ``explore``, the drone is not told what the course looks like. It
     starts with an empty map and fills it in from its camera as it flies
@@ -552,14 +557,25 @@ def new_mission(
     rng = np.random.default_rng(seed)
     width, depth, height = env.world.size
     scratch = World(env.world.size)
+    apart = 0.45 * math.hypot(width, depth)  # ``anywhere``: at least this far from start to goal
     for _ in range(50):  # (nearly always the first try; the seed still decides which try it is)
-        near = (rng.uniform(0.8, 1.4), rng.uniform(0.8, depth - 0.8), rng.uniform(0.8, 1.6))
-        far = (width - rng.uniform(0.8, 1.4), rng.uniform(0.8, depth - 0.8), rng.uniform(0.8, min(2.4, height - 0.8)))
-        start, goal = (near, far) if rng.uniform() < 0.5 else (far, near)
+        if anywhere:
+            while True:
+                start, goal = (
+                    (rng.uniform(0.8, width - 0.8), rng.uniform(0.8, depth - 0.8), rng.uniform(0.8, top))
+                    for top in (1.6, min(2.4, height - 0.8))
+                )
+                if math.dist(start[:2], goal[:2]) >= apart:
+                    break
+        else:
+            near = (rng.uniform(0.8, 1.4), rng.uniform(0.8, depth - 0.8), rng.uniform(0.8, 1.6))
+            far = (width - rng.uniform(0.8, 1.4), rng.uniform(0.8, depth - 0.8), rng.uniform(0.8, min(2.4, height - 0.8)))
+            start, goal = (near, far) if rng.uniform() < 0.5 else (far, near)
         start, goal = tuple(float(c) for c in start), tuple(float(c) for c in goal)
         built = terrain.generate(
-            scratch, rng, style, env.config.num_obstacles, keep_out=[(*start, 0.9), (*goal, 0.9)]
-        )
+            scratch, rng, style, env.config.num_obstacles, keep_out=[(*start, 0.9), (*goal, 0.9)],
+            kinds=env.config.terrain_kinds,
+        )  # fmt: skip
         course = Map.of_world(scratch, cell, margin)
         if course.find_path(start, goal) is not None:
             break

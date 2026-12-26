@@ -10,6 +10,8 @@ Missions: a seeded obstacle course to cross, on a path the planner finds (see en
     python evaluate.py checkpoints/hover_latest.zip --mission --episodes 20     # score 20 missions, both pilots
     python evaluate.py --pid --mission --explore --seed 7          # the drone is NOT told the course: it maps it
                                                                    # with its camera and re-plans as it goes
+    python evaluate.py --pid --mission --room big --anywhere       # the big room (16 x 12 x 5 m), with the start and
+                                                                   # the goal anywhere in it, not at opposite ends
 
 Harder tests, for the later lessons (add them to the scoring line):
     --spawn-radius 1.5 --spawn-speed 2     thrown in from farther away and faster: does it stop dead on the target?
@@ -27,12 +29,15 @@ Harder tests, for the later lessons (add them to the scoring line):
     --blind                                one more row in the table: the same network with its camera picture
                                            blacked out (nothing in its lessons needs the picture)
 
-What the pilot is allowed to know (hovering and missions; the game has the same two, on its I key):
+What the pilot is allowed to know (hovering and missions):
     --aware                                fully aware: perfect instruments (no noise, no bias, no drift), and on a
                                            mission the whole course is known before take-off
-    --sensors                              only its own sensors: the ordinary noisy instruments, and on a mission
-                                           the course is not known. It is mapped with the camera (the same as --explore)
+    --explore                              its own map: the ordinary noisy instruments, and a mission's course is
+                                           not known. It is mapped with the camera, and the path is planned on that map
     Without either: the ordinary noisy instruments, and a mission's course is known.
+    These are the game's first two levels (its I key). The third, SENSORS ONLY, has no map and no planner at
+    all, only the direction of the pad: that one is flown by the game's autopilot, not here
+    (python play_manual.py --demo --knows sensors; see controllers/wayfinder.py).
 
 Keys while watching:
     SPACE  knock the drone (a shove and a spin)     G  gust of wind
@@ -53,7 +58,7 @@ import numpy as np
 
 from controllers import FlightController, LandingApproach, Navigator, Rounds, new_mission
 from env import TELEMETRY_FIELDS, DroneEnv, EnvConfig, terrain
-from env.drone_env import CHARGER_RADIUS, LOOK_ROUND
+from env.drone_env import CHARGER_RADIUS, LOOK_ROUND, ROOMS
 from env.dynamics import BatteryParams
 from env.factory import hover_throttle, to_throttle
 from env.sensors import SensorNoise
@@ -636,9 +641,15 @@ def clearance(env: DroneEnv) -> float:
     return gap
 
 
-def fly_mission(env: DroneEnv, pilot, seed: int, style: str, explore: bool = False) -> dict:
+def mission_room(explore: bool = False, aware: bool = False, room: str = "small") -> DroneEnv:
+    """The room missions are flown in. The big one is twice as far across, so a mission there is given twice as long."""
+    seconds = (EXPLORE_SECONDS if explore else MISSION_SECONDS) * (2.0 if room == "big" else 1.0)
+    return DroneEnv(EnvConfig(arena=ROOMS[room], episode_seconds=seconds, noise=instruments(aware)))
+
+
+def fly_mission(env: DroneEnv, pilot, seed: int, style: str, explore: bool = False, anywhere: bool = False) -> dict:
     """Fly one mission: cross course ``seed`` along the planned path and stop on the goal."""
-    navigator = new_mission(env, seed, style, explore)
+    navigator = new_mission(env, seed, style, explore, anywhere=anywhere)
     pilot.reset()
     goal = np.array(navigator.goal)
     planned = navigator.follower.length  # the first plan (an explorer's is a hopeful guess)
@@ -681,11 +692,16 @@ def fly_mission(env: DroneEnv, pilot, seed: int, style: str, explore: bool = Fal
 
 
 def score_missions(
-    pilots, episodes: int, seed: int, style: str, explore: bool = False, wind: float = 0.0, aware: bool = False
-) -> None:
-    env = DroneEnv(EnvConfig(episode_seconds=EXPLORE_SECONDS if explore else MISSION_SECONDS, noise=instruments(aware)))
+    pilots, episodes: int, seed: int, style: str, explore: bool = False, wind: float = 0.0, aware: bool = False,
+    room: str = "small", anywhere: bool = False,
+) -> None:  # fmt: skip
+    env = mission_room(explore, aware, room)
     env.set_wind_strength(wind)
     print(f"{episodes} missions: cross a seeded course ({style}) on the planned path and stop on the goal")
+    if room != "small" or anywhere:
+        width, depth, height = env.world.size
+        where = "start and goal anywhere in it" if anywhere else "from one end to the other"
+        print(f"in the {room} room ({width:.0f} x {depth:.0f} x {height:.0f} m), {where}")
     if aware:
         print("fully aware: perfect instruments (no noise, no bias, no drift), and the whole course known in advance")
     if wind > 0.0:
@@ -698,7 +714,7 @@ def score_missions(
         f"{'closest':>9}{'flies past by':>15}{'final error':>13}{'plans':>7}" + (f"{'gave up':>9}" if explore else "")
     )
     for pilot in pilots:
-        runs = [fly_mission(env, pilot, seed + i, style, explore) for i in range(episodes)]
+        runs = [fly_mission(env, pilot, seed + i, style, explore, anywhere) for i in range(episodes)]
         done = [r for r in runs if r["arrived"]]
         row = f"{pilot.name:<9}{len(done):>6}/{episodes:<2}{sum(r['crashed'] for r in runs):>6}/{episodes:<2}"
         if done:
@@ -729,8 +745,11 @@ def score_missions(
 def watch(
     pilots, seed: int | None, max_frames: int, screenshot: str, mission: str = "", explore: bool = False, wind: float = 0.0,
     land: bool = False, charging: bool = False, style: str = "any", drain: float = ROUNDS_DRAIN, aware: bool = False,
+    room: str = "small", anywhere: bool = False,
 ) -> None:  # fmt: skip
     """Watch the pilots fly. ``mission``: a kind of course to cross. ``land``: landings on a charging station.
+
+    ``room`` and ``anywhere``: missions in the big room, and with the start and the goal anywhere in it.
 
     ``aware``: hovering and missions with perfect instruments.
 
@@ -744,13 +763,14 @@ def watch(
         env = rounds_room(drain)
     elif land:
         env = landing_room()
+    elif mission:
+        env = mission_room(explore, aware, room)
     else:
-        seconds = (EXPLORE_SECONDS if explore else MISSION_SECONDS) if mission else 30.0
-        env = DroneEnv(EnvConfig(episode_seconds=seconds, noise=instruments(aware)))
+        env = DroneEnv(EnvConfig(episode_seconds=30.0, noise=instruments(aware)))
     env.set_wind_strength(wind)
     rng = np.random.default_rng(seed)
     course = int(rng.integers(100000)) if seed is None else seed  # which mission is being flown
-    navigator = new_mission(env, course, mission, explore) if mission else None
+    navigator = new_mission(env, course, mission, explore, anywhere=anywhere) if mission else None
     rounds = start_rounds(env, course, style) if charging else None  # the working day, if that is what this is
     target = station = approach = None  # a landing: where it hovers, where it lands, and how far it has got
     on_schedule = True  # landings: sent down at 5 s and up again 10 s later, until L is pressed
@@ -817,7 +837,7 @@ def watch(
             if mission:
                 if ended_at is not None and env.crash is None:
                     course += 1  # that one is done: on to the next course
-                navigator = new_mission(env, course, mission, explore)
+                navigator = new_mission(env, course, mission, explore, anywhere=anywhere)
                 renderer.mapper = navigator.mapper
                 observation = env.observe()
             elif rounds:
@@ -968,7 +988,15 @@ def main() -> None:
     parser.add_argument("--knock", action="store_true", help="scoring: knocked hard in mid-hover, how soon is it back?")
     parser.add_argument("--land", action="store_true", help="land on a charging station, charge, and take off again")
     parser.add_argument("--mission", action="store_true", help="cross a seeded obstacle course on a planned path")
-    parser.add_argument("--terrain", default="any", choices=terrain.STYLES + ("any",), help="missions: the kind of course")
+    parser.add_argument(
+        "--terrain", default="any", choices=terrain.ALL_STYLES + ("any",),
+        help="missions: the kind of course (any: one of the five kinds the network practised on)",
+    )  # fmt: skip
+    parser.add_argument("--room", default="small", choices=sorted(ROOMS), help="missions: which room (big: 16 x 12 x 5 m)")
+    parser.add_argument(
+        "--anywhere", action="store_true",
+        help="missions: the start and the goal anywhere in the room, a good way apart (not at opposite ends)",
+    )  # fmt: skip
     parser.add_argument(
         "--explore", action="store_true",
         help="missions: the course is not known in advance; the drone maps it with its camera as it goes",
@@ -977,23 +1005,17 @@ def main() -> None:
         "--aware", action="store_true",
         help="fully aware: perfect instruments, and a mission's course is known in advance (hovering and missions)",
     )  # fmt: skip
-    parser.add_argument(
-        "--sensors", action="store_true",
-        help="only its own sensors: the ordinary instruments, and a mission's course has to be mapped with the camera "
-        "(the same as --mission --explore)",
-    )  # fmt: skip
     parser.add_argument("--max-frames", type=int, default=0, help="quit after this many frames (for testing)")
     parser.add_argument("--screenshot", default="", help="save the last frame to this file")
     args = parser.parse_args()
     if not args.model and not args.pid:
         parser.error("give a trained model (.zip), or --pid to fly the classical controller")
-    if args.aware and (args.sensors or args.explore):
-        parser.error("--aware knows the whole course; --sensors and --explore do not. Choose one")
-    if args.sensors and not args.mission:
-        parser.error("--sensors is about not knowing the course: use it with --mission")
+    if args.aware and args.explore:
+        parser.error("--aware knows the whole course; --explore does not. Choose one")
     if args.aware and (args.whole_battery or args.charging or args.turn or args.knock or args.land):
         parser.error("--aware is for hovering and for --mission")
-    args.explore = args.explore or args.sensors
+    if (args.room != "small" or args.anywhere) and not args.mission:
+        parser.error("--room and --anywhere are for --mission")
 
     probe = DroneEnv()  # only used to read the drone's spec sheet
     pilots = [NetworkPilot(args.model, probe)] if args.model and not args.pid else []
@@ -1017,7 +1039,9 @@ def main() -> None:
         if args.charging:
             score_rounds(pilots, args.episodes, seed, args.minutes, drain, args.terrain, args.wind)
         elif args.mission:
-            score_missions(pilots, args.episodes, seed, args.terrain, args.explore, args.wind, args.aware)
+            score_missions(
+                pilots, args.episodes, seed, args.terrain, args.explore, args.wind, args.aware, args.room, args.anywhere
+            )
         elif args.turn:
             score_turning(pilots, args.episodes, seed)
         elif args.knock:
@@ -1030,6 +1054,7 @@ def main() -> None:
         watch(
             pilots, args.seed, args.max_frames, args.screenshot, args.terrain if args.mission else "", args.explore, args.wind,
             land=args.land, charging=args.charging, style=args.terrain, drain=drain, aware=args.aware,
+            room=args.room, anywhere=args.anywhere,
         )  # fmt: skip
 
 

@@ -22,6 +22,7 @@ from play_manual import (
     MOUSE_TURN,
     PAD_RADIUS,
     RED,
+    OWN_MAP,
     SENSORS,
     SPORT,
     TURN_RATE,
@@ -33,6 +34,7 @@ from play_manual import (
     read_controls,
 )
 
+from env import terrain
 from env.drone_env import CHARGER_RADIUS
 from env.rendering import TEXT
 
@@ -724,7 +726,7 @@ def test_the_autopilot_recovers_from_a_knock_and_plans_again():
 
 
 # ---------------------------------------------------------------- what the autopilot is allowed to know
-@pytest.mark.parametrize("knows", [AWARE, SENSORS])
+@pytest.mark.parametrize("knows", [AWARE, OWN_MAP])
 @pytest.mark.parametrize("style,seed", [("pillars", 2), ("walls", 3), ("hills", 1), ("mixed", 2)])
 def test_the_autopilot_delivers_whether_it_knows_everything_or_only_what_its_sensors_say(knows, style, seed):
     game = Game(seed=seed, terrain=style, obstacles=6, knows=knows)
@@ -734,7 +736,7 @@ def test_the_autopilot_delivers_whether_it_knows_everything_or_only_what_its_sen
 
 
 def test_kept_to_its_sensors_the_autopilot_starts_with_an_empty_map_and_fills_it_in_from_its_camera():
-    game = Game(seed=3, terrain="walls", obstacles=6, knows=SENSORS)
+    game = Game(seed=3, terrain="walls", obstacles=6, knows=OWN_MAP)
     pilot = game.autopilot
     assert pilot.mapper is None  # nothing at all, until it first looks
     game.update(pilot.controls())
@@ -757,7 +759,7 @@ def test_kept_to_its_sensors_the_autopilot_starts_with_an_empty_map_and_fills_it
 
 
 def test_fully_aware_the_autopilot_plans_from_exactly_where_it_is_and_kept_to_its_sensors_from_where_they_say():
-    for knows in (AWARE, SENSORS):
+    for knows in (AWARE, OWN_MAP):
         game = Game(seed=5, obstacles=0, knows=knows)
         play(game, Controls(up=1), 0.8)
         play(game, HANDS_OFF, 1.0)
@@ -768,7 +770,7 @@ def test_fully_aware_the_autopilot_plans_from_exactly_where_it_is_and_kept_to_it
 
 
 def test_a_fully_aware_autopilot_is_flown_on_the_simulators_own_numbers(monkeypatch):
-    for knows, exact in ((AWARE, True), (SENSORS, False)):
+    for knows, exact in ((AWARE, True), (OWN_MAP, False)):
         game = Game(seed=5, obstacles=0, knows=knows)
         dyn = game.env.dyn
         handed = []  # was the flight controller handed the true attitude and spin, each tick?
@@ -796,7 +798,7 @@ def test_exact_readings_only_ever_reach_the_autopilot_never_a_pilot_at_the_keys(
 
 def test_what_the_autopilot_knows_changes_nothing_for_a_pilot_at_the_keys():
     flown = []
-    for knows in (AWARE, SENSORS):
+    for knows in (AWARE, OWN_MAP):
         game = Game(seed=6, terrain="pillars", knows=knows)
         play(game, Controls(up=1), 0.8)
         play(game, Controls(forward=1, turn=0.5), 1.5)
@@ -811,7 +813,7 @@ def test_what_the_autopilot_knows_can_be_changed_in_mid_flight():
     autoplay(game, 4.0)
     assert game.state == FLYING and pilot.mapper is None and pilot.aware
     known = pilot.follower
-    game.set_knows(SENSORS)
+    game.set_knows(OWN_MAP)
     game.update(pilot.controls())
     assert pilot.mapper is not None and pilot.follower is not known  # it planned again, on its own map
     autoplay(game, 40.0)
@@ -825,7 +827,7 @@ def test_what_the_autopilot_knows_can_be_changed_in_mid_flight():
 
 
 def test_the_camera_s_map_is_kept_for_the_next_delivery_and_thrown_away_in_a_new_room():
-    game = Game(seed=2, terrain="pillars", obstacles=6, knows=SENSORS)
+    game = Game(seed=2, terrain="pillars", obstacles=6, knows=OWN_MAP)
     pilot = game.autopilot
     autoplay(game, 25.0)
     assert game.deliveries >= 1
@@ -841,7 +843,7 @@ def test_the_camera_s_map_is_kept_for_the_next_delivery_and_thrown_away_in_a_new
 
 
 def test_kept_to_its_sensors_the_autopilot_still_goes_and_charges():
-    game = Game(seed=11, knows=SENSORS)
+    game = Game(seed=11, knows=OWN_MAP)
     on_the_station(game, 0.9)
     play(game, Controls(up=1), 0.8)
     game.env.dyn.charge = 0.28
@@ -857,7 +859,7 @@ def test_kept_to_its_sensors_the_autopilot_still_goes_and_charges():
 
 
 def test_kept_to_its_sensors_with_no_way_to_the_pad_the_autopilot_keeps_looking_and_hits_nothing():
-    game = Game(seed=1, obstacles=0, knows=SENSORS)
+    game = Game(seed=1, obstacles=0, knows=OWN_MAP)
     x, y = game.pad
     for box in ((x - 1.2, y - 1.2, 0.0, x + 1.2, y - 0.9, 4.0), (x - 1.2, y + 0.9, 0.0, x + 1.2, y + 1.2, 4.0),
                 (x - 1.2, y - 1.2, 0.0, x - 0.9, y + 1.2, 4.0), (x + 0.9, y - 1.2, 0.0, x + 1.2, y + 1.2, 4.0)):
@@ -884,15 +886,262 @@ def test_i_switches_what_the_autopilot_knows_and_the_screen_says_which(app):
     assert app.renderer.mapper is None  # given the map: the panel shows the room as it is
     press(app, pygame.K_i, frames=2)
     release(app, pygame.K_i)
+    assert app.game.knows == OWN_MAP and app.auto
+    assert any(line.startswith(KNOWS_NOTES[OWN_MAP]) for line in shown[-1]["hud"])
+    assert app.renderer.mapper is app.game.autopilot.mapper is not None  # the panel shows what the camera has found
+    press(app, pygame.K_i, frames=2)
+    release(app, pygame.K_i)
     assert app.game.knows == SENSORS and app.auto
     assert any(line.startswith(KNOWS_NOTES[SENSORS]) for line in shown[-1]["hud"])
-    assert app.renderer.mapper is app.game.autopilot.mapper is not None  # the panel shows what the camera has found
+    assert app.renderer.mapper is app.game.autopilot.mapper is not None  # ...and so it does with no planner
+    assert app.renderer.mapper is not app.game.autopilot.navigator.mapper
     press(app, pygame.K_i, frames=2)
     release(app, pygame.K_i)
     assert app.game.knows == AWARE and app.renderer.mapper is None
 
 
-def test_the_game_can_be_started_knowing_only_its_sensors(monkeypatch, capsys):
+def test_the_game_can_be_started_mapping_the_room_for_itself(monkeypatch, capsys):
+    import play_manual
+
+    monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
+    monkeypatch.setattr("sys.argv", ["play_manual.py", "--demo", "--knows", "map", "--seed", "3", "--max-frames", "240"])
+    made = []
+    real = play_manual.Game
+    monkeypatch.setattr(play_manual, "Game", lambda *a, **k: made.append(real(*a, **k)) or made[-1])
+    play_manual.main()
+    assert made[0].knows == OWN_MAP and made[0].autopilot.mapper is not None
+    assert "frames" in capsys.readouterr().out
+
+
+# ---------------------------------------------------------------- nothing but its senses, and which way the pad is
+def no_planning(monkeypatch):
+    """From here on, planning a path, or mapping the room for a planner, fails the test."""
+    import controllers.navigator as navigator
+    import env.pathfinder as pathfinder
+    import env.perception_mapper as perception_mapper
+
+    def never(*args, **kwargs):
+        pytest.fail("kept to its senses, the autopilot has no planner and no map to plan on")
+
+    for owner, names in (
+        (pathfinder.Map, ("__init__", "of_world", "find_path", "_a_star", "clear_line")),
+        (perception_mapper.Mapper, ("__init__", "look")),
+        (navigator.Navigator, ("__init__", "go_to", "replan", "update")),
+        (navigator.PathFollower, ("__init__", "update")),
+    ):
+        for name in names:
+            monkeypatch.setattr(owner, name, never)
+
+
+@pytest.mark.parametrize("style,seed", [("pillars", 2), ("walls", 3), ("hills", 1), ("mixed", 2), ("scatter", 1)])
+def test_kept_to_its_senses_the_autopilot_delivers_with_no_planner_and_no_map(monkeypatch, style, seed):
+    no_planning(monkeypatch)
+    game = Game(seed=seed, terrain=style, obstacles=6, knows=SENSORS)
+    pilot = game.autopilot
+    closest = autoplay(game, 75.0)
+    assert game.deliveries >= 3 and game.drones == 3
+    assert closest > 0.08
+    assert pilot.navigator is None and pilot.follower is None and not pilot.lost
+    assert pilot.finder is not None and pilot.finder.memory.pictures > 500
+
+
+def test_kept_to_its_senses_it_is_told_the_pads_direction_and_never_how_far(monkeypatch):
+    """Everything the Wayfinder is handed goes through ``Senses.of``: watch what comes out of it."""
+    import play_manual
+
+    handed = []
+    real = play_manual.Senses.of
+    monkeypatch.setattr(play_manual.Senses, "of", classmethod(lambda cls, readings, toward: handed.append(real(readings, toward)) or handed[-1]))
+    game = Game(seed=2, terrain="pillars", obstacles=6, knows=SENSORS)
+    autoplay(game, 20.0)
+    assert len(handed) > 1000 and game.deliveries >= 1
+    for s in handed:
+        assert math.hypot(*s.goal) == pytest.approx(1.0)  # a direction: its length says nothing
+    # And the direction is right: it points from the drone to the pad, as near as its instruments can tell.
+    s = handed[-1]
+    truly = np.array((*game.autopilot.goal, game.autopilot.goal_height)) - np.array(game.env.dyn.position)
+    assert np.array(s.goal) @ (truly / np.linalg.norm(truly)) > 0.95
+
+
+def test_kept_to_its_senses_the_drone_holds_its_place_by_dead_reckoning_not_by_a_position_fix():
+    game = Game(seed=5, obstacles=0, knows=SENSORS)
+    start = np.array(game.env.dyn.position)
+    autoplay(game, 6.0)
+    assert game.state == FLYING and not game._fix
+    # Where it believes it is: how far it has come, by adding up its own speed. Close, and not exact.
+    # (Measured from where it took off: nothing tells it where in the room that was.)
+    moved = np.array(game.env.dyn.position) - start
+    assert np.linalg.norm(moved) > 1.0
+    assert 1e-4 < np.linalg.norm(np.array(game._reckoned) - moved) < 0.3
+    assert np.linalg.norm(game.autopilot.finder.position - moved) < 0.3
+    # A pilot at the keys gets the position fix back, whatever the autopilot is allowed to know.
+    play(game, HANDS_OFF, 0.5)
+    assert game._fix
+
+
+def test_kept_to_its_senses_a_new_drone_remembers_nothing_and_a_new_pad_keeps_the_sketch():
+    game = Game(seed=2, terrain="pillars", obstacles=6, knows=SENSORS)
+    pilot = game.autopilot
+    autoplay(game, 6.0)
+    finder, sketch, pictures = pilot.finder, pilot.mapper, pilot.finder.memory.pictures
+    delivered = game.deliveries
+    while game.deliveries == delivered:
+        autoplay(game, 1.0)
+    autoplay(game, 1.0)
+    assert pilot.finder is finder and pilot.mapper is sketch and finder.memory.pictures > pictures  # the same memory
+    game.respawn()  # a new drone has not seen the room
+    game.update(pilot.controls())
+    assert pilot.finder is not finder and pilot.mapper is not sketch
+    assert pilot.finder.memory.pictures <= 1 and np.allclose(pilot.finder.position, 0.0)
+
+
+def test_kept_to_its_senses_the_panel_gives_the_pads_direction_and_not_its_distance(monkeypatch):
+    os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
+    app = App(Game(seed=3, knows=SENSORS), window=False)
+    written = []
+    renderer = app.renderer
+    label, text = renderer._label, renderer._text
+    monkeypatch.setattr(renderer, "_label", lambda words, *a, **k: written.append(words) or label(words, *a, **k))
+    monkeypatch.setattr(renderer, "_text", lambda words, *a, **k: written.append(words) or text(words, *a, **k))
+
+    def panel():
+        """Paint until the panel has been painted once more (it is only repainted on every third frame)."""
+        written.clear()
+        for _ in range(3):
+            app.frame()
+
+    try:
+        panel()  # a pilot at the keys: the instrument reads east, north and up, in metres
+        metres = [w for w in written if w.startswith("east ") and "north" in w]
+        assert any(w.startswith("TO LANDING PAD") for w in written) and len(metres) == 2  # (optical flow is the other)
+        assert not any("WHICH WAY" in w for w in written)
+        app.handle(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_f))  # the autopilot takes over, kept to its senses
+        for _ in range(90):
+            app.frame()
+        panel()
+        assert "WHICH WAY TO LANDING PAD" in written and not any(w.startswith("TO LANDING PAD") for w in written)
+        line = next(w for w in written if w.startswith("bearing "))
+        way = app.game.env.readings.to_waypoint
+        assert int(line.split()[1]) == pytest.approx((90.0 - math.degrees(math.atan2(way[1], way[0]))) % 360.0, abs=1.0)
+        # Nothing on that line is a length: a compass bearing, up or down, an angle. The metres are gone.
+        assert line.split()[2] in ("up", "down") and line.split()[4] == "deg" and line.endswith("no distance")
+        assert len([w for w in written if w.startswith("east ") and "north" in w]) == 1  # (only the optical flow)
+        app.handle(pygame.event.Event(pygame.KEYDOWN, key=pygame.K_i))  # ...and with everything known, metres again
+        panel()
+        assert any(w.startswith("TO LANDING PAD") for w in written) and not any("WHICH WAY" in w for w in written)
+        assert len([w for w in written if w.startswith("east ") and "north" in w]) == 2
+    finally:
+        app.close()
+
+
+def test_kept_to_its_senses_the_map_panel_shows_only_what_the_drone_has_seen():
+    game = Game(seed=3, terrain="walls", obstacles=6, knows=SENSORS)
+    pilot = game.autopilot
+    assert pilot.mapper is None  # nothing, until it first looks
+    game.update(pilot.controls())
+    sketch = pilot.mapper
+    width, depth, _ = game.env.world.size
+    assert sketch.seen.shape == (round(width / sketch.cell), round(depth / sketch.cell), 1)
+    assert sketch.course.cell == sketch.cell == pytest.approx(0.4)
+    at_first = sketch.seen.mean()
+    assert 0.0 < at_first < 0.3
+    autoplay(game, 30.0)
+    assert sketch.seen.mean() > 2 * at_first
+    tallest = sketch.plan_view()
+    assert tallest.shape == sketch.seen.shape[:2]
+    assert tallest.max() < 3.9  # (the ceiling is not drawn as something standing in the room)
+    # What it has drawn as standing up from the floor really is there: under each such square is a box, or a wall.
+    boxes = game.env.world.obstacles
+    assert (tallest > 0.6).sum() > 10
+    for i, j in np.argwhere(tallest > 0.6):
+        x, y = (i + 0.5) * sketch.cell, (j + 0.5) * sketch.cell
+        near_a_box = ((boxes[:, 0] - 0.6 <= x) & (x <= boxes[:, 3] + 0.6) & (boxes[:, 1] - 0.6 <= y) & (y <= boxes[:, 4] + 0.6)).any()
+        near_a_wall = min(x, width - x, y, depth - y) < 0.6
+        assert near_a_box or near_a_wall, (x, y)
+    # The path drawn on the panel is only the stretch it has just chosen (up or down to a height, then
+    # a metre and a half along): there is no plan to draw, and nothing that reaches the pad.
+    stretch = np.asarray(pilot.path, dtype=float).reshape(-1, 3)
+    assert len(stretch) <= 3
+    if len(stretch):
+        assert np.allclose(stretch[0], game.env.dyn.position)
+        assert np.hypot(*(stretch[-1, :2] - stretch[0, :2])) <= 1.5 + 1e-9
+
+
+def test_kept_to_its_senses_the_autopilot_still_goes_and_charges(monkeypatch):
+    no_planning(monkeypatch)
+    game = Game(seed=11, knows=SENSORS)
+    on_the_station(game, 0.9)
+    play(game, Controls(up=1), 0.8)
+    game.env.dyn.charge = 0.28
+    pilot = game.autopilot
+    charged = False
+    for _ in range(90 * 60):
+        game.update(pilot.controls())
+        assert game.state not in (CRASHED, GAME_OVER), game.env.crash
+        if game.env.on_charger and game.env.dyn.charge > 0.99:
+            charged = True
+            break
+    assert charged and pilot.to_charger
+    # Standing on the station, it notes "I shall want to get back here": its trail starts where it stands.
+    assert len(pilot.finder._trail) == 1 and np.allclose(pilot.finder._trail[0], pilot.finder.position)
+    asked = []
+    real = type(pilot.finder).new_goal
+    monkeypatch.setattr(type(pilot.finder), "new_goal", lambda self, back=False: asked.append(back) or real(self, back))
+    autoplay(game, 30.0)  # ...and then it carries on delivering
+    assert not pilot.to_charger and game.deliveries >= 1
+    assert len(pilot.finder._trail) > 5 and asked and not any(asked)  # (pads are not somewhere to go *back* to)
+    game.env.dyn.charge = 0.3
+    game.update(pilot.controls())
+    game.update(pilot.controls())
+    assert pilot.to_charger and asked[-1] is True and pilot.finder._retrace  # the station is
+
+
+def test_kept_to_its_senses_it_goes_through_a_window_and_finds_it_again_on_the_way_back(monkeypatch):
+    """Small course 208: a wall right across the room whose only opening is a window a metre up.
+
+    The first pad is through the window, a little to one side of it. An earlier Wayfinder began
+    feeling its way round a wall there with its hand on nothing, circled, wrote off every height
+    in turn and took 90 seconds. Coming back, it slid along the wall just under the window's
+    sill and missed it. (One delivery in the first minute then; four now.)
+    """
+    no_planning(monkeypatch)
+    game = Game(seed=208, terrain="any", room="small", kinds=terrain.ALL_STYLES, knows=SENSORS)
+    assert game.env.terrain_built == "walls"
+    autoplay(game, 60.0)
+    assert game.deliveries >= 3 and game.drones == 3
+
+
+def test_kept_to_its_senses_it_lands_on_a_pad_up_on_a_roof(monkeypatch):
+    no_planning(monkeypatch)
+    game = game_with_a_block(pad_on_it=True, knows=SENSORS)
+    autoplay(game, 40.0)
+    assert game.deliveries >= 1 and game.drones == 3
+
+
+def test_all_three_levels_can_be_changed_between_in_mid_flight():
+    game = Game(seed=2, terrain="pillars", obstacles=6)
+    pilot = game.autopilot
+    autoplay(game, 4.0)
+    assert pilot.aware and not pilot.feeling
+    game.set_knows(SENSORS)
+    game.update(pilot.controls())
+    assert pilot.feeling and pilot.finder is not None and pilot.follower is None and not game._fix
+    autoplay(game, 45.0)
+    delivered = game.deliveries
+    assert delivered >= 2
+    game.set_knows(OWN_MAP)
+    game.update(pilot.controls())
+    assert not pilot.feeling and pilot.navigator is not None and pilot.follower is not None and game._fix
+    assert pilot.mapper is pilot.navigator.mapper
+    autoplay(game, 30.0)
+    game.set_knows(AWARE)
+    game.update(pilot.controls())
+    assert pilot.aware and pilot.mapper is None
+    autoplay(game, 15.0)
+    assert game.deliveries > delivered and game.drones == 3
+
+
+def test_the_game_can_be_started_knowing_only_its_senses(monkeypatch, capsys):
     import play_manual
 
     monkeypatch.setenv("SDL_VIDEODRIVER", "dummy")
@@ -901,8 +1150,17 @@ def test_the_game_can_be_started_knowing_only_its_sensors(monkeypatch, capsys):
     real = play_manual.Game
     monkeypatch.setattr(play_manual, "Game", lambda *a, **k: made.append(real(*a, **k)) or made[-1])
     play_manual.main()
-    assert made[0].knows == SENSORS and made[0].autopilot.mapper is not None
+    pilot = made[0].autopilot
+    assert made[0].knows == SENSORS and pilot.feeling and pilot.navigator is None and pilot.mapper is not None
     assert "frames" in capsys.readouterr().out
+
+
+def test_the_three_levels_have_three_names_and_one_key_goes_round_them():
+    from play_manual import KNOWS, KNOWS_WORDS
+
+    assert KNOWS == (AWARE, OWN_MAP, SENSORS) and len(set(KNOWS)) == 3
+    assert KNOWS_WORDS == {"everything": AWARE, "map": OWN_MAP, "sensors": SENSORS}
+    assert set(KNOWS_NOTES) == set(KNOWS) and len(set(KNOWS_NOTES.values())) == 3
 
 
 def test_with_no_way_to_the_pad_the_autopilot_stays_on_the_ground():

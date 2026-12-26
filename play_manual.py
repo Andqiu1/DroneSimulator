@@ -35,8 +35,11 @@ falls.
     I            what the autopilot is allowed to know
                    FULLY AWARE    everything: the whole map of the room before it takes off, and
                                   exactly where it is, how fast it is going and which way up
-                   SENSORS ONLY   what its own instruments tell it, and nothing else: it starts
-                                  with an empty map and fills it in from its camera as it flies
+                   OWN MAP        what its own instruments tell it: it starts with an empty map,
+                                  fills it in from its camera as it flies, and plans on that
+                   SENSORS ONLY   no map to plan on and no planner. It is told which way the pad
+                                  is (not how far), and has to feel its way there with its
+                                  camera and its rangefinders
     P            show / hide the planned path to the pad (the yellow line)
     R            put the drone back on its pad (after a crash: bring out the next drone)
     N            new game on the next course
@@ -77,6 +80,7 @@ import numpy as np
 import pygame
 
 from controllers import FlightController, Navigator, PathFollower
+from controllers.wayfinder import Memory, Senses, Wayfinder
 from env import DroneEnv, EnvConfig, terrain
 from env.drone_env import CHARGE_SECONDS, CHARGER_RADIUS, ROOMS
 from env.dynamics import BatteryParams
@@ -96,11 +100,14 @@ MODE_NOTES = {
 }
 LANDED, FLYING, CRASHED, GAME_OVER = "LANDED", "FLYING", "CRASHED", "GAME OVER"
 # What the autopilot is allowed to know (the I key).
-AWARE, SENSORS = "AWARE", "SENSORS"
+AWARE, OWN_MAP, SENSORS = "AWARE", "OWN MAP", "SENSORS"
+KNOWS = (AWARE, OWN_MAP, SENSORS)  # the order the I key goes round them in
 KNOWS_NOTES = {
     AWARE: "FULLY AWARE: has the whole map, and the exact state",
-    SENSORS: "SENSORS ONLY: maps the room with its camera",
+    OWN_MAP: "OWN MAP: maps the room with its camera, and plans on that",
+    SENSORS: "SENSORS ONLY: no map, no planner, just which way the pad is",
 }
+KNOWS_WORDS = {"everything": AWARE, "map": OWN_MAP, "sensors": SENSORS}  # what --knows calls them
 
 EASY_SPEED = 2.5  # m/s at a held key
 EASY_ACCEL = 8.0  # m/s^2: how quickly the speed you ask for builds up, so the drone does not lurch
@@ -140,7 +147,7 @@ CRASH_REASONS = {
 HELP = (
     "MOUSE turn   W/S forward/back   A/D left/right   SPACE up   SHIFT down   Q/E turn   M free the mouse",
     "V first/third person   B room view   1 easy  2 sport   R back to pad   N next course   K knock   C camera",
-    f"F autopilot   I what it knows (everything / its sensors)   P show the path   H hide these lines   yellow pad: recharge in {CHARGE_SECONDS:.0f} s",
+    f"F autopilot   I what it knows (everything / own map / sensors only)   P show the path   H hide these lines   yellow pad: recharge in {CHARGE_SECONDS:.0f} s",
 )
 FLIGHT_KEYS = (
     pygame.K_w, pygame.K_s, pygame.K_a, pygame.K_d, pygame.K_SPACE, pygame.K_LSHIFT, pygame.K_RSHIFT,
@@ -188,7 +195,10 @@ class Game:
         self.controller = FlightController.for_drone(self.env.dyn)
         self._forget()
         self.mode = mode  # how the pilot has chosen to fly
-        self.knows = knows  # what the autopilot is allowed to know: AWARE (everything) or SENSORS (its own instruments)
+        self.knows = knows  # what the autopilot is allowed to know: AWARE, OWN_MAP or SENSORS
+        self.flights = 0  # how many times a drone has been stood on a pad (a new game, or R)
+        self._reckoned = [0.0, 0.0, 0.0]  # m: where the drone is by dead reckoning (its own speed, added up)
+        self._fix = True  # is the position fix being used to stay in place? (not when kept to SENSORS)
         self._flying_as: str | None = None  # how the drone is being flown right now: EASY whenever the autopilot has it
         self._auto = False  # did the autopilot fly the last tick?
         self.drones_per_game = drones
@@ -227,6 +237,7 @@ class Game:
         self._choose_pad()
         self._choose_charger()
         self._stand()
+        self.flights += 1
         self.say("", "", TEXT, 0.0)
 
     def respawn(self) -> None:
@@ -239,6 +250,7 @@ class Game:
             options={"on_ground": (*self.home, self.home_height), "obstacles": room, "target": (*self.pad, self.pad_height)}
         )
         self._stand()
+        self.flights += 1
         self.say("", "", TEXT, 0.0)
 
     def set_mode(self, mode: str) -> None:
@@ -345,7 +357,7 @@ class Game:
         return tuple(w - t for w, t in zip(self.env.waypoint, way))
 
     def set_knows(self, knows: str) -> None:
-        """Choose what the autopilot is allowed to know: AWARE or SENSORS. It plans afresh at its next tick."""
+        """Choose what the autopilot is allowed to know: AWARE, OWN_MAP or SENSORS. It starts afresh at its next tick."""
         self.knows = knows
 
     def position(self, aware: bool) -> tuple[float, float, float]:
@@ -371,6 +383,13 @@ class Game:
         # the keys, and an autopilot kept to its sensors, fly on what the instruments say.
         aware = c.auto and self.knows == AWARE
         s = env.exact_readings() if aware else env.readings
+        # Kept to SENSORS the autopilot has no position fix either: staying in
+        # place is done by dead reckoning, adding up the speed the optical flow
+        # reports. (That is kept going all the time, so it is there when wanted.)
+        self._reckoned = [p + v * dt for p, v in zip(self._reckoned, env.readings.velocity)]
+        fix = not (c.auto and self.knows == SENSORS)
+        if fix != self._fix:  # the two do not agree about where "here" is: let go of the place being held
+            self._fix, self._stay_xy, self._stay_z, self._seen_p = fix, None, None, None
         turn = self._turn_rate(c, s.euler[2], dt)
         if mode == MANUAL:
             # No flight controller at all. SPACE and SHIFT move the throttle
@@ -397,11 +416,13 @@ class Game:
         # Where the drone is and how fast it is going, by its own sensors. Both
         # readings jitter, so they are averaged over a tenth of a second. An
         # average runs that much behind, which the last line puts back.
-        position = self.position(aware)
+        position = self.position(aware) if fix else tuple(self._reckoned)
         felt = rotate(s.quat, s.accel)  # what the accelerometer feels, in world axes...
         gaining = (felt[0], felt[1], felt[2] - env.dyn.gravity)  # ...is the acceleration, once gravity is taken off
         if self._seen_v is None:
-            self._seen_v, self._seen_p, self._seen_a = list(s.velocity), list(position), list(gaining)
+            self._seen_v, self._seen_a = list(s.velocity), list(gaining)
+        if self._seen_p is None:
+            self._seen_p = list(position)
         blend = dt / STEADY
         self._seen_v = [old + blend * (new - old) for old, new in zip(self._seen_v, s.velocity)]
         self._seen_p = [old + blend * (new - old) for old, new in zip(self._seen_p, position)]
@@ -493,6 +514,7 @@ class Game:
         self.throttle = 0.0
         self._flying_as = None
         self._forget()
+        self._fix = True
         self._flown = False
         self._touchdown = 0.0
         self._on_floor = 0.0
@@ -725,16 +747,22 @@ class AutoPilot:
     AWARE     Everything. The planner is given the whole room before take-off,
               and the drone's place, speed and attitude are the simulator's
               own numbers, with no sensor in between.
-    SENSORS   Only what its instruments report. Where it is comes from the
+    OWN_MAP   Only what its instruments report. Where it is comes from the
               position fix, its attitude from the AHRS, its speed from the
               optical flow: all a little noisy. The map starts empty and is
               filled in from the camera's pictures as it flies
               (env/perception_mapper.py), so it has to look before it goes,
               and plans again whenever something turns up in the way. It keeps
               the map for as long as it stays in the same room.
+    SENSORS   No planner and no map to plan on, and no position fix. It is
+              told which way the pad is and nothing more: not how far, and
+              not where it is itself. A Wayfinder (controllers/wayfinder.py)
+              feels its way there with the camera and the two rangefinders,
+              and none of what is described above applies: no path, no carrot.
 
-    Both know where the pad and the charging station are (each has a radio
-    beacon), and both read the battery from the drone's own gauge.
+    The first two know where the pad and the charging station are (each has a
+    radio beacon); the third knows only their direction. All three read the
+    battery from the drone's own gauge.
 
     It minds the battery. When the charge drops below ``LOW`` it leaves
     whatever it was doing, flies to the charging station, lands on it and
@@ -742,6 +770,7 @@ class AutoPilot:
     """
 
     LOW = 0.3  # go and charge when the battery is below this
+    LOW_FEELING = 0.5  # ...and sooner than that when it has to feel its way there: that takes longer
     CRUISE = 0.9  # m: the path ends this high above the middle of the pad
     CLEAR = 0.25  # m: its feet this far above whatever it took off from, it sets off along the path
     REACH = 1.5  # m: carrot this far away (or more) = stick fully forward
@@ -754,7 +783,7 @@ class AutoPilot:
     def __init__(self, game: "Game"):
         self.game = game
         self.follower: PathFollower | None = None
-        self.navigator: Navigator | None = None  # SENSORS: plans on the map the camera has built, and looks after it
+        self.navigator: Navigator | None = None  # OWN_MAP: plans on the map the camera has built, and looks after it
         self.landing = False  # over the pad and coming down
         self.to_charger = False  # on its way to the charging station (or standing on it)
         self._planned_for = None  # the pad (and room, and knowledge) the present path leads to
@@ -763,9 +792,16 @@ class AutoPilot:
         self._lead: _OwnWaypoint | None = None  # where the Navigator keeps its carrot
         self._mapped = None  # the room the camera's map is of
         self._lost_for = 0.0  # s: how long it has been hovering with no way to go
+        self.finder: Wayfinder | None = None  # SENSORS: feels its way, with no path at all
+        self._finder_for = None  # the flight and the goal that Wayfinder is on
+        self._anchor = (0.0, 0.0, 0.0)  # where in the room its dead reckoning starts from (only for drawing it)
+        self._sketch: _Sketch | None = None  # what it remembers, laid over the room for the map panel
 
     @property
     def path(self) -> list:
+        """The planned path, for drawing. Feeling its way there is none: only the stretch it has just chosen."""
+        if self.feeling:
+            return self._next_stretch()
         return self.follower.path if self.follower else []
 
     @property
@@ -773,14 +809,21 @@ class AutoPilot:
         return self.game.knows == AWARE
 
     @property
-    def mapper(self) -> Mapper | None:
-        """The map the camera has built so far. None when the autopilot was simply given the map."""
+    def feeling(self) -> bool:
+        """Kept to its sensors alone: no map, no planner."""
+        return self.game.knows == SENSORS
+
+    @property
+    def mapper(self):
+        """What the camera has shown it so far, for the map panel. None when the autopilot was simply given the map."""
+        if self.feeling:
+            return self._sketch
         return None if self.aware or self.navigator is None else self.navigator.mapper
 
     @property
     def lost(self) -> bool:
-        """Kept to its sensors, it has looked everywhere it safely can and found no way to go."""
-        return not self.aware and self.navigator is not None and self.navigator.gave_up
+        """Mapping the room for itself, it has looked everywhere it safely can and found no way to go."""
+        return self.game.knows == OWN_MAP and self.navigator is not None and self.navigator.gave_up
 
     @property
     def goal(self) -> tuple[float, float]:
@@ -801,7 +844,7 @@ class AutoPilot:
         elif self.to_charger:
             self.to_charger = battery < 0.995
         else:
-            self.to_charger = battery < self.LOW
+            self.to_charger = battery < (self.LOW_FEELING if self.feeling else self.LOW)
 
     def _wanted(self) -> tuple:
         game = self.game
@@ -838,6 +881,9 @@ class AutoPilot:
         """Keep the path up to date: plan again for a new pad, after landing, or when knocked far off it."""
         game = self.game
         self._mind_the_battery()
+        if self.feeling:
+            self.follower = None  # no path to keep: it decides as it goes
+            return
         self._since_plan += game.env.dt
         landed = game.state == LANDED
         strayed = (  # (coming down on the pad is leaving the path on purpose)
@@ -869,6 +915,8 @@ class AutoPilot:
         if game.state in (CRASHED, GAME_OVER):
             return c
         self.refresh()
+        if self.feeling:
+            return self._feel_the_way(c)
         f = self.follower
         if f is None:
             return c  # no way to the pad: stay where it is
@@ -917,6 +965,110 @@ class AutoPilot:
             bearing = math.atan2(math.sin(facing - yaw), math.cos(facing - yaw))  # + = to the left
             c.turn = max(-1.0, min(1.0, bearing / 0.5))
         return c
+
+
+    # ------------------------------------------------------------------ SENSORS: no map, no planner
+    def _feel_the_way(self, c: Controls) -> Controls:
+        """Kept to its sensors: ask the Wayfinder which way to go next, and press the keys for that."""
+        game = self.game
+        goal = (*self.goal, self.goal_height)
+        if self.finder is None or self._finder_for is None or self._finder_for[0] != game.flights:
+            # A new drone, or a new room: it knows nothing about where it is standing.
+            self.finder = Wayfinder.for_drone(game.env)
+            self._anchor = tuple(game.env.dyn.position)
+            self._sketch = _Sketch(self.finder.memory, self._anchor, game.env.world.size)
+            self._finder_for = None
+        if self._finder_for != (game.flights, goal):
+            # (Going back to the charging station, it may follow its own trail from the last time it stood there.)
+            self.finder.new_goal(back=self.to_charger)
+            self._finder_for = (game.flights, goal)
+        if game.state == LANDED and self.to_charger and game.env.on_charger:
+            self.finder.mark_home()  # it will want to get back here: from now on it remembers the way it goes
+            return c  # standing on the charging station: wait for a full battery
+        s = game.env.readings
+        # The beacon's direction-finder: which way the pad is from here. The
+        # Wayfinder is handed the direction and nothing else (Senses.of throws
+        # the length away), and never sees where the drone is.
+        toward = tuple(g - p for g, p in zip(goal, game.measured_position()))
+        steer = self.finder.step(Senses.of(s, toward), game.env.dt)
+        self.landing = self.finder.landing
+        yaw = s.euler[2]
+        vx, vy, vz = steer.velocity
+        ahead, leftward = math.cos(yaw) * vx + math.sin(yaw) * vy, -math.sin(yaw) * vx + math.cos(yaw) * vy
+        c.forward, c.right = ahead / EASY_SPEED, -leftward / EASY_SPEED
+        if steer.land:
+            c.up = -1.0  # all the way down: the flight controller slows the last of it
+        elif vz >= 0.0:
+            c.up = min(1.0, vz / CLIMB_RATE)
+        else:
+            c.up = max(-1.0, vz / min(DESCENT_RATE, GENTLE_DESCENT + 1.2 * s.below))
+        if steer.face is not None:
+            bearing = math.atan2(math.sin(steer.face - yaw), math.cos(steer.face - yaw))  # + = to the left
+            c.turn = max(-1.0, min(1.0, bearing / 0.5))
+        return c
+
+    def _next_stretch(self) -> list:
+        """Where the Wayfinder has just decided to go: a short line from the drone, for drawing."""
+        finder = self.finder
+        if finder is None or finder.choice is None or self.game.state != FLYING:
+            return []
+        way, height, _ = finder.choice
+        x, y, z = self.game.env.dyn.position
+        level = self._anchor[2] + height
+        return [(x, y, z), (x, y, level), (x + 1.5 * math.cos(way), y + 1.5 * math.sin(way), level)]
+
+
+class _Sketch:
+    """A Wayfinder's memory, laid over the room it is really in, so the map panel can show it.
+
+    The Wayfinder does not know where in the room it started; the game does,
+    and uses that here and nowhere else. It has the three things the panel
+    asks of a map: ``plan_view()``, ``seen`` and ``course.cell``.
+    """
+
+    COARSE = 2  # the panel's squares are this many of the memory's cubes across
+
+    def __init__(self, memory: Memory, anchor, size):
+        self.memory = memory
+        self.course = self  # (the panel asks for ``course.cell``)
+        self.cell = memory.CELL * self.COARSE
+        self._n = self.COARSE
+        self._count = [int(math.ceil(side / self.cell)) for side in size[:2]]
+        # The first of the memory's cubes that lies over the room's floor, along x and along y.
+        self._low = [int(math.floor((-anchor[k] - memory.corner[k]) / memory.CELL)) for k in range(2)]
+        self._lift = anchor[2]
+        self._ceiling = size[2]
+
+    def _block(self, grid: np.ndarray) -> np.ndarray:
+        """The part of one of the memory's grids that is over the room, padded where the memory does not reach."""
+        n, (nx, ny) = self._n, self._count
+        out = np.zeros((nx * n, ny * n, grid.shape[2]), dtype=grid.dtype)
+        x0, y0 = self._low
+        ax, bx = max(0, x0), min(grid.shape[0], x0 + nx * n)
+        ay, by = max(0, y0), min(grid.shape[1], y0 + ny * n)
+        if ax < bx and ay < by:
+            out[ax - x0 : bx - x0, ay - y0 : by - y0] = grid[ax:bx, ay:by]
+        return out
+
+    def _coarse(self, flat: np.ndarray, how) -> np.ndarray:
+        n, (nx, ny) = self._n, self._count
+        return how(how(flat.reshape(nx, n, ny, n), axis=3), axis=1)
+
+    @property
+    def seen(self) -> np.ndarray:
+        """Has each square of the floor been looked at, at any height? Shape ``(nx, ny, 1)``."""
+        memory = self.memory
+        looked = self._block(memory.empty).any(axis=2) | (self._block(memory.hits) >= memory.BELIEVE).any(axis=2)
+        return self._coarse(looked, np.any)[:, :, None]
+
+    def plan_view(self) -> np.ndarray:
+        """For each square of floor, the height (m above the room's floor) of the tallest thing seen there."""
+        memory = self.memory
+        solid = self._block(memory.hits) >= memory.BELIEVE
+        tops = (np.arange(solid.shape[2]) + 1) * memory.CELL + memory.corner[2] + self._lift
+        tops = np.where(tops > self._ceiling - 0.05, 0.0, tops)  # (the ceiling is not a thing standing in the room)
+        tallest = (solid * np.maximum(tops, 0.0)).max(axis=2)
+        return self._coarse(tallest, np.max)
 
 
 def demo_pilot(game: Game) -> Controls:
@@ -1019,7 +1171,7 @@ class App:
                 self.auto = not self.auto
                 self.show_path = self.show_path or self.auto
             elif event.key == pygame.K_i:
-                game.set_knows(SENSORS if game.knows == AWARE else AWARE)
+                game.set_knows(KNOWS[(KNOWS.index(game.knows) + 1) % len(KNOWS)])
             elif event.key == pygame.K_p:
                 self.show_path = not self.show_path
             elif event.key == pygame.K_c:
@@ -1055,8 +1207,12 @@ class App:
             hud.append(KNOWS_NOTES[game.knows] + ("" if self.demo else "  (I)"))
             if game.autopilot.lost:
                 hud.append("no way found yet: looking again")
+            if self.auto and game.autopilot.feeling and game.autopilot.finder and game.state == FLYING:
+                hud.append(f"feeling its way: {game.autopilot.finder.doing}")
         renderer.path = game.autopilot.path if self.show_path else []
-        # Kept to its sensors, the map on the panel is the one the camera has built (grey: not looked at yet).
+        # Kept to its senses the autopilot is told which way the pad is, not how far: the panel says the same.
+        renderer.direction_only = self.auto and game.autopilot.feeling
+        # Without the whole map, the one on the panel is what the camera has shown it (grey: not looked at yet).
         renderer.mapper = game.autopilot.mapper if self.auto or self.show_path else None
         renderer.pads = [
             (*game.home, PAD_RADIUS, HOME_PAD, game.home_height), (*game.pad, PAD_RADIUS, TARGET, game.pad_height)
@@ -1107,9 +1263,10 @@ def main() -> None:
     parser.add_argument("--mouse", type=float, default=MOUSE_TURN, help="degrees of turn per pixel of mouse movement")
     parser.add_argument("--demo", action="store_true", help="the computer flies: it plans a path and follows it")
     parser.add_argument(
-        "--knows", choices=["everything", "sensors"], default="everything",
+        "--knows", choices=sorted(KNOWS_WORDS), default="everything",
         help="what the autopilot is allowed to know (the I key): everything = the whole map and its exact state; "
-        "sensors = only its own instruments, with a map it builds from its camera as it flies",
+        "map = only its own instruments, with a map it builds from its camera and plans on; "
+        "sensors = no map and no planner, only which way the pad is",
     )  # fmt: skip
     parser.add_argument("--max-frames", type=int, default=0, help="quit after this many frames (for testing)")
     parser.add_argument("--screenshot", default="", help="save the last frame to this file")
@@ -1117,7 +1274,7 @@ def main() -> None:
 
     game = Game(
         args.seed, args.obstacles, not args.no_noise, args.mode.upper(), args.drones, args.terrain, args.drain,
-        knows=AWARE if args.knows == "everything" else SENSORS, room=args.room, kinds=terrain.ALL_STYLES,
+        knows=KNOWS_WORDS[args.knows], room=args.room, kinds=terrain.ALL_STYLES,
     )  # fmt: skip
     app = App(game, {"third": CHASE, "first": FPV, "room": ROOM}[args.view], demo=args.demo, mouse_turn=args.mouse)
 
