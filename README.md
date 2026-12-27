@@ -2346,11 +2346,31 @@ the network is shown how to follow a moving point closely along a line, and
 a planned path is flown by following a moving point. That is the likeliest
 reason, and it has not been tested.
 
+**In a 4 m/s wind** that distance is gone again. The same tests with
+`--wind 4`, for lesson 7's network and lesson 9's:
+
+| In a 4 m/s wind | Lesson 7 | Lesson 9 | PID |
+| --- | --- | --- | --- |
+| The 205 courses, map known | 201 arrived, 3 crashed, 1 not in time | 203 arrived, 2 crashed | 205 arrived, nearest 7 cm |
+| The 205 courses, exploring | 205 arrived, nearest under 1 cm | 203 arrived, 1 crashed, 1 not in time | 204 arrived, 1 crashed |
+| Big room, 40 missions from anywhere to anywhere | 39 arrived, 1 crashed | 40 arrived, nearest 4 cm | 40 arrived, nearest 13 cm |
+| Landing, 30: on the station | 29 | 30 | 30 |
+| Five working days: days ending in a crash; places; charged | 2; 231; 12 of 13 | 2; 235; 12 of 12 | 1; 273; 17 of 17 |
+
+There is nothing to choose between the two networks here: each crashes on
+two or three of the 205 known courses and on two working days in five, and
+lesson 9's crashed once while exploring (on a course of walls), where lesson
+7's passed within a centimetre of something. (Lesson 7's column is the one
+in the sections above, flown again; it came out the same.) What the racing lessons taught about
+staying on a line is a still-air skill. Roadmap items 3 and 4 hold for
+lesson 9's network as they do for lesson 7's.
+
 The supplied network, `checkpoints/hover_latest.zip`, is still lesson 7's,
-and every other table in this README is about it. On these numbers lesson
-9's could take its place. It has not been flown through everything lesson
-7's was (the 205 courses in wind, landing and the working days in wind, the
-instruments and the blind tests), so it has not been given it.
+and every other table in this README is about it. Lesson 9's does in still
+air what lesson 7's does, keeps further from things there, and can race;
+in wind it is no safer. It has not been flown with perfect instruments or
+with its camera blacked out, and putting it in lesson 7's place would mean
+measuring every table here again, so that has been left.
 
 ### How it learned
 
@@ -3409,21 +3429,21 @@ What could come next (there is no fixed schedule):
    nothing in its lessons rewards staying on the line. The reward only knows
    the waypoint. Practice at chasing a moving waypoint along a path, with a
    cost for leaving the path, is the obvious next lesson. (This is about the
-   supplied network, lesson 7's. The racing lessons turned out to be
-   something like that practice: lesson 9's network passes 19 cm from the
-   nearest thing on the 205 known courses, where lesson 7's passes 5 cm. See
-   the last table under [Racing](#racing).)
+   supplied network, lesson 7's. In still air the racing lessons turned out
+   to be something like that practice: lesson 9's network passes 19 cm from
+   the nearest thing on the 205 known courses, where lesson 7's passes 5 cm.
+   Not in wind: see the last two tables under [Racing](#racing).)
 3. **Keeping to a path in wind.** Every network hovers in a 4 m/s wind, and
    none is safe on a path in it: lesson 5's crashed on 3 of 205 known courses,
-   lesson 6's on 4 and lesson 7's on 3, and lesson 7's crashed on two of five
-   working days in that wind. The lessons practise hovering in wind, never
-   following a path in it.
+   lesson 6's on 4, lesson 7's on 3 and lesson 9's on 2, and lesson 7's and
+   lesson 9's each crashed on two of five working days in that wind. The
+   lessons practise hovering in wind, never following a path in it.
 4. **Exploring in wind.** The PID controller crashed once in 205 unknown
    courses in a 4 m/s wind. The lesson-5 and lesson-7 networks did not crash,
    but each passed within 3 cm of something, lesson 7's within half a
-   centimetre, and the lesson-6 network hit a wall. The explorer's rules keep
-   it out of space it has not looked at; they do not yet leave room for
-   being blown about.
+   centimetre, the lesson-6 network hit a wall, and lesson 9's crashed on a
+   course of walls. The explorer's rules keep it out of space it has not
+   looked at; they do not yet leave room for being blown about.
 5. **The last half-centimetre.** Lesson 3, which never had to turn, hovered
    0.9 cm from its target. Lessons 5 to 7 hover 1.4 to 1.6 cm from it, and in
    a few episodes still turn slowly when nobody has asked them to. A cost for
