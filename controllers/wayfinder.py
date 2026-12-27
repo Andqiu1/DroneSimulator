@@ -113,7 +113,7 @@ cannot know about a doorway it has not seen. That is the point of it.
 from __future__ import annotations
 
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 
@@ -154,6 +154,14 @@ class Senses:
             above=float(readings.above),
             feet=int(readings.feet),
             goal=goal,
+        )
+
+    def shrunk(self, lengths: float, speeds: float) -> "Senses":
+        """The same moment in a room that many times smaller, flown that many times slower (see ``for_drone``)."""
+        if lengths == 1.0 and speeds == 1.0:
+            return self
+        return replace(
+            self, velocity=tuple(v / speeds for v in self.velocity), below=self.below / lengths, above=self.above / lengths
         )
 
 
@@ -561,15 +569,27 @@ class Wayfinder:
         self._bearings = bearings
 
     @classmethod
-    def for_drone(cls, env) -> "Wayfinder":
-        """A Wayfinder that knows its own drone: where its lens is, how long its legs are, how wide it is."""
-        airframe = env.dyn.airframe
+    def for_drone(cls, env, shrink: float = 1.0) -> "Wayfinder":
+        """A Wayfinder that knows its own drone: where its lens is, how long its legs are, how wide it is.
+
+        ``shrink``: for a room built larger than life. Everything in this file
+        is sized for a room a few metres across: how close it will pass, how
+        far its sketch reaches, how fast it dares to go. So in a room built
+        four times larger than life it is told every length four times smaller
+        (``Senses.shrunk``; its camera's picture is read as reaching a quarter
+        as far, and its drone is a quarter the size), and finds its way through
+        a room of the size it was made for. Whoever flies the drone makes what
+        it asks for bigger again.
+        """
+        airframe, camera = env.dyn.airframe, env.sensors.camera
+        if shrink != 1.0:
+            camera = Camera(replace(camera.params, max_range=camera.params.max_range / shrink))
         return cls(
-            env.sensors.camera,
-            airframe.from_com(*airframe.camera_pos),
+            camera,
+            tuple(c / shrink for c in airframe.from_com(*airframe.camera_pos)),
             airframe.camera_tilt,
-            drop=env.dyn.foot_drop,
-            reach=airframe.radius,
+            drop=env.dyn.foot_drop / shrink,
+            reach=airframe.radius / shrink,
         )
 
     def new_goal(self, back: bool = False) -> None:

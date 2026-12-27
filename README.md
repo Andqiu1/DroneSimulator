@@ -11,12 +11,14 @@ room it has been told nothing about, using only its camera.
 - **A flight controller** (classical PID) keeps it level, holds it on the spot,
   leans against a wind it can feel, and flies it where it is told. This is the
   baseline, and it is what flies the game.
-- **A neural network**, trained in seven lessons, does the same job from nothing
+- **A neural network**, trained in lessons, does the same job from nothing
   but its sensor readings: hover, fly in and stop dead, hold against wind,
   turn its nose where it is told, and do all of it on any battery from full
   down to nearly flat. Told to land, it comes down, stands on its legs with
   its rotors idling, and takes off again when it is told to: so it can keep
-  its own battery charged. See [Results](#results).
+  its own battery charged. An eighth lesson taught it to **race**: round a
+  course of gates at up to 15 m/s, leaning as far as 55°, nose first, within
+  a second a lap of the pilot that taught it. See [Results](#results).
 - **Obstacle courses grown from a seed number**: pillars, walls with doorways,
   hills. The same number always builds the same course. See
   [Courses from a seed](#courses-from-a-seed).
@@ -32,7 +34,13 @@ room it has been told nothing about, using only its camera.
   [Finding the way with no map](#finding-the-way-with-no-map).
 - **A game.** Fly it yourself: take off, cross the course to a landing pad and
   set it down on its legs, in first or third person. Or press `F` and watch the
-  autopilot do it. See [Fly it yourself](#fly-it-yourself).
+  autopilot do it. The room is 80 m long and 20 m high. See
+  [Fly it yourself](#fly-it-yourself).
+- **FPV flying.** Key `3` flies it the way a racing drone is flown: the keys
+  roll and pitch it at up to 400° a second, nothing levels it, and nothing
+  stops it going right over. See [FPV](#fpv-flown-like-a-racing-drone).
+- **A race.** Seven to ten gates round the room, three laps against the
+  clock, flown by you or by a racing pilot. See [The race](#the-race).
 
 **[Play it in your browser](https://andqiu1.github.io/DroneSimulator/play/)**:
 nothing to install. It is this simulator, running in the page. See
@@ -172,7 +180,7 @@ moves on to the next one.
 | `M` | Let go of the mouse pointer. Click in the window to steer with it again |
 | `V` | Switch between third person and first person |
 | `B` | Room view: stand outside and look in. `[` and `]` walk around the room |
-| `1` / `2` | Easy / Sport flying (see below) |
+| `1` / `2` / `3` | Easy / Sport / FPV flying (see below) |
 | `F` | Autopilot: the computer plans a path, flies it and lands, and goes to charge when the battery is low. Any flight key takes over again, in the mode you had chosen |
 | `I` | What the autopilot is allowed to know: everything, only a map it draws for itself, or no map at all and just the direction of the pad (see below). The screen says which for a few seconds, also when the autopilot is off |
 | `P` | Show or hide the planned path to the pad (the yellow line) |
@@ -189,11 +197,15 @@ balance the drone yourself.
 
 - **Easy** (the default): the keys ask for a direction. Let go and the drone
   brakes, levels out and stays exactly where it stops. Knock it (`K`) and it
-  flies back to where it was.
-- **Sport**: the keys lean the drone, up to 25°. Let go and it levels out, but
-  it keeps drifting until the air slows it down.
+  flies back to where it was. A held key is 6 m/s (2.5 m/s in the two smaller
+  rooms).
+- **Sport**: the keys lean the drone, up to 50° (25° in the two smaller
+  rooms). Let go and it levels out, but it keeps drifting until the air slows
+  it down.
+- **FPV**: the keys turn the drone, and nothing levels it. See
+  [FPV](#fpv-flown-like-a-racing-drone) below.
 
-The autopilot always flies the Easy way, whichever of the two you have
+The autopilot always flies the Easy way, whichever of the three you have
 chosen. It steers by asking for a speed; flown the Sport way a key is a lean,
 nothing brakes when it eases off, and it used to sail into the first wall
 (over six courses: no deliveries and 17 drones lost, against 100 deliveries
@@ -211,7 +223,11 @@ switch off: you have landed. These are crashes instead:
   comes up, so holding `Shift` puts it down at well under 1 m/s;
 - anything other than the legs touching the floor, such as a propeller when
   the drone comes down tilted;
-- hitting a wall, the ceiling or an obstacle, or tipping past 90°.
+- hitting a wall, the ceiling or an obstacle.
+
+Going over on its back is not a crash by itself, in any mode: it is one when
+something is hit. (In the simulator that the network trains in, tipping past
+90° still ends the episode.)
 
 **Anything flat is somewhere to land.** The top of a block, a roof, a table,
 a shelf, a bridge: come down on it with the legs and the drone stands there,
@@ -225,10 +241,102 @@ a course has roofs big enough, about two pads in five are **up on one**. The
 screen says so, the column of light stands on the roof, and landing on the
 floor underneath does not count: you are told how far above you the pad is.
 
-**The room** is 16 m long, 12 m wide and 5 m high, and the pads turn up all
-over it. `--room small` plays in the 8 x 6 x 4 m practice room instead: the
-one the network was trained in, and the one most of the measurements further
-down this page were made in (those made in the big room say so).
+**The room** is 80 m long, 60 m wide and 20 m high, and the pads turn up all
+over it. Its courses are the same ten kinds as ever, built four times larger
+than life: a doorway that was 1.5 m wide is 6 m wide here, so there is
+room to fly fast. The drone is the size it always was. `--room big` plays in
+the 16 x 12 x 5 m room the game used to have, and `--room small` in the
+8 x 6 x 4 m practice room: the one the network was trained in, and the one
+most of the measurements further down this page were made in (those made in
+the big room say so).
+
+### FPV: flown like a racing drone
+
+Key `3` (or `--mode fpv`). The other two modes ask the flight controller for
+a direction or a lean. This one asks it for a *rate of turning*, about the
+drone's own three axes, which is how a racing drone is flown:
+
+| Key | In FPV |
+| --- | --- |
+| `W` / `S` | Nose down / nose up, at up to 400° a second |
+| `A` / `D` | Roll left / right, at up to 400° a second |
+| `Q` / `E`, mouse sideways | Turn, at up to 220° a second |
+| Mouse forward / back | Nose down / up as well, 0.15° per pixel |
+| `Space` | More power, along the drone's own "up", wherever that points |
+| `Shift` | Less power |
+
+Let go of a key and the drone stops turning and **stays at the angle it has
+reached**. Nothing levels it and there is no limit on the angle, so it will
+loop and roll: hold `W` for a second and it has gone right round. A tap is a
+nudge: the spin takes a little over a tenth of a second to build up, and as
+long to die away.
+
+Two things are done for a pilot who has keys and not a throttle stick. With
+neither `Space` nor `Shift` held, the rotors push just hard enough to carry
+the drone's weight at the lean it has, up to 60° (past that it sinks), so
+flying level does not take a finger on `Space`. And as it goes over on its
+back the push fades to almost nothing, since upside down every newton drives
+it at the floor. Upside down and in trouble, press `1` or `2`: Easy and Sport
+right it from any angle.
+
+In first person the view looks 25° up from the nose, as a racing drone's
+camera does: flying forward means leaning forward, and a camera that looked
+along the nose would show the floor. In third person the viewer follows the
+way the nose points on the map, but not through a loop: half-way round, the
+nose points back the way it came, and a viewer that followed it would swing
+round the drone twice in every loop.
+
+It is still the flight controller that flies it. What you ask for is a rate,
+and the same inner loop that holds the drone level in the other modes holds
+it to that rate, so it does not wobble or drift off by itself. Only
+`--mode manual` hands you the four motors.
+
+### The race
+
+```powershell
+.\.venv\Scripts\python.exe play_manual.py --race
+```
+
+Seven to ten gates stand in a ring round the huge room, each a frame with an
+opening 5 m wide and 5 m high, at different heights. The next gate is lit
+green and has arrows through it showing which way to go; the one after is
+yellow. Fly through them in order, three times round. The clock starts as
+you go through the first gate and stops at the end of the third lap; the
+screen keeps your best lap and your best race on this course.
+
+- A race starts in FPV mode, on the pad. `1` and `2` fly it the Easy or the
+  Sport way if you would rather (`--mode easy`).
+- Go past a gate on the outside and it stays lit: turn round and go through
+  it. Through it backwards does not count.
+- Hit a gate's frame or a wall, or come down hard, and that drone is done:
+  `R` starts the race again. There are no lives to lose and the game never
+  ends.
+- `N` is the next course (courses are numbered, like the delivery game's:
+  `--seed 7`). `--laps 5` for a longer race.
+- The battery runs down as a real one does, so it lasts the race.
+- `F` hands the drone to the **racing pilot**, and `P` shows the line it
+  flies. Any flight key takes it back.
+
+`--race --demo` watches the racing pilot fly course after course.
+
+`--race --network checkpoints/lessons/8_fast.zip` gives the `F` key to the
+**neural network** instead (add `--demo` to watch it from the start). It is
+told what the racing pilot is told, a point to fly at and a speed, and what
+it does with the four motors is its own: nothing of the flight controller is
+in between. A network from before the racing lesson can be given the key as
+well. It gets round, in its own time: it was never told how fast to fly.
+
+**The racing line** is a smooth closed curve through the middle of every
+gate, straight through each one, and a speed for every metre of it: as fast
+as 20 m/s on the straights, slower where the line bends, so that the drone
+never needs to turn harder than it can, with the braking before each corner
+worked back from the corner.
+
+**The racing pilot** is the flight controller, allowed to lean 55° instead
+of 30°. A guide walks a point along the line a little way ahead of the drone
+and tells the pilot the speed the line is flown at there; the pilot flies at
+that point at that speed and keeps its nose the way it is going. It knows
+nothing about gates. It goes through them because the line does.
 
 **Scoring.** Landing on the green pad scores 100, plus up to 50 each for a soft
 touchdown (full marks at 0.3 m/s or slower), for landing in the middle, and for
@@ -380,12 +488,26 @@ the other nineteen its battery never fell below 37%. On course 117, a room of
 walls, it had been on its way to one pad for nearly three minutes when the
 game ended; the longest wait that did end in a delivery was 75 seconds.
 
-Options: `--view first`, `--mode sport`, `--mouse 0.3` (mouse sensitivity: degrees of turn per pixel, 0 for a mouse that does not steer),
+**In the huge room only the fully aware autopilot is safe so far.** Flying
+on its own map it lost a drone on two of the three courses tried at length
+(104 and 106), and kept to its sensors on two of twelve (104 and 108 of
+courses 100 to 111), each time coming down on a pad that stands close
+beside something taller. The pads are still placed with the clearances of
+the smaller rooms, and in the huge room those two autopilots keep four times
+as far from things as they do there, so a pad can be nearer to a wall or a
+roof's edge than they will go. In the same four minutes the sensors-only
+autopilot makes far fewer deliveries there than in the big room (42 on those
+twelve courses, against 102 on six) for the same reason. Not fixed yet;
+`--room big` has neither fault.
+
+Options: `--view first`, `--mode sport` or `--mode fpv`, `--mouse 0.3` (mouse sensitivity: degrees of turn per pixel, 0 for a mouse that does not steer),
 `--seed 7` (start on course 7), `--terrain hills` (what the courses are made
 of: any of the ten kinds listed under [Courses from a seed](#courses-from-a-seed),
-or `any`, the default), `--room small` (the practice room), `--obstacles 8` (how much to build, from 0, an empty room, to 40), `--drones 5`,
+or `any`, the default), `--room big` or `--room small` (the two smaller rooms), `--obstacles 8` (how much to build, from 0, an empty room, to 40), `--drones 5`,
 `--drain 3` (how many times faster than a real battery the game's runs down:
-6 unless told otherwise, 1 for a real one), `--no-noise` (perfect sensors),
+left out, 3 in the huge room, which is five minutes of flying, and 6 in the
+other two; 1 for a real one), `--no-noise` (perfect sensors), `--race` and
+`--laps 5` (see [The race](#the-race)),
 `--demo` (the autopilot flies from the start), `--knows map` or
 `--knows sensors` (the autopilot starts out on its own map, or kept to its
 sensors and the pad's direction), `--scale 2` (how big to draw the window,
@@ -434,11 +556,12 @@ mode. The address chooses the game:
 | `play/` | a new course every time, you fly |
 | `play/?demo=1` | the autopilot flies, and cannot be interrupted. If it loses a drone it brings out the next by itself a few seconds later, and after the last one it starts the next course |
 | `play/?seed=7` | course 7 |
-| `play/?room=small` | the 8 x 6 m practice room |
+| `play/?race=1` | [the race](#the-race): gates, three laps, a clock. `&laps=5` for five, `&demo=1` to watch the racing pilot |
+| `play/?room=big` or `small` | the 16 x 12 m room the game used to have, or the 8 x 6 m practice room |
 | `play/?terrain=city` | one kind of course (the names are under [Courses from a seed](#courses-from-a-seed)) |
 | `play/?knows=map` or `sensors` | what the autopilot starts out knowing (`I` changes it) |
 | `play/?view=first` or `room` | the view to start in |
-| `play/?mode=sport` | sport mode |
+| `play/?mode=sport` or `fpv` | sport mode, or [FPV](#fpv-flown-like-a-racing-drone) |
 | `play/?bench=1` | measures how fast this computer flies a tick, and says so under the picture |
 
 They can be joined with `&`: `play/?seed=7&demo=1&knows=map`. An address the
@@ -749,6 +872,8 @@ env/
   camera.py        the 32x32 depth camera
   sensors.py       gyro, accelerometer, AHRS, optical flow, rangefinders, battery monitor
   drone_env.py     the Gymnasium environment: observations, reward, episode end
+  race.py          the race: gates, a course of them from a seed, the racing line, the rules, the guide
+  race_env.py      the race as a Gymnasium environment: for the game, and for the network to practise in
   factory.py       how the network's outputs become throttles
   model.py         reads the drone's 3D model file, and works out which face is in front of which
   palette.py       the colours everything is drawn in
@@ -759,12 +884,14 @@ controllers/
                          brings the drone over a spot to land on; sends it to charge
   wayfinder.py           finds the pad with no map and no planner: only its senses
                          and the pad's direction (the game's "sensors only" level)
+  racer.py               the racing pilot: the flight controller, leaning up to 55 degrees
 models/
   custom_drone_net.py    the network's CNN + MLP "front end"
 assets/
   quadcopter.obj   the drone's 3D model: what you see flying (a Wavefront OBJ file) ...
   quadcopter.mtl   ... and its materials: colours, shine, glow, see-through
 game.py            the game's rules: pads, score, battery, crashes, and the autopilot (no window)
+race_game.py       the race's rules: gates, laps, the clock, and the racing pilot at the F key (no window)
 play_manual.py     fly it yourself: the game's window, keys and mouse
 web_game.py        the same game for a web page: keys in, what to draw out
 play/              the web page: index.html, play.js (draws it with three.js), logic.js (its own small
@@ -774,7 +901,7 @@ _config.yml        tells GitHub Pages to serve the Python files the page fetches
 view_model.py      look at the 3D model by itself, or at one of your own
 train.py           train a network by practice (PPO, reinforcement learning)
 teach.py           teach a network by showing it what a teacher does (imitation learning)
-evaluate.py        watch or score a pilot: hovering, missions, exploring, landing, working days
+evaluate.py        watch or score a pilot: hovering, missions, exploring, landing, working days, races
 options.py         checks on what is typed on the command line (a negative seed, no drones), shared by all the programs
 plot_training.py   draw the learning curves from a training run
 checkpoints/       the supplied network (hover_latest.zip), and lessons/ with the network after each lesson
@@ -930,7 +1057,7 @@ Stable-Baselines3's `check_env`.
 **Observation:** a dictionary.
 
 - `camera`: the 32×32×3 picture.
-- `telemetry`: 27 numbers scaled to −1..1, all in the drone's own axes:
+- `telemetry`: 31 numbers scaled to −1..1, all in the drone's own axes:
 
 | Index | Name | Meaning |
 | --- | --- | --- |
@@ -945,6 +1072,8 @@ Stable-Baselines3's `check_env`.
 | 23-24 | `face_x, face_y` | which way to point the nose (below) |
 | 25 | `land` | 1 = land on the waypoint and stand there; 0 = fly (below) |
 | 26 | `feet` | how many of its four feet are on the floor: 0, ¼, ½, ¾ or 1 |
+| 27-29 | `fast_x, fast_y, fast_z` | velocity again, ÷ 25 m/s (below) |
+| 30 | `pace` | how fast to fly, ÷ 25 m/s. 0 = in its own time (below) |
 
 **The drift memory** is the network's only memory. The network itself forgets
 everything between one step and the next, so on its own it could never notice
@@ -974,6 +1103,14 @@ above the floor, and its idea of where it is jitters by a centimetre or two,
 so each foot has a switch that closes when the foot is pressed against the
 floor. `env.set_landing(None)` says it may fly again (and `set_waypoint` says
 where to). A network trained before these inputs existed is not shown them.
+
+**How fast to fly.** Everything up to here was built for flying a few metres
+at a walking pace: `vel` runs off its scale at 5 m/s, and nothing says how
+fast to go, so the network takes its own time (about 1.5 m/s along a path).
+A race is flown at 15 m/s. So the velocity is given a second time on a scale
+that reaches 25 m/s, and `pace` is the speed being asked for. It is 0
+everywhere but in a race, and a network trained before these inputs existed
+is not shown them.
 
 "Land" means "come straight down". Getting over the spot first is somebody
 else's job: `LandingApproach` in `controllers/navigator.py` puts the waypoint
@@ -1107,7 +1244,7 @@ Three choices matter:
    it was switched off for real flying. Shrinking the jitter late in training
    lets the network re-learn the exact hover throttle.
 
-**Seven lessons.** The network is taught in stages, each carrying on from the
+**Eight lessons.** The network is taught in stages, each carrying on from the
 network the stage before produced. This is called a *curriculum*: learn the
 easy version first, then make it harder.
 
@@ -1120,6 +1257,7 @@ easy version first, then make it harder.
 | 5. `steady` | Lesson 4 again, but with turning practice in only half of the episodes. The other half are left alone, so that a long, undisturbed hover is practised again | `train.py --run-name steady --resume checkpoints/look_latest.zip --start-noise 0.05 --lr 0.0001 --turning 0.5 --spawn-radius 1.5 --spawn-speed 2.0 --terrain any --max-wind 4 --timesteps 2500000` |
 | 6. `taught` | Everything so far, on any battery from full down to 5%. This lesson is not practice: a teacher shows the network what to do (see below) | `teach.py --student checkpoints/steady_latest.zip --run-name taught` |
 | 7. `land` | Told to land, it comes down, stands on its legs with the rotors idling, and takes off again when it is told to. Taught by a teacher, like lesson 6 | `teach.py --lesson landing --student checkpoints/taught2_latest.zip --run-name land --rounds 6`, and two more runs (see below) |
+| 8. `fast` | Racing: round a course of gates in the huge room at up to 15 m/s, leaning as far as 55°, nose first. Taught by a teacher, like lessons 6 and 7, but this teacher is the racing pilot | `teach.py --lesson fast --student checkpoints/lessons/7_land.zip --run-name fast --rounds 12 --low-battery 0.3` |
 
 Within a lesson the difficulty is also turned up gradually: the throws widen
 over the first quarter of the run, and the wind stays at zero for the first
@@ -1130,8 +1268,10 @@ something new it has to start experimenting again, so `--start-noise` turns
 its exploration noise back up at the start of the next lesson.
 
 Lesson 4 gives the network two inputs it did not have before (which way to
-face), and lesson 7 two more (the order to land, and the switches in its
-feet). The saved network is widened to take them, with the new inputs'
+face), lesson 7 two more (the order to land, and the switches in its
+feet), and lesson 8 four (how fast to fly, and its own speed along its three
+axes on a scale that does not run out at 5 m/s). The saved network is widened
+to take them, with the new inputs'
 weights at zero. So it starts the lesson flying exactly as it did, ignoring
 the new inputs, and learns to use them from there.
 
@@ -1211,6 +1351,48 @@ tried whether fewer rounds would then do.
 `teach.py --lesson landing --student checkpoints/lessons/6_taught.zip --try-teacher 20`
 scores the teacher by itself on the landing test.
 
+**Lesson 8 has a teacher that is not a network.** It is the racing pilot of
+[The race](#the-race): the flight controller, allowed to lean 55°, chasing a
+point round the racing line at the line's speed. In every racing simulator a
+copy of that pilot works out, at each step, what it would do with the four
+motors, and that is the answer the student is to give. The student is told
+what the pilot is told, through its telemetry: where the point is, which way
+to face, and how fast to fly. It also gets its own speed a second time, on a
+scale that goes up to 25 m/s. The old one runs out at 5, and a race is flown
+at 15.
+
+Two simulators in three race, in the huge room: one episode in four from the
+pad, the rest from somewhere on the racing line, already at speed. The other
+third fly the earlier lessons (hovering, wind, turning, a low battery,
+landing), and there the teacher is the network itself as lesson 7 left it.
+What it could already do is kept by going on doing it.
+
+This teacher keeps nothing in its head from one moment to the next: no
+heading of its own, and none of the flight controller's running totals. The
+lesson had to be run three times to find out that it must not (see
+[How it learned](#how-it-learned)).
+
+Lesson 8 was twelve rounds of 120,000 steps, in one run of 100 minutes. On
+twelve courses it had never flown, its network finished twelve races out of
+twelve from the pad, at 14.1 seconds a lap where its teacher does 14.0, with
+its nose typically 12° off the way it was going (its teacher: 12°). On the
+same small samples the earlier lessons held: it hovers 1.2 cm from its target
+(lesson 7's network: 1.3 cm), lands on the charging station twelve times in
+twelve, 6 cm from the middle (5 cm), and arrives on twelve missions out of
+twelve.
+
+**Practice on top of lesson 8** is what `train.py --racing` is for: PPO from
+the taught network, with two simulators in three racing for reward (5 a
+metre round the line, 10 a gate, less for being off the line or looking
+somewhere else, −100 for a crash) and the rest going on with the earlier
+lessons. The teacher is a pilot that plays safe, and the reward pays about 8%
+more for flying its line a tenth faster than it does, so there is something
+for practice to find. `--critic-first 500000` lets only the critic learn for
+the first half million steps: the taught network has never been paid for
+racing, and until its critic can tell a good moment from a bad one, the
+actor's changes would be guesses. Whether practice makes it faster without
+costing it what it knows is being measured: see [Results](#results).
+
 The network each lesson ended with is kept in `checkpoints/lessons/`, together
 with the reward statistics `--resume` needs. So any lesson can be run again
 from the one before it, for example lesson 4 with
@@ -1235,6 +1417,9 @@ Useful options:
 | `--lr 0.00015` | learning rate at the start of the run (0.0003 unless told otherwise) |
 | `--turning` | practise pointing the nose where it is told: every few seconds a new heading to face, or "keep turning". `--turning 0.5` does this in half of the episodes and leaves the rest as plain hovering |
 | `--landing 0.5` | practise landing and taking off in half of the episodes, in a room with a floor the drone can stand on (lesson 7 was taught, not practised; this is there for experiments) |
+| `--racing 0.67` | two simulators in three race (see lesson 8); the rest go on with the earlier lessons. Needs `--resume` with a network that has been taught to race |
+| `--critic-first 500000` | for this many steps only the critic learns (what a moment is worth); the flying is left alone until then |
+| `--clip 0.1` | how far one round of training may move the network's choices (PPO's clip range; 0.2 unless told otherwise) |
 | `--low-battery 0.05` | practise on a part-used battery: episodes start somewhere between 5% charge and full. Without it every episode starts full. The lowest charge slides down from full over the first half of the run; `--battery-ramp 0` starts on every level at once |
 | `--run-name windy` | names the log folder and the checkpoints |
 
@@ -1250,10 +1435,12 @@ one run of each, on noisy sensors, with the same episodes for every pilot.
 
 The network as it was at the end of each lesson is kept in
 `checkpoints/lessons/` (`1_exact.zip`, `2_brake.zip`, `3_windy.zip`,
-`4_look.zip`, `5_steady.zip`, `6_taught.zip`, `7_land.zip`), so every row
-below can be flown again: put that file in place of
+`4_look.zip`, `5_steady.zip`, `6_taught.zip`, `7_land.zip`, `8_fast.zip`),
+so every row below can be flown again: put that file in place of
 `checkpoints/hover_latest.zip` in the command. The supplied network,
-`checkpoints/hover_latest.zip`, is the one from lesson 7.
+`checkpoints/hover_latest.zip`, is the one from lesson 7, and every table
+here is about it unless it says otherwise. Lesson 8's network is lesson 7's
+taught to race (see [Racing](#racing)).
 
 **In short.** Each lesson added a skill. Lesson 4 paid for its new skill with
 precision, lesson 5 won most of that back, lesson 6 made all of it work on
@@ -1972,6 +2159,35 @@ among the five. On one of those two the PID crashed as well. The landings
 themselves went well in the wind: 12 of 13 trips ended with a full battery,
 and the thirteenth was still under way when that day's five minutes ran out.
 
+### Racing
+
+Three laps from the pad, in the huge room, on courses nobody was trained on
+(`evaluate.py checkpoints/lessons/8_fast.zip --race --episodes 12 --seed 1`
+flies the racing pilot and the network round the same twelve):
+
+| | Courses | Finished | Typical lap | Best lap | Top speed |
+| --- | --- | --- | --- | --- | --- |
+| The racing pilot | 60 | 60 | 13.5 s | 12.2 s | 16.3 m/s |
+| The same pilot as lesson 8's teacher, keeping nothing between steps | 60 | 60 | 14.0 s | 12.6 s | 15.3 m/s |
+| **Lesson 8's network** | 12 | 12 | 14.1 s | 12.9 s | 14.7 m/s |
+| Lesson 7's network (never taught to race) | 3 | 0 inside the 150 s a race is given | 69 s | | 3.1 m/s |
+
+Nobody crashed and nobody missed a gate. The network's nose was typically
+12° off the way it was going, and less than 21° for nine tenths of the time
+(the racing pilot's: typically 11°). The nearest it came to a gate's frame
+or anything else was 1.1 m.
+
+So the network flies a race as its teacher does, a tenth of a second a lap
+behind it, and four to five times as fast as it flew before the lesson. It
+is half a second a lap behind the game's racing pilot, which is what the
+teacher gave up to be something a network can copy (see
+[How it learned](#how-it-learned)).
+
+These are small samples for the network. The earlier lessons were checked on
+twelve episodes each at the same time (hovering 1.2 cm from the target,
+twelve landings on the station out of twelve, twelve missions out of
+twelve), and have not yet been put through the longer tests of this section.
+
 ### How it learned
 
 ![Learning curves over the lessons](docs/training_lessons.png)
@@ -2261,6 +2477,65 @@ Two things the lesson taught the rest of the project:
 Practice on top of the teaching (`train.py --landing`) has not been tried for
 landing. After lesson 6 it cost exactness and bought nothing.
 
+**Lesson 8: a teacher with something on its mind.** The racing lesson was
+run three times, and the first two taught the network something nobody had
+meant to teach it.
+
+The first run looked like a success. After three rounds the network finished
+six races out of six, with laps of 13 to 15 seconds at up to 15 m/s; before
+the lesson it had flown the same courses at 3 m/s, 69 seconds a lap. But its
+throttles would not come any closer to its teacher's: 10.0% of full throttle
+away after round 3, then 10.3%, 10.3%, 10.5%, 10.6%, 10.5%. And in round 7 it
+crashed in two races out of twelve.
+
+Splitting that difference up showed where it was. Almost none of it was in
+the four throttles together (how hard to push). Nearly all of it was between
+them, in the pattern that turns the nose, and there the student's answers had
+nothing to do with the teacher's: a correlation of 0.03. Watching where the
+nose pointed settled it. The racing pilot keeps its nose within about 13° of
+the way it is going. The network's was typically 108° off: it raced
+sideways and backwards as readily as forwards. It got round because a
+quadcopter flies as well in any direction, and nothing in what it had been
+taught made it care.
+
+The teacher had been answering a different question. The flight controller
+keeps a heading of its own, which it moves on by whatever turn it is asked
+for, and steers the nose to that. While the teacher flies, that heading and
+the nose are the same thing. From the second round on the student flies and
+the teacher is only asked what it would do, and its private heading wanders
+off on its own. Its answer for turning was then about a heading the drone
+had never been on. Nothing the student could see explained it, so the
+student learned the average of it, which is nothing.
+
+The racing pilot now turns from where its nose is. That is better for the
+pilot as well: its nose is typically 11° off where it was 13°, for less
+twisting, because in a hard corner the nose no longer has a heading to catch
+up with afterwards.
+
+The second run kept its nose where it was going from the second round on.
+But the teacher's answer for turning, with the student flying, still
+averaged 10% of full throttle to one side. This time it was the running
+total in the loop that holds the turn rate (the "I" of its PI controller).
+With the pilot flying, that total stays near nothing: 0.7 rad/s² out of a
+limit of 20. With a student flying, one that turns a little slower than the
+pilot would, it fills to the limit and stays there. Taking it out changes
+nothing for the pilot: the same laps to the hundredth of a second over six
+courses.
+
+So the third run's teacher keeps nothing at all from one moment to the next
+(`shown_gains` in `controllers/racer.py`): what it says follows from what
+the drone senses at that moment, whoever has been flying. That costs the
+teacher its other two running totals, for rolling and pitching, which are
+worth 3% of a lap to it: 13.97 seconds where the game's racing pilot does
+13.53, and 60 races finished out of 60 either way. In return the student can
+learn exactly what it is shown. Its throttles came to within 6.8% of the
+teacher's after the second round, 4.3% after the sixth and 2.9% after
+the twelfth, where the first run had stuck at 10%.
+
+A network that remembers nothing can only be taught by a teacher whose
+answers need no memory. Lessons 6 and 7 had that without trying: their
+teacher was the network itself.
+
 **Speed.** One simulator runs about 2,100 steps per second on one core.
 Training with 12 simulators managed 650 to 900 steps per second overall with
 the laptop to itself; the laptop slows to roughly 60% speed when hot. The five
@@ -2297,8 +2572,8 @@ explores (the mapper and the planner run too). Training draws nothing at all.
 
 ## Tests
 
-`pytest` runs 1202 checks (twenty to thirty-five minutes on a laptop, depending on
-what else it is doing). Some of what they pin down:
+`pytest` runs 1376 checks (about thirty-five minutes on a laptop with nothing
+else to do). Some of what they pin down:
 
 - Free fall matches the textbook; a tumbling drone conserves angular momentum.
 - A part-used battery lifts less for the same throttle, and the PID controller
@@ -2724,6 +2999,64 @@ game is loaded the way the page loads it):
 - Pressing `I` with the autopilot off puts the same line on the page as in
   the window, for the same few seconds.
 
+FPV flying and the huge room (`tests/test_fpv.py`):
+
+- In FPV a key held rolls or pitches the drone at its rate and no faster,
+  right over and round again; let go, and it stops turning and stays at
+  whatever lean it was left at. Nothing levels it.
+- Upside down, the rotors stop pushing the drone at the floor. `1` or `2`
+  rights it from any angle.
+- Tipping over costs nothing in the game until something is hit. Easy and
+  Sport still have their lean limits, and the autopilot flies the easy way
+  whichever mode the pilot chose.
+- The mouse pitches the nose in FPV and nowhere else, and only while it is
+  caught. The first-person view looks up from the nose only in FPV.
+- Through a whole loop the viewer behind the drone never jumps or swings
+  round, in the window and on the page.
+- The huge room's course is the big room's built four times larger, the game
+  is flown faster and planned coarser there, and the autopilot delivers in it.
+
+The race (`tests/test_race.py`):
+
+- A gate is only flown through the right way and through its opening. The
+  same number builds the same course. Every course can be raced: its line
+  goes through the middle of every gate in order, keeps clear of every
+  frame, and its speeds can be flown.
+- The clock starts at the first gate, a lap is every gate in order, and a
+  gate flown past on the outside has to be gone back for.
+- The racing pilot flies three laps from the pad with its nose the way it is
+  going. It turns from where its nose is, not from where it meant it to be:
+  asked what it would do while somebody else flies, it still says "turn
+  toward the point".
+- The reward pays for racing, less for racing with the nose anywhere, less
+  again for dawdling, and nothing for falling out of the air.
+- In the game a race starts on the pad in FPV with the clock stopped; a crash
+  ends it and `R` starts it again; the racing pilot finishes and the screen
+  says so; `P` shows the racing line.
+- The `F` key can be given to another pilot, which is shown what a network is
+  shown in training, and the window keeps the camera on for it.
+- The window and the page play a race, turn down what a race is not, and a
+  demonstration goes on to the next course by itself.
+
+The racing lesson and the practice after it (`tests/test_fast_lesson.py`,
+`tests/test_race_practice.py`):
+
+- A racing simulator hands over, next to each observation, exactly what the
+  racing pilot would do there, and the network is never shown it.
+- The teacher keeps nothing in its head: what it says about turning can be
+  worked out from what the student sees. (With the heading the flight
+  controller keeps for itself left in, it cannot.)
+- In the simulators that fly the earlier lessons the teacher is the network
+  as it was, and a lesson with moments that have no answer for the critic
+  is still learned from.
+- Lesson 8's network flies the first 25 seconds of a race from the pad
+  without a crash, at over 11 m/s, with its nose typically less than 20°
+  off the way it is going. It still hovers within 4 cm, lands on a charging
+  station and takes off again.
+- In racing practice the race simulators come first and the rest go on with
+  the earlier lessons; while `--critic-first` lasts only the critic's
+  numbers change; the log keeps racing and the earlier lessons apart.
+
 The page's own script (`tests/test_page.py`; these need Node.js and are
 skipped without it):
 
@@ -2750,7 +3083,7 @@ skipped without it):
 ## Changes from the original brief
 
 - **3D, not 2D.** A standard X quadcopter with four motors, so the action is
-  four throttles and the telemetry has 27 values.
+  four throttles and the telemetry has 31 values.
 - **`pygame-ce`** instead of `pygame` (see Setup).
 - **The camera is a depth camera** with colour-coded surfaces, so that a map
   can be rebuilt from the picture alone.
@@ -2765,20 +3098,23 @@ skipped without it):
 - **`play_manual.py` is a game** (take off, land on pads, score, recharge)
   with first and third person views, numbered courses and an autopilot, not
   only a test flight.
-- **Two lessons are not reinforcement learning.** Lessons 1 to 5 are PPO, as
-  the brief asked. Lesson 6 (flying on a part-used battery) and lesson 7
-  (landing) are taught by imitation: practice alone was far too slow at the
-  first, and for the second a good teacher was a few lines away.
+- **Three lessons are not reinforcement learning.** Lessons 1 to 5 are PPO,
+  as the brief asked. Lesson 6 (flying on a part-used battery), lesson 7
+  (landing) and lesson 8 (racing) are taught by imitation: practice alone
+  was far too slow at the first, for the second a good teacher was a few
+  lines away, and for the third the teacher was already flying the game's
+  races.
 
 ## Roadmap
 
 What could come next (there is no fixed schedule):
 
-1. **The network in the game.** The network can now do everything the game's
-   autopilot does: follow a planned path, land on a pad, and go and charge
-   when its battery is low. In the game it is still the flight controller
-   that flies, for you and for the autopilot. A second autopilot that hands
-   the throttles to the network would let the two be watched side by side.
+1. **The network in the delivery game.** In a race the `F` key can be given
+   to the network (`--race --network`). In the delivery game it is still the
+   flight controller that flies, for you and for the autopilot, though the
+   network can do everything that autopilot does: follow a planned path,
+   land on a pad, and go and charge when its battery is low. The page has no
+   network at all: PyTorch does not run there.
 2. **Keeping its distance.** The network gets where it is going, but it passes
    far closer to obstacles than the PID does: within a few centimetres on some
    courses. At speed it strays 30 cm and more from the planned line, and
@@ -2802,7 +3138,8 @@ What could come next (there is no fixed schedule):
    turning unasked might close some of that. Most of it is the camera: see
    the next item but one.
 6. **More lessons by showing.** Lesson 6 took 42 minutes to teach something
-   that hours of practice had not, and lesson 7 taught landing in 77. The
+   that hours of practice had not, lesson 7 taught landing in 77, and lesson
+   8 taught racing in 100. The
    same might work wherever a good teacher already exists. The PID controller keeps its distance from
    obstacles and leans into a wind it can feel, and the network could be
    shown how it does both.

@@ -110,7 +110,7 @@ def test_every_line_of_help_fits_in_the_view(scale):
     env = DroneEnv(EnvConfig(landing=True))
     env.reset(seed=2)
     renderer = Renderer(env, window=False, scale=scale)
-    for line in play_manual.HELP:
+    for line in play_manual.HELP + play_manual.RACE_HELP:
         assert renderer.small.size(line)[0] <= renderer.view_w - renderer.u(24), line
     renderer.close()
     env.close()

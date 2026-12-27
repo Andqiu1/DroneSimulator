@@ -154,8 +154,9 @@ class Navigator:
     SCAN_AHEAD = LOOK_ROUND  # rad: while turning to look round, aim this far ahead of the nose
     CLIMBS = 6  # how many times it may try from "the highest spot it can reach"
     LOOKS = 8  # how many times it may go somewhere else for a look, before it gives up
-    SEES_UP = 0.34  # how far up the camera sees for each metre away (the top of its picture is 20 degrees above level)
-    SEES_TO = 5.0  # m: and how far away
+    # How far up the camera sees for each metre away: the top of its picture is 20 degrees above level.
+    # (How far away it sees is the mapper's ``max_range``.)
+    SEES_UP = 0.34
 
     def __init__(self, env, course: Map | None = None, mapper=None, margin: float = 0.5, cell: float = 0.25, **follow):
         self.env = env
@@ -484,7 +485,7 @@ class Navigator:
         to = hidden[None, :, :] - spots[:, None, :]
         level = np.hypot(to[:, :, 0], to[:, :, 1])
         in_view = (to[:, :, 2] <= self.SEES_UP * level) & (to[:, :, 2] >= -3.0 * level)
-        in_view &= np.linalg.norm(to, axis=2) <= self.SEES_TO
+        in_view &= np.linalg.norm(to, axis=2) <= self.mapper.max_range
         solid, shape = self.mapper.solid, np.array(course.shape)
         for part in np.linspace(0.0, 1.0, 8)[1:-1]:  # and nothing it knows of in the way
             cubes = np.clip(np.floor((spots[:, None, :] + part * to) / cell).astype(int), 0, shape - 1)

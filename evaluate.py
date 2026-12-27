@@ -64,15 +64,18 @@ import time
 import numpy as np
 
 from controllers import FlightController, LandingApproach, Navigator, Rounds, new_mission
-from env import TELEMETRY_FIELDS, DroneEnv, EnvConfig, terrain
+from controllers.racer import Racer
+from env import TELEMETRY_FIELDS, DroneEnv, EnvConfig, RaceEnv, race_config, terrain
 from env.drone_env import CHARGER_RADIUS, LOOK_ROUND, ROOMS
 from env.dynamics import BatteryParams
 from env.factory import hover_throttle, to_throttle
 from env.sensors import SensorNoise
 from options import SCALE, number, picture, whole
 
+RACE_LIMIT = 150.0  # s: a race is stopped after this long
 FACE = TELEMETRY_FIELDS.index("face_x")  # where "which way to face" sits in the telemetry
 LAND = TELEMETRY_FIELDS.index("land")  # and where "land" does
+PACE = TELEMETRY_FIELDS.index("pace")  # and "how fast to fly", the last of the racing lesson's four
 
 
 class NetworkPilot:
@@ -111,6 +114,11 @@ class NetworkPilot:
         """Was this network taught to land when it is told? (An earlier one flies down to the floor and hovers on it.)"""
         return self.inputs > LAND
 
+    @property
+    def can_race(self) -> bool:
+        """Was this network taught to race? (An earlier one is not shown how fast to fly, and takes its own time.)"""
+        return self.inputs > PACE
+
     def reset(self) -> None:
         self.bearing = None
 
@@ -138,8 +146,8 @@ class PidPilot:
 
     name = "PID"
     can_look = True
-
     can_land = True
+    can_race = False  # (it flies a race's line at its usual careful speed: the racing pilot is `RacerPilot`)
 
     def __init__(self, env: DroneEnv):
         self.controller = FlightController.for_drone(env.dyn)
@@ -185,6 +193,27 @@ class PidPilot:
             error = math.atan2(math.sin(error), math.cos(error))  # the short way round
             turn = max(-2.0, min(2.0, 3.0 * error))
         return np.array(self.controller.hold_position(env.readings, env.dt, turn), dtype=np.float32)
+
+
+class RacerPilot:
+    """Flies a race with the racing pilot (controllers/racer.py): the flight controller, leaning up to 55 degrees."""
+
+    name = "racer"
+    can_look = True
+    can_land = False
+    can_race = True
+
+    def __init__(self, env: DroneEnv):
+        self.racer = Racer(env.dyn)
+
+    def reset(self) -> None:
+        self.racer.reset()
+
+    def look(self, bearing: float | None) -> None:
+        """(It points its nose where it is going by itself.)"""
+
+    def act(self, observation: dict, env: DroneEnv) -> np.ndarray:
+        return np.array(self.racer.act(env.readings, env.pace, env.dt), dtype=np.float32)
 
 
 # ---------------------------------------------------------------------- scoring
@@ -646,6 +675,79 @@ MISSION_SECONDS = 45.0
 EXPLORE_SECONDS = 90.0  # finding the way with a camera takes longer than being told it
 
 
+def race_room() -> RaceEnv:
+    """The race, with no time limit of its own (``fly_race`` has one)."""
+    return RaceEnv(race_config(episode_seconds=1e9))
+
+
+def fly_race(env: RaceEnv, pilot, seed: int, limit: float = RACE_LIMIT) -> dict:
+    """One race on course ``seed``, from the pad: three laps, or until the drone is lost or ``limit`` seconds are up."""
+    observation, _ = env.reset(seed=seed, options={"start": "pad"})
+    pilot.reset()
+    top, closest, off, misses, missing = 0.0, math.inf, 0.0, 0, False
+    while True:
+        pilot.look(env.heading)  # the guide says where to look: the way it is going
+        observation, _, crashed, _, _ = env.step(pilot.act(observation, env))
+        race, guide, dyn = env.race, env.guide, env.dyn
+        top = max(top, math.sqrt(dyn.vx**2 + dyn.vy**2 + dyn.vz**2))
+        if race.clock is not None:  # (from the first gate on: the climb from the pad is not the race)
+            off = max(off, guide.off)
+            if env.steps % 3 == 0:
+                closest = min(closest, clearance(env))
+        misses += guide.missed and not missing
+        missing = guide.missed
+        if crashed or race.finished is not None or env.steps >= limit * env.config.control_hz:
+            break
+    return {
+        "finished": race.finished is not None,
+        "crashed": env.crash is not None,
+        "crash": env.crash,
+        "time": race.finished,
+        "laps": race.lap,
+        "lap_times": list(race.lap_times),
+        "gates": race.passed,
+        "top_speed": top,
+        "closest": closest,
+        "off_line": off,
+        "missed": misses,
+        "flew_for": env.steps * env.dt,
+    }
+
+
+def score_races(pilots, episodes: int, seed: int) -> None:
+    """Race each pilot round the same courses and print a comparison table."""
+    env = race_room()
+    print(f"{episodes} races of {env.laps} laps, each from the pad on a course of its own (courses {seed} to {seed + episodes - 1}).")
+    print(f"A race is stopped after {RACE_LIMIT:.0f} s.\n")
+    header = (
+        f"{'pilot':<10} {'finished':>8} {'crashed':>8} {'gates':>7} {'missed':>7} {'typical race':>13} {'typical lap':>12} "
+        f"{'best lap':>9} {'top speed':>10} {'off the line':>13} {'closest':>8}"
+    )
+    print(header)
+    print("-" * len(header))
+    for pilot in pilots:
+        runs = [fly_race(env, pilot, seed + k) for k in range(episodes)]
+        done = [r for r in runs if r["finished"]]
+        laps = [t for r in runs for t in r["lap_times"]]
+        closest = [r["closest"] for r in runs if math.isfinite(r["closest"])]
+        print(
+            f"{pilot.name:<10} {len(done):>8} {sum(r['crashed'] for r in runs):>8} "
+            f"{np.mean([r['gates'] for r in runs]):>7.1f} {sum(r['missed'] for r in runs):>7} "
+            f"{(f'{np.median([r['time'] for r in done]):.1f} s' if done else '-'):>13} "
+            f"{(f'{np.median(laps):.1f} s' if laps else '-'):>12} {(f'{min(laps):.1f} s' if laps else '-'):>9} "
+            f"{np.median([r['top_speed'] for r in runs]):>6.1f} m/s {max(r['off_line'] for r in runs):>11.1f} m "
+            f"{(f'{min(closest):.2f} m' if closest else '-'):>8}"
+        )
+    print("\nfinished: all three laps flown. gates: flown through in order, on average (a race is three times round")
+    print("the course's seven to ten). missed: times it went past a gate on the outside, and was led back round to")
+    print("it. typical: the middle one. off the line: the furthest it got from the racing line, in any race.")
+    print("closest: the nearest it came to a gate's frame.")
+    slow = [pilot.name for pilot in pilots if not getattr(pilot, "can_race", True)]
+    if slow:
+        print(f"({', '.join(slow)}: not taught to race. It is not shown how fast to fly, and flies the line as it flies any path.)")
+    env.close()
+
+
 def clearance(env: DroneEnv) -> float:
     """How far (m) the nearest part of the drone is from the nearest obstacle, wall, floor or ceiling."""
     points = env.hull_points()
@@ -1022,12 +1124,16 @@ def main() -> None:
     parser.add_argument("--turn", action="store_true", help="scoring: face a new heading, then look right round")
     parser.add_argument("--knock", action="store_true", help="scoring: knocked hard in mid-hover, how soon is it back?")
     parser.add_argument("--land", action="store_true", help="land on a charging station, charge, and take off again")
+    parser.add_argument(
+        "--race", action="store_true",
+        help="scoring: three laps of a course of gates, from the pad (the racing pilot flies them too, for comparison)",
+    )  # fmt: skip
     parser.add_argument("--mission", action="store_true", help="cross a seeded obstacle course on a planned path")
     parser.add_argument(
         "--terrain", default=None, choices=terrain.ALL_STYLES + ("any",),
         help="--mission, --charging: the kind of course (as it comes: any, one of the five kinds the network practised on)",
     )  # fmt: skip
-    parser.add_argument("--room", default="small", choices=sorted(ROOMS), help="missions: which room (big: 16 x 12 x 5 m)")
+    parser.add_argument("--room", default="small", choices=("big", "small"), help="missions: which room (big: 16 x 12 x 5 m)")
     parser.add_argument(
         "--anywhere", action="store_true",
         help="missions: the start and the goal anywhere in the room, a good way apart (not at opposite ends)",
@@ -1050,19 +1156,21 @@ def main() -> None:
     if not args.model and not args.pid:
         parser.error("give a trained model (.zip), or --pid to fly the classical controller")
     # One test at a time. (Given two, only one of them used to be run, and nothing said which.)
-    tests = [name for name in ("whole_battery", "charging", "mission", "turn", "knock", "land") if getattr(args, name)]
+    tests = [name for name in ("whole_battery", "charging", "mission", "turn", "knock", "land", "race") if getattr(args, name)]
     if len(tests) > 1:
         parser.error("choose one of " + ", ".join("--" + name.replace("_", "-") for name in tests))
     if (args.turn or args.knock) and not args.episodes:
         parser.error("--turn and --knock are scored, not watched: add --episodes 20")
-    if (args.turn or args.knock or args.whole_battery) and args.wind > 0.0:
-        parser.error("--turn, --knock and --whole-battery are flown in still air: leave --wind out")
+    if args.race and not args.episodes:
+        parser.error("--race is scored here: add --episodes 20. (To watch a race, or fly one: python play_manual.py --race)")
+    if (args.turn or args.knock or args.whole_battery or args.race) and args.wind > 0.0:
+        parser.error("--turn, --knock, --whole-battery and --race are flown in still air: leave --wind out")
     if args.spawn_radius is not None or args.spawn_speed is not None:  # (they used to be dropped without a word)
         if tests:
             parser.error(f"--spawn-radius and --spawn-speed are for scoring a hover, not for --{tests[0].replace('_', '-')}")
         if not args.episodes:
             parser.error("--spawn-radius and --spawn-speed are for scoring a hover: add --episodes 30")
-    if (args.turn or args.knock or args.whole_battery or args.charging or args.mission) and args.charge is not None:
+    if (args.turn or args.knock or args.whole_battery or args.charging or args.mission or args.race) and args.charge is not None:
         parser.error("--charge is for a hover, and for --land")
     if args.blind and (args.pid or not args.model):
         parser.error("--blind blacks out a network's camera picture: give a trained model (.zip), and no --pid")
@@ -1070,7 +1178,7 @@ def main() -> None:
         parser.error(f"there is no file called {args.model}")
     if args.aware and args.explore:
         parser.error("--aware knows the whole course; --explore does not. Choose one")
-    if args.aware and (args.whole_battery or args.charging or args.turn or args.knock or args.land):
+    if args.aware and (args.whole_battery or args.charging or args.turn or args.knock or args.land or args.race):
         parser.error("--aware is for hovering and for --mission")
     if (args.room != "small" or args.anywhere) and not args.mission:
         parser.error("--room and --anywhere are for --mission")
@@ -1119,6 +1227,8 @@ def main() -> None:
             score_turning(pilots, args.episodes, seed)
         elif args.knock:
             score_knocks(pilots, args.episodes, seed)
+        elif args.race:
+            score_races([RacerPilot(probe), *pilots], args.episodes, seed)
         elif args.land:
             score_landings(pilots, args.episodes, seed, args.wind, 0.3 if args.charge is None else args.charge)
         else:

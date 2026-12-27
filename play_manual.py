@@ -5,8 +5,8 @@
 You start standing on a landing pad with the motors off. Hold SPACE to take
 off, fly to the green pad and land on it: put the landing legs on the floor and
 the motors switch themselves off. Landing gently, in the middle of the pad and
-quickly scores more. Hit something, flip over or land too hard and you lose a
-drone. You have three.
+quickly scores more. Hit something or land too hard and you lose a drone. You
+have three.
 
 Watch the battery. It is a small one: about two and a half minutes of flying.
 Somewhere in every room there is a charging station, the yellow pad with the
@@ -25,9 +25,17 @@ falls.
     V            switch between third person and first person. In both, the view is fixed
                  to the drone: it turns when the drone turns
     B            room view: stand outside and look in     [ and ] walk around the room
-    1 / 2        how the flight controller flies for you (it always keeps the drone level)
+    1 / 2 / 3    how the flight controller flies for you
                    1  EASY     you pick a direction; let go and the drone brakes and hovers on the spot
                    2  SPORT    you pick how far to lean; let go and it levels out, but it keeps drifting
+                   3  FPV      the way a racing drone is flown: W/S pitch it and A/D roll it for as long
+                               as they are held, and it stays at whatever angle you leave it. Nothing
+                               levels it and no angle is too far: it will loop and roll right over.
+                               SPACE and SHIFT are the throttle, and push along the drone's own "up".
+                               The mouse pitches as well as turns. First person looks 25 degrees up
+                               from the nose, as a racing drone's camera does: leaning forward at
+                               speed, you look where you are going.
+                               (Upside down and falling? 1 or 2 turns it the right way up.)
     F            autopilot: the computer plans a path round the obstacles, flies it and lands.
                  When the battery gets low it goes to the charging station first.
                  It always flies the EASY way, whichever of 1 and 2 you have chosen.
@@ -49,8 +57,10 @@ falls.
 
 `--scale 2` draws the window twice as big (1 is 1240 x 680; left out, the display's own scale).
 
-In both modes the flight controller does the stabilising: you never have to
-balance the drone yourself. To find out what that is like, start the game with
+In all three the flight controller does the stabilising: the rotors are never
+yours to balance. In EASY and SPORT it also keeps the drone level; in FPV it
+holds whatever angle you have put it at. To find out what it is like with no
+flight controller at all, start the game with
 `--mode manual`. Then the keys drive the four motors directly and nothing keeps
 the drone level. That mode cannot be switched on from the keyboard, so you
 cannot land in it by accident.
@@ -85,27 +95,38 @@ from env import terrain
 from env.drone_env import CHARGE_SECONDS, CHARGER_RADIUS, ROOMS
 from env.rendering import CHASE, FPV, ROOM, TARGET, TEXT, VIEW_NAMES, Renderer
 from game import (  # noqa: F401  (the rules; the tests reach some of these through here)
-    AWARE, AutoPilot, CRASHED, Controls, DRAIN, EASY, FLYING, GAME_OVER, Game, HOME_PAD, KNOWS, KNOWS_NOTES,
-    KNOWS_WORDS, LANDED, MANUAL, MAX_LEAD, MODE_NOTES, MOUSE_TURN, OWN_MAP, PAD_RADIUS, RED, SENSORS, SPORT,
-    TOLD_FOR, TURN_RATE, demo_pilot, Senses,
+    ACRO, ACRO_LOOK_UP, AWARE, AutoPilot, CRASHED, Controls, DRAIN, EASY, FLYING, GAME_OVER, Game, HOME_PAD, KNOWS,
+    KNOWS_NOTES, KNOWS_WORDS, LANDED, MANUAL, MAX_LEAD, MODE_NOTES, MOUSE_PITCH, MOUSE_TURN, OWN_MAP, PAD_RADIUS,
+    RED, SENSORS, SPORT, TOLD_FOR, TURN_RATE, demo_pilot, Senses,
 )
-from options import SCALE, number, picture, whole
+from env.race import LAPS
+from options import SCALE, number, picture, saved_network, whole
+from race_game import RaceGame
 
-MODE_KEYS = {pygame.K_1: EASY, pygame.K_2: SPORT}  # manual is deliberately not on a key: see above
+MODE_KEYS = {pygame.K_1: EASY, pygame.K_2: SPORT, pygame.K_3: ACRO}  # manual is deliberately not on a key: see above
+MODE_WORDS = {"easy": EASY, "sport": SPORT, "fpv": ACRO, "manual": MANUAL}  # what --mode calls them
 HELP = (
     "MOUSE turn   W/S forward/back   A/D left/right   SPACE up   SHIFT down   Q/E turn   M free the mouse",
-    "V first/third person   B room view ([ ] walk round)   1 easy  2 sport   R back to pad   N next course   K knock",
+    "V first/third person   B room view ([ ] walk round)   1 easy  2 sport  3 FPV   R to pad   N next course   K knock",
     "F autopilot   I what it knows (everything / own map / sensors only)   P show the path   H hide these lines",
     f"C what the camera sees   X the camera's own 32 x 32 picture   yellow pad: recharge in {CHARGE_SECONDS:.0f} s",
 )
+RACE_HELP = (
+    "MOUSE turn (FPV: and nose up/down)   W/S nose down/up   A/D roll   SPACE more power   SHIFT less   Q/E turn",
+    "1 easy  2 sport  3 FPV (1 or 2 rights it from any angle)   R start again   N next course   M free the mouse",
+    "V first/third person   B room view ([ ] walk round)   F the racing pilot flies   P show the racing line   H hide",
+    "through the green gate, then the yellow one: three laps. The clock starts at the first gate",
+)
+RACE_WAIT = 5.0  # s: how long a demonstration leaves a finished race (or a crash) on the screen
 FLIGHT_KEYS = (
     pygame.K_w, pygame.K_s, pygame.K_a, pygame.K_d, pygame.K_SPACE, pygame.K_LSHIFT, pygame.K_RSHIFT,
     pygame.K_LCTRL, pygame.K_q, pygame.K_e, pygame.K_LEFT, pygame.K_RIGHT,
 )  # fmt: skip
 
 
-def read_controls(held, mouse_dx: float = 0.0, mouse_turn: float = MOUSE_TURN) -> Controls:
-    """``held`` is the set of keys that are down right now; ``mouse_dx`` is how far the mouse moved (pixels)."""
+def read_controls(held, mouse_dx: float = 0.0, mouse_turn: float = MOUSE_TURN, mouse_dy: float = 0.0) -> Controls:
+    """``held`` is the set of keys that are down right now; ``mouse_dx`` and ``mouse_dy`` are how far the mouse
+    moved (pixels: to the right, and towards the pilot)."""
     def down(*keys) -> bool:
         return any(key in held for key in keys)
 
@@ -115,6 +136,7 @@ def read_controls(held, mouse_dx: float = 0.0, mouse_turn: float = MOUSE_TURN) -
         up=down(pygame.K_SPACE) - down(pygame.K_LSHIFT, pygame.K_RSHIFT, pygame.K_LCTRL),
         turn=down(pygame.K_q, pygame.K_LEFT) - down(pygame.K_e, pygame.K_RIGHT),
         turn_by=-math.radians(mouse_turn * mouse_dx),  # mouse to the right turns right
+        pitch_by=-math.radians(MOUSE_PITCH * mouse_dy),  # FPV: mouse pushed away puts the nose down
     )
 
 
@@ -140,12 +162,15 @@ class App:
         self.renderer.view_mode = view
         self.renderer.show_hud = True
         self.renderer.show_waypoint = False  # the landing pad is the target here, not a ball in the air
-        self.renderer.waypoint_name = "LANDING PAD"
+        self.renderer.waypoint_name = game.aim_name
+        self.race = isinstance(game, RaceGame)  # gates and a clock, not pads and a score
+        self.waited = 0.0  # s: a demonstration's race has been over for this long
         self.held: set[int] = set()  # keys that are down right now
         self.mouse_turn = mouse_turn  # degrees of turn per pixel
         self.mouse_look = False  # has the game caught the mouse pointer, so that moving it steers?
         self.dragging = False  # is the right mouse button down? (steers while the pointer is free)
         self.mouse_dx = 0.0  # how far the mouse has moved since the last frame (pixels)
+        self.mouse_dy = 0.0  # ...and towards the pilot (FPV: pulls the nose up). Only a caught mouse does that
         self._skip_motion = False
         self.show_help = True
         self.running = True
@@ -154,7 +179,7 @@ class App:
     def catch_mouse(self, on: bool) -> None:
         """Catch the mouse pointer (hide it, keep it in the window, steer with it) or let it go."""
         self.mouse_look = on
-        self.mouse_dx = 0.0
+        self.mouse_dx = self.mouse_dy = 0.0
         self._skip_motion = on  # the first movement after catching it is the pointer jumping: ignore it
         if self.renderer.window:
             pygame.event.set_grab(on)
@@ -186,6 +211,8 @@ class App:
                 # moved, which on a display set to 150% is one and a half times as many pixels: allow for that.
                 moved = event.rel[0] if self.mouse_look else event.rel[0] / self.renderer.system_scale
                 self.mouse_dx += max(-150, min(150, moved))
+                if self.mouse_look:
+                    self.mouse_dy += max(-150, min(150, event.rel[1]))
         elif event.type == pygame.KEYDOWN:
             self.held.add(event.key)
             if event.key == pygame.K_ESCAPE:
@@ -209,7 +236,7 @@ class App:
             elif event.key == pygame.K_f and not self.demo:
                 self.auto = not self.auto
                 self.show_path = self.show_path or self.auto
-            elif event.key == pygame.K_i:
+            elif event.key == pygame.K_i and not self.race:  # (the racing pilot is what it is)
                 game.set_knows(KNOWS[(KNOWS.index(game.knows) + 1) % len(KNOWS)])
                 self.told = TOLD_FOR  # (with the autopilot off and no path shown, nothing else would say so)
             elif event.key == pygame.K_p:
@@ -228,7 +255,7 @@ class App:
         # The drone's own camera is only on while something looks through it: an autopilot that maps the room or
         # feels its way (one that knows everything does not look), the panel's 32 x 32 picture (X), the lines from
         # the lens (C). Taking a picture is half the work of a tick, and the flight is the same either way.
-        looking = (self.auto or self.show_path) and game.knows != AWARE
+        looking = ((self.auto or self.show_path) and game.knows != AWARE) or (self.auto and game.wants_pictures)
         game.env.use_camera(looking or not renderer.sharp_camera or renderer.show_frustum)
         if self.auto and not self.demo and any(key in self.held for key in FLIGHT_KEYS):
             self.auto = False  # the pilot has grabbed the controls
@@ -236,22 +263,26 @@ class App:
             if self.auto:
                 pilot = game.autopilot.controls()
             else:
-                pilot = read_controls(self.held, self.mouse_dx / ticks, self.mouse_turn)
+                pilot = read_controls(self.held, self.mouse_dx / ticks, self.mouse_turn, self.mouse_dy / ticks)
                 if self.show_path:
                     game.autopilot.refresh()  # keep the yellow line leading from the drone to the pad
             game.update(pilot)
-        self.mouse_dx = 0.0  # the mouse only steers for as long as it keeps moving
+        if self.demo and self.race:
+            self._race_on(ticks * game.env.dt)
+        self.mouse_dx = self.mouse_dy = 0.0  # the mouse only steers for as long as it keeps moving
         self.told = max(0.0, self.told - ticks * game.env.dt)
+        # Flown the FPV way, first person looks up from the nose, as a racing drone's camera does.
+        renderer.look_up = ACRO_LOOK_UP if game.mode == ACRO and not self.auto else 0.0
 
         headline, note, colour = game.banner()
         hud = [MODE_NOTES[game.mode], f"{game.state}   {VIEW_NAMES[renderer.view_mode]}"]
-        hud.append(f"course {game.course} ({game.env.terrain_built})")
+        hud.append(game.course_note)
         if self.auto:
-            hud[0] = "AUTOPILOT: flies the easy way"  # whichever mode the pilot has chosen (it comes back with the controls)
+            hud[0] = game.auto_note  # whichever mode the pilot has chosen (it comes back with the controls)
             hud.append("AUTOPILOT" + ("" if self.demo else " (any flight key takes over)"))
         elif not self.demo:
             hud.append("mouse steers (M frees it)" if self.mouse_look else "click to steer with the mouse")
-        if self.auto or self.show_path or self.told > 0.0:
+        if (self.auto or self.show_path or self.told > 0.0) and not self.race:
             hud.append(KNOWS_NOTES[game.knows] + ("" if self.demo else "  (I)"))
         if self.auto or self.show_path:
             if game.autopilot.set_down:
@@ -267,21 +298,32 @@ class App:
         renderer.direction_only = self.auto and game.autopilot.feeling
         # Without the whole map, the one on the panel is what the camera has shown it (grey: not looked at yet).
         renderer.mapper = game.autopilot.mapper if self.auto or self.show_path else None
-        renderer.pads = [
-            (*game.home, PAD_RADIUS, HOME_PAD, game.home_height), (*game.pad, PAD_RADIUS, TARGET, game.pad_height)
-        ]  # fmt: skip
+        renderer.pads = game.pads_drawn
         renderer.charger = None if game.charger is None else (*game.charger, CHARGER_RADIUS)
-        renderer.beacon = (*game.pad, game.pad_height)
-        battery = f"BATTERY {round(100 * max(0.0, game.env.dyn.charge))}%"
+        renderer.beacon = game.beacon
+        renderer.gates = game.gates_drawn
+        renderer.aim = game.aim
         renderer.draw(
             hud=hud,
-            status=(f"SCORE {game.score}", f"DRONES {game.drones}", battery, f"BEST {game.best}"),
-            footer=HELP if self.show_help else ("H  show the keys",),
+            status=game.status,
+            footer=(RACE_HELP if self.race else HELP) if self.show_help else ("H  show the keys",),
             banner=headline or None,
             banner_colour=colour,
             note=note or None,
             note_colour=TEXT if headline else colour,  # a note with no headline over it takes the colour
         )
+
+    def _race_on(self, seconds: float) -> None:
+        """A demonstration's race, once it is over (or the drone is lost): a few seconds later, the next course."""
+        game = self.game
+        if game.state != CRASHED and game.race.finished is None:
+            self.waited = 0.0
+            return
+        self.waited += seconds
+        if self.waited >= RACE_WAIT:
+            self.waited = 0.0
+            game.new_game()
+            self.renderer.clear_trail()
 
     def close(self) -> None:
         self.catch_mouse(False)
@@ -293,8 +335,9 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--seed", type=whole(0), default=None, help="the number of the course to start on (0 or more)")
     parser.add_argument(
-        "--mode", choices=["easy", "sport", "manual"], default="easy",
-        help="manual = no flight controller at all; it can only be chosen here, not from the keyboard",
+        "--mode", choices=sorted(MODE_WORDS), default=None,
+        help="how to fly (as it comes: easy, and fpv in a race). fpv = any angle, nothing levels it (key 3); "
+        "manual = no flight controller at all: it can only be chosen here, not from the keyboard",
     )  # fmt: skip
     parser.add_argument("--view", choices=["third", "first", "room"], default="third")
     parser.add_argument("--obstacles", type=whole(0, 40), default=4, help="how much to build, 0 to 40 (0 = an empty room)")
@@ -303,14 +346,16 @@ def main() -> None:
         help="what the course is made of; with --seed, the same course every time",
     )  # fmt: skip
     parser.add_argument(
-        "--room", choices=sorted(ROOMS), default="big",
-        help="big = 16 x 12 x 5 m; small = the 8 x 6 x 4 m room the networks practise in",
+        "--room", choices=sorted(ROOMS), default="huge",
+        help="huge = 80 x 60 x 20 m, its course built four times larger than life; big = 16 x 12 x 5 m; "
+        "small = the 8 x 6 x 4 m room the networks practise in",
     )  # fmt: skip
     parser.add_argument("--drones", type=whole(1), default=3, help="how many crashes before the game is over")
     parser.add_argument(
-        "--drain", type=number(least=0.0), default=DRAIN,
+        "--drain", type=number(least=0.0), default=None,
         help="how many times faster than a real battery the game's battery runs down "
-        "(6 = about two and a half minutes of flying, 1 = a real one: about a quarter of an hour)",
+        "(6 = about two and a half minutes of flying, 1 = a real one: about a quarter of an hour). "
+        "Left out: 3 in the huge room, 6 in the others",
     )  # fmt: skip
     parser.add_argument("--no-noise", action="store_true", help="perfect sensors")
     parser.add_argument(
@@ -323,6 +368,17 @@ def main() -> None:
     )  # fmt: skip
     parser.add_argument("--demo", action="store_true", help="the computer flies: it plans a path and follows it")
     parser.add_argument(
+        "--race", action="store_true",
+        help="the race: through the gates in order, three laps against the clock, in the huge room. It starts in "
+        "FPV mode unless --mode says otherwise. With --demo the racing pilot flies it",
+    )  # fmt: skip
+    parser.add_argument("--laps", type=whole(1, 99), default=None, help="--race: how many laps a race is (as it comes: 3)")
+    parser.add_argument(
+        "--network", type=saved_network, default=None, metavar="ZIP",
+        help="--race: F (and --demo) hands the drone to this trained network instead of the racing pilot "
+        "(checkpoints/hover_latest.zip is the supplied one)",
+    )  # fmt: skip
+    parser.add_argument(
         "--knows", choices=sorted(KNOWS_WORDS), default="everything",
         help="what the autopilot is allowed to know (the I key): everything = the whole map and its exact state; "
         "map = only its own instruments, with a map it builds from its camera and plans on; "
@@ -331,11 +387,30 @@ def main() -> None:
     parser.add_argument("--max-frames", type=whole(0), default=0, help="quit after this many frames (for testing)")
     parser.add_argument("--screenshot", type=picture, default=None, help="save the last frame to this file")
     args = parser.parse_args()
+    if args.laps is not None and not args.race:
+        parser.error("--laps is for --race")
+    if args.network is not None and not args.race:
+        parser.error("--network is for --race (the delivery game's autopilot is the flight controller, with a planner)")
 
-    game = Game(
-        args.seed, args.obstacles, not args.no_noise, args.mode.upper(), args.drones, args.terrain, args.drain,
-        knows=KNOWS_WORDS[args.knows], room=args.room, kinds=terrain.ALL_STYLES,
-    )  # fmt: skip
+    if args.race:
+        # (What a race is not: a room of your choosing, things to deliver, drones to lose, an autopilot to brief.)
+        for name, usual in (("obstacles", 4), ("terrain", "any"), ("room", "huge"), ("drones", 3), ("knows", "everything")):
+            if getattr(args, name) != usual:
+                parser.error(f"--{name} is for the delivery game, not for --race")
+        mode = MODE_WORDS[args.mode or "fpv"]
+        game = RaceGame(args.seed, not args.no_noise, mode, LAPS if args.laps is None else args.laps, args.drain)
+        if args.network is not None:
+            from evaluate import NetworkPilot  # (here, not at the top: it brings in PyTorch, which the game does not need)
+
+            pilot = NetworkPilot(args.network, game.env)
+            if not pilot.can_race:
+                print(f"Note: {args.network} was never taught to race. It is not shown how fast to fly, and takes its own time.")
+            game.fly_with(pilot)
+    else:
+        game = Game(
+            args.seed, args.obstacles, not args.no_noise, MODE_WORDS[args.mode or "easy"], args.drones, args.terrain,
+            args.drain, knows=KNOWS_WORDS[args.knows], room=args.room, kinds=terrain.ALL_STYLES,
+        )  # fmt: skip
     view = {"third": CHASE, "first": FPV, "room": ROOM}[args.view]
     app = App(game, view, demo=args.demo, mouse_turn=args.mouse, scale=args.scale)
 
@@ -367,7 +442,12 @@ def main() -> None:
     seconds = time.perf_counter() - began
     print(f"{frames} frames in {seconds:.1f} s; {1000 * work / max(1, frames):.1f} ms of work per frame "
           f"(60 fps allows 16.7 ms); {slow} frames had to catch up")  # fmt: skip
-    print(f"score {game.score}, deliveries {game.deliveries}, drones left {game.drones}")
+    if args.race:
+        race = game.race
+        print(f"gates {race.passed}, laps {race.lap}, lap times {[round(t, 2) for t in race.lap_times]}, "
+              f"race {'not finished' if race.finished is None else f'{race.finished:.2f} s'}")  # fmt: skip
+    else:
+        print(f"score {game.score}, deliveries {game.deliveries}, drones left {game.drones}")
     if args.screenshot:
         try:
             pygame.image.save(app.renderer.screen, args.screenshot)

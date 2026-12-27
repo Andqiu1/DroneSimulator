@@ -25,15 +25,18 @@ import numpy as np
 
 from env import palette, terrain
 from env.drone_env import CHARGE_SECONDS, CHARGER_RADIUS, ROOMS
+from env.race import LAPS
 from game import (
-    AWARE, CRASHED, DRAIN, EASY, FLYING, GAME_OVER, HOME_PAD, KNOWS, KNOWS_NOTES, KNOWS_WORDS, MODE_NOTES, MOUSE_TURN,
-    PAD_RADIUS, SPORT, TOLD_FOR, Controls, Game,
+    ACRO, ACRO_LOOK_UP, AWARE, CRASHED, EASY, FLYING, GAME_OVER, KNOWS, KNOWS_NOTES, KNOWS_WORDS, MODE_NOTES,
+    MOUSE_PITCH, MOUSE_TURN, SPORT, TOLD_FOR, Controls, Game,
 )  # fmt: skip
+from race_game import RaceGame
 
 CHASE, FPV, ROOM = "chase", "fpv", "room"  # (the same words as env/rendering.py, which needs pygame and is not loaded here)
 VIEW_NAMES = {ROOM: "room view", CHASE: "third person", FPV: "first person"}
 VIEW_WORDS = {"third": CHASE, "first": FPV, "room": ROOM}
-MODE_KEYS = {"Digit1": EASY, "Digit2": SPORT}  # manual (no flight controller at all) is not offered on the page
+MODE_KEYS = {"Digit1": EASY, "Digit2": SPORT, "Digit3": ACRO}  # manual (no flight controller at all) is not offered on the page
+MODE_WORDS = {"easy": EASY, "sport": SPORT, "fpv": ACRO}  # what the address calls them: ?mode=fpv
 #: The keys that fly. Touching one takes the controls back from the autopilot. (Left Ctrl is not one of them here,
 #: as it is in the window: in a browser, Ctrl with W closes the page.)
 FLIGHT_KEYS = (
@@ -41,12 +44,19 @@ FLIGHT_KEYS = (
 )  # fmt: skip
 HELP = (
     "MOUSE turn   W/S forward/back   A/D left/right   SPACE up   SHIFT down   Q/E turn   M free the mouse",
-    "V first/third person   B room view ([ ] walk round)   1 easy  2 sport   R back to pad   N next course   K knock",
+    "V first/third person   B room view ([ ] walk round)   1 easy  2 sport  3 FPV   R to pad   N next course   K knock",
     "F autopilot   I what it knows (everything / own map / sensors only)   P show the path   H hide these lines",
     f"C what the camera sees   X the camera's own 32 x 32 picture   yellow pad: recharge in {CHARGE_SECONDS:.0f} s",
 )
+RACE_HELP = (
+    "MOUSE turn (FPV: and nose up/down)   W/S nose down/up   A/D roll   SPACE more power   SHIFT less   Q/E turn",
+    "1 easy  2 sport  3 FPV (1 or 2 rights it from any angle)   R start again   N next course   M free the mouse",
+    "V first/third person   B room view ([ ] walk round)   F the racing pilot flies   P show the racing line   H hide",
+    "through the green gate, then the yellow one: three laps. The clock starts at the first gate",
+)
 BANNER_CLEAR = 4  # lines at the top left that the big message clears as it is (env/rendering.py has the same number)
 DEMO_WAIT = 4.0  # seconds a demonstration leaves a crash on the screen before it carries on by itself
+RACE_WAIT = 5.0  # ...and a race that is over
 PANEL_EVERY = 3  # the drone's own camera picture is sent with every third frame (20 times a second)
 MAP_EVERY = 12  # the map an exploring autopilot has drawn is sent five times a second
 
@@ -61,32 +71,53 @@ class WebGame:
     def __init__(
         self,
         seed: int | None = None,
-        room: str = "big",
-        knows: str = "everything",
+        room: str | None = None,
+        knows: str | None = None,
         view: str = "third",
-        mode: str = "easy",
+        mode: str | None = None,
         demo: bool = False,
-        terrain_kind: str = "any",
+        terrain_kind: str | None = None,
         obstacles: int = 4,
         drones: int = 3,
-        drain: float = DRAIN,
+        drain: float | None = None,
         noise: bool = True,
         mouse_turn: float = MOUSE_TURN,
+        race: bool = False,
+        laps: int | None = None,
     ):
-        if room not in ROOMS:
-            raise ValueError(f"room must be one of {sorted(ROOMS)}, not {room!r}")
-        if knows not in KNOWS_WORDS:
-            raise ValueError(f"knows must be one of {sorted(KNOWS_WORDS)}, not {knows!r}")
+        """``race``: the race (race_game.py) and not the delivery game. It starts in FPV mode unless ``mode`` says otherwise.
+
+        ``room``, ``knows`` and ``terrain_kind`` belong to the delivery game (left out: the huge room, an
+        autopilot that knows everything, any kind of course), and ``laps`` to the race (left out: three).
+        """
         if view not in VIEW_WORDS:
             raise ValueError(f"view must be one of {sorted(VIEW_WORDS)}, not {view!r}")
-        if mode.upper() not in (EASY, SPORT):
-            raise ValueError(f"mode must be easy or sport, not {mode!r}")
-        if terrain_kind != "any" and terrain_kind not in terrain.ALL_STYLES:
-            raise ValueError(f"terrain must be any or one of {terrain.ALL_STYLES}, not {terrain_kind!r}")
-        self.game = Game(
-            seed, obstacles, noise, mode.upper(), drones, terrain_kind, drain,
-            knows=KNOWS_WORDS[knows], room=room, kinds=terrain.ALL_STYLES,
-        )  # fmt: skip
+        if mode is not None and mode.lower() not in MODE_WORDS:
+            raise ValueError(f"mode must be one of {', '.join(MODE_WORDS)}, not {mode!r}")
+        self.race = bool(race)  # gates and a clock, not pads and a score
+        if self.race:
+            for name, given in (("room", room), ("knows", knows), ("terrain", terrain_kind)):
+                if given is not None:
+                    raise ValueError(f"{name} is for the delivery game, not for a race")
+            if laps is not None and not 1 <= int(laps) <= 99:
+                raise ValueError(f"laps must be from 1 to 99, not {laps!r}")
+            self.game = RaceGame(seed, noise, MODE_WORDS[(mode or "fpv").lower()], LAPS if laps is None else int(laps), drain)
+        else:
+            room = "huge" if room is None else room
+            knows = "everything" if knows is None else knows
+            terrain_kind = "any" if terrain_kind is None else terrain_kind
+            if laps is not None:
+                raise ValueError("laps is for a race: ?race=1&laps=5")
+            if room not in ROOMS:
+                raise ValueError(f"room must be one of {sorted(ROOMS)}, not {room!r}")
+            if knows not in KNOWS_WORDS:
+                raise ValueError(f"knows must be one of {sorted(KNOWS_WORDS)}, not {knows!r}")
+            if terrain_kind != "any" and terrain_kind not in terrain.ALL_STYLES:
+                raise ValueError(f"terrain must be any or one of {terrain.ALL_STYLES}, not {terrain_kind!r}")
+            self.game = Game(
+                seed, obstacles, noise, MODE_WORDS[(mode or "easy").lower()], drones, terrain_kind, drain,
+                knows=KNOWS_WORDS[knows], room=room, kinds=terrain.ALL_STYLES,
+            )  # fmt: skip
         self.demo = demo  # the computer flies, and cannot be interrupted
         self.auto = demo  # the autopilot is flying (F)
         self.show_path = demo  # draw the planned path to the pad (P)
@@ -99,11 +130,13 @@ class WebGame:
         self.dragging = False  # is the right mouse button down? (steers while the pointer is free)
         self.mouse_turn = mouse_turn  # degrees of turn per pixel
         self.mouse_dx = 0.0  # how far the mouse has moved since the last frame (pixels)
+        self.mouse_dy = 0.0  # ...and towards the pilot (FPV: pulls the nose up). Only a caught mouse does that
         self.orbit = 0  # [ and ]: which way the room view is walking round the room (-1, 0, 1)
         self.held: set[str] = set()  # the keys that are down right now
         self.frames = 0
         self.trail = 0  # goes up when the drone is put back on its pad: the page forgets the trail it has drawn
         self.waited = 0.0  # a demonstration: seconds since the drone was lost (see _carry_on)
+        self._path_of, self._path = None, []  # the path the autopilot last gave, and that path rounded for the page
 
     # ------------------------------------------------------------------ what the pilot does
     def key(self, code: str, down: bool) -> None:
@@ -133,7 +166,7 @@ class WebGame:
         elif code == "KeyF" and not self.demo:
             self.auto = not self.auto
             self.show_path = self.show_path or self.auto
-        elif code == "KeyI":
+        elif code == "KeyI" and not self.race:  # (the racing pilot is what it is)
             game.set_knows(KNOWS[(KNOWS.index(game.knows) + 1) % len(KNOWS)])
             self.told = TOLD_FOR  # (with the autopilot off and no path shown, nothing else would say so)
         elif code == "KeyP":
@@ -145,15 +178,21 @@ class WebGame:
         elif code == "KeyH":
             self.show_help = not self.show_help
 
-    def mouse(self, dx: float) -> None:
-        """The mouse moved ``dx`` pixels to the right. It steers while the page has hold of it, or is being dragged."""
+    def mouse(self, dx: float, dy: float = 0.0) -> None:
+        """The mouse moved ``dx`` pixels to the right and ``dy`` towards the pilot.
+
+        Sideways it steers, while the page has hold of it or it is being dragged. Towards the pilot
+        it pulls the nose up, flown the FPV way, and only while the page has hold of it.
+        """
         if (self.mouse_look or self.dragging) and math.isfinite(dx):
             self.mouse_dx += max(-150.0, min(150.0, float(dx)))
+        if self.mouse_look and math.isfinite(dy):
+            self.mouse_dy += max(-150.0, min(150.0, float(dy)))
 
     def pointer(self, caught: bool) -> None:
         """The page caught the mouse pointer (moving it steers), or let it go."""
         self.mouse_look = bool(caught) and not self.demo
-        self.mouse_dx = 0.0
+        self.mouse_dx = self.mouse_dy = 0.0
 
     def drag(self, on: bool) -> None:
         """The right mouse button went down (dragging the mouse now steers) or came up."""
@@ -165,7 +204,7 @@ class WebGame:
         self.dragging = False
         self.pointer(False)
 
-    def controls(self, mouse_dx: float = 0.0) -> Controls:
+    def controls(self, mouse_dx: float = 0.0, mouse_dy: float = 0.0) -> Controls:
         """What the keys that are down are asking for: the same as `play_manual.read_controls`."""
         def down(*codes) -> bool:
             return any(code in self.held for code in codes)
@@ -176,6 +215,7 @@ class WebGame:
             up=down("Space") - down("ShiftLeft", "ShiftRight"),
             turn=down("KeyQ", "ArrowLeft") - down("KeyE", "ArrowRight"),
             turn_by=-math.radians(self.mouse_turn * mouse_dx),  # mouse to the right turns right
+            pitch_by=-math.radians(MOUSE_PITCH * mouse_dy),  # FPV: mouse pushed away puts the nose down
         )
 
     # ------------------------------------------------------------------ one frame
@@ -191,11 +231,11 @@ class WebGame:
             if self.auto:
                 pilot = game.autopilot.controls()
             else:
-                pilot = self.controls(self.mouse_dx / ticks)
+                pilot = self.controls(self.mouse_dx / ticks, self.mouse_dy / ticks)
                 if self.show_path:
                     game.autopilot.refresh()  # keep the yellow line leading from the drone to the pad
             game.update(pilot)
-        self.mouse_dx = 0.0  # the mouse only steers for as long as it keeps moving
+        self.mouse_dx = self.mouse_dy = 0.0  # the mouse only steers for as long as it keeps moving
         self.told = max(0.0, self.told - ticks * game.env.dt)
         if self.demo:
             self._carry_on(ticks * game.env.dt)
@@ -211,6 +251,16 @@ class WebGame:
         new game on the next course.
         """
         game = self.game
+        if self.race:  # a race that is over, or lost: a few seconds later, the next course
+            if game.state != CRASHED and game.race.finished is None:
+                self.waited = 0.0
+                return
+            self.waited += seconds
+            if self.waited >= RACE_WAIT:
+                self.waited = 0.0
+                game.new_game()
+                self.trail += 1
+            return
         if game.state not in (CRASHED, GAME_OVER):
             self.waited = 0.0
             return
@@ -229,20 +279,20 @@ class WebGame:
         everything does not look), by the panel (X) or by the lines from the
         lens (C). The flight is the same either way, tick for tick.
         """
-        looking = (self.auto or self.show_path) and self.game.knows != AWARE
+        looking = (self.auto or self.show_path) and self.game.knows != AWARE and not self.race
         return looking or not self.sharp_camera or self.show_frustum
 
     def hud(self) -> list[str]:
         """The lines at the top left: the same words as the window's."""
         game = self.game
         hud = [MODE_NOTES[game.mode], f"{game.state}   {VIEW_NAMES[self.view]}"]
-        hud.append(f"course {game.course} ({game.env.terrain_built})")
+        hud.append(game.course_note)
         if self.auto:
-            hud[0] = "AUTOPILOT: flies the easy way"  # whichever mode the pilot has chosen (it comes back with the controls)
+            hud[0] = game.auto_note  # whichever mode the pilot has chosen (it comes back with the controls)
             hud.append("AUTOPILOT" + ("" if self.demo else " (any flight key takes over)"))
         elif not self.demo:
             hud.append("mouse steers (M frees it)" if self.mouse_look else "click to steer with the mouse")
-        if self.auto or self.show_path or self.told > 0.0:
+        if (self.auto or self.show_path or self.told > 0.0) and not self.race:
             hud.append(KNOWS_NOTES[game.knows] + ("" if self.demo else "  (I)"))
         if self.auto or self.show_path:
             if game.autopilot.set_down:
@@ -260,7 +310,10 @@ class WebGame:
         game, env = self.game, self.game.env
         dyn, world = env.dyn, env.world
         headline, note, colour = game.banner()
-        if self.demo and game.state in (CRASHED, GAME_OVER):  # (nobody is there to press R: see _carry_on)
+        if self.demo and self.race:  # (nobody is there to press R or N: see _carry_on)
+            if game.state == CRASHED or game.race.finished is not None:
+                note = "the next course is coming up"
+        elif self.demo and game.state in (CRASHED, GAME_OVER):
             note = "the next course is coming up" if game.state == GAME_OVER else "the next drone is on its way"
         hud = self.hud()
         lens, basis = env.sensors.camera_pose(dyn)
@@ -277,27 +330,29 @@ class WebGame:
             "looking": _round(basis[0]),  # the way the camera points...
             "lens_down": _round(basis[2]),  # ...and which way is down in its picture
             "view": self.view,
+            # Flown the FPV way, first person looks up from the nose, as a racing drone's camera does (rad).
+            "look_up": ACRO_LOOK_UP if game.mode == ACRO and not self.auto else 0.0,
             "orbit": self.orbit,
             "state": game.state,
             "mode": game.mode,
             "auto": self.auto,
             "hud": hud,
-            "status": [
-                f"SCORE {game.score}", f"DRONES {game.drones}",
-                f"BATTERY {round(100 * max(0.0, dyn.charge))}%", f"BEST {game.best}",
-            ],  # fmt: skip
-            "footer": list(HELP) if self.show_help else ["H  show the keys"],
+            "status": list(game.status),
+            "footer": list(RACE_HELP if self.race else HELP) if self.show_help else ["H  show the keys"],
             "banner": headline or None,
             "banner_lower": max(0, len(hud) - BANNER_CLEAR),  # lines the big message moves down, to clear the ones above it
             "banner_colour": list(colour),
             "note": note or None,
             "note_colour": list(palette.TEXT if headline else colour),  # a note with no headline over it takes the colour
-            "pads": [
-                [*_round(game.home), PAD_RADIUS, list(HOME_PAD), round(game.home_height, 4)],
-                [*_round(game.pad), PAD_RADIUS, list(palette.TARGET), round(game.pad_height, 4)],
-            ],
+            "pads": [[*_round(pad[:2]), pad[2], list(pad[3]), round(pad[4], 4)] for pad in game.pads_drawn],
+            # Where the column of light stands (x, y, the height of its foot), or None for none.
+            "beacon": None if game.beacon is None else _round(game.beacon),
+            # Openings to light up (a race's gates): x, y, z, the way through (0 east, 1 north, 2 west, 3 south),
+            # width, height, colour.
+            "gates": [[*_round(gate[:3]), int(gate[3]), gate[4], gate[5], list(gate[6])] for gate in game.gates_drawn],
+            "aim_name": game.aim_name,  # what the compass marker and the panel's "TO ..." point at
             "charger": None if game.charger is None else [*_round(game.charger), CHARGER_RADIUS],
-            "path": [_round(point, 3) for point in game.autopilot.path] if self.show_path else [],
+            "path": self.path_drawn(),
             "sharp": self.sharp_camera,
         }
         if self.show_frustum:
@@ -309,14 +364,27 @@ class WebGame:
             state["map"] = self.map_drawn(mapper)
         return state
 
+    def path_drawn(self) -> list:
+        """The yellow line (P), rounded for the page. A line that has not changed is not rounded again."""
+        if not self.show_path:
+            return []
+        path = self.game.autopilot.path
+        if path is not self._path_of:
+            self._path_of, self._path = path, [_round(point, 3) for point in path]
+        return self._path
+
     def panel(self) -> dict:
         """What the instruments read: the numbers on the panel at the right, from the drone's own sensors."""
         game, env = self.game, self.game.env
         r, dyn = env.readings, env.dyn
         way = r.to_waypoint
+        fix = [w - t for w, t in zip(env.waypoint, way)]  # where the drone is, by its own position fix
+        height = max(0.0, float(fix[2]))
+        if game.aim is not None:  # (a race: the next gate, not the point the simulator leads the racing pilot with)
+            way = [a - f for a, f in zip(game.aim, fix)]
         panel = {
             # Where the drone is by its own position fix (what the map on the panel shows).
-            "fix": _round([env.waypoint[0] - way[0], env.waypoint[1] - way[1]]),
+            "fix": _round(fix[:2]),
             "euler": _round(r.euler),  # roll, pitch, yaw (rad), from the attitude sensor
             "gyro": _round(r.gyro),  # rad/s
             "accel": _round(r.accel),  # m/s^2
@@ -324,7 +392,7 @@ class WebGame:
             "to_pad": _round(way),  # m: east, north, up
             # Kept to its senses the autopilot is told which way the pad is, not how far: the panel says the same.
             "direction_only": bool(self.auto and game.autopilot.feeling),
-            "height": round(max(0.0, float(env.waypoint[2] - way[2])), 4),
+            "height": round(height, 4),
             "motors": _round(r.motors, 3),  # how fast each rotor is turning, as the drone measures it
             "command": _round(dyn.cmd, 3),  # and how fast each has been told to turn
             "thrust": round(float(sum(dyn.thrust)), 3),

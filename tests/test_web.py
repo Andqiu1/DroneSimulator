@@ -19,7 +19,7 @@ import pygame
 import pytest
 
 from env import palette, terrain
-from game import AWARE, CRASHED, DRAIN, EASY, FLYING, GAME_OVER, KNOWS_NOTES, LANDED, OWN_MAP, SENSORS, SPORT, TOLD_FOR, Controls, Game  # fmt: skip
+from game import AWARE, CRASHED, EASY, FLYING, GAME_OVER, KNOWS_NOTES, LANDED, OWN_MAP, SENSORS, SPORT, TOLD_FOR, Controls, Game  # fmt: skip
 import play_manual
 from play_manual import App
 import web_game
@@ -35,7 +35,7 @@ KEYS = {
     "KeyW": pygame.K_w, "KeyS": pygame.K_s, "KeyA": pygame.K_a, "KeyD": pygame.K_d, "KeyQ": pygame.K_q,
     "KeyE": pygame.K_e, "Space": pygame.K_SPACE, "ShiftLeft": pygame.K_LSHIFT, "ShiftRight": pygame.K_RSHIFT,
     "ArrowLeft": pygame.K_LEFT, "ArrowRight": pygame.K_RIGHT, "ArrowUp": pygame.K_UP, "ArrowDown": pygame.K_DOWN,
-    "Digit1": pygame.K_1, "Digit2": pygame.K_2, "KeyV": pygame.K_v, "KeyB": pygame.K_b, "KeyR": pygame.K_r,
+    "Digit1": pygame.K_1, "Digit2": pygame.K_2, "Digit3": pygame.K_3, "KeyV": pygame.K_v, "KeyB": pygame.K_b, "KeyR": pygame.K_r,
     "KeyN": pygame.K_n, "KeyK": pygame.K_k, "KeyF": pygame.K_f, "KeyI": pygame.K_i, "KeyP": pygame.K_p,
     "KeyC": pygame.K_c, "KeyX": pygame.K_x, "KeyH": pygame.K_h,
     "BracketLeft": pygame.K_LEFTBRACKET, "BracketRight": pygame.K_RIGHTBRACKET,
@@ -48,9 +48,9 @@ def sources() -> list[str]:
     return re.findall(r'"([^"]+)"', listed)
 
 
-def same_game(seed: int, knows: str = AWARE) -> Game:
+def same_game(seed: int, knows: str = AWARE, room: str = "huge") -> Game:
     """The game as `python play_manual.py --seed N` starts it, which is how the page starts its own."""
-    return Game(seed, 4, True, EASY, 3, "any", DRAIN, knows=knows, room="big", kinds=terrain.ALL_STYLES)
+    return Game(seed, 4, True, EASY, 3, "any", None, knows=knows, room=room, kinds=terrain.ALL_STYLES)
 
 
 def window(seed: int) -> App:
@@ -212,9 +212,10 @@ def test_a_frame_is_everything_the_page_draws():
     panel = state["panel"]
     assert panel["battery"] == pytest.approx(1.0, abs=0.01) and len(panel["motors"]) == 4 and "camera" not in panel
     room = json.loads(page.room())
-    assert room["id"] == state["room"] and room["size"] == [16.0, 12.0, 5.0] and room["course"] == 5
+    assert room["id"] == state["room"] and room["size"] == [80.0, 60.0, 20.0] and room["course"] == 5
     assert all(len(box) == 6 for box in room["boxes"])
     assert json.loads(WebGame(seed=5, room="small").room())["size"] == [8.0, 6.0, 4.0]
+    assert json.loads(WebGame(seed=5, room="big").room())["size"] == [16.0, 12.0, 5.0]
 
 
 def test_a_slow_computer_flies_several_ticks_a_frame_but_never_too_many():
@@ -260,15 +261,19 @@ def test_the_page_flies_the_same_game_as_the_window():
     app.close()
 
 
+@pytest.mark.parametrize("room, least", [("big", 2), ("huge", 0)])  # (25 seconds is not long in the huge room)
 @pytest.mark.parametrize("knows, level", [("everything", AWARE), ("map", OWN_MAP), ("sensors", SENSORS)])
-def test_the_autopilot_delivers_on_the_page_as_it_does_in_the_window(knows, level):
-    page = WebGame(seed=301, demo=True, knows=knows)
-    game = same_game(301, level)
+def test_the_autopilot_delivers_on_the_page_as_it_does_in_the_window(knows, level, room, least):
+    page = WebGame(seed=301, demo=True, knows=knows, room=room)
+    game = same_game(301, level, room)
+    start, furthest = game.env.dyn.position, 0.0
     for tick in range(1500):
         page.frame(1)
         game.update(game.autopilot.controls())
         assert np.array_equal(page.game.env.dyn.position, game.env.dyn.position), tick
-    assert page.game.deliveries == game.deliveries >= 2 and page.game.drones == 3
+        furthest = max(furthest, math.dist(start, game.env.dyn.position))
+    assert page.game.deliveries == game.deliveries >= least and page.game.drones == 3
+    assert furthest > 5.0  # (it has been somewhere)
 
 
 def test_the_camera_is_only_on_while_something_looks_through_it():
@@ -431,7 +436,7 @@ def test_the_mouse_steers_only_while_the_page_has_hold_of_it():
 @pytest.mark.parametrize(
     "options, says",
     [
-        (dict(room="huge"), "room"), (dict(knows="nothing"), "knows"), (dict(view="top"), "view"),
+        (dict(room="vast"), "room"), (dict(knows="nothing"), "knows"), (dict(view="top"), "view"),
         (dict(mode="manual"), "mode"), (dict(terrain_kind="lava"), "terrain"),
     ],
 )  # fmt: skip
@@ -464,7 +469,7 @@ def test_the_map_an_exploring_autopilot_draws_reaches_the_page():
     nx, ny = drawn["shape"]
     seen = np.frombuffer(base64.b64decode(drawn["seen"]), dtype=np.uint8).reshape(nx, ny)
     heights = np.frombuffer(base64.b64decode(drawn["heights"]), dtype=np.uint8).reshape(nx, ny)
-    assert (nx * drawn["cell"], ny * drawn["cell"]) == (16.0, 12.0)
+    assert (nx * drawn["cell"], ny * drawn["cell"]) == (80.0, 60.0)
     assert 0 < seen.sum() < seen.size and heights.max() > 0  # some of the room looked at, and something found in it
     first = np.frombuffer(base64.b64decode(maps[0]["seen"]), dtype=np.uint8)
     assert first.sum() < seen.sum()  # more of it than at the start

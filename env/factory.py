@@ -21,6 +21,7 @@ from gymnasium import spaces
 
 from .drone_env import DroneEnv, EnvConfig
 from .dynamics import DroneDynamics
+from .race_env import RaceEnv
 
 
 def hover_throttle(dyn) -> float:
@@ -81,3 +82,8 @@ class HoverCentredActions(gym.ActionWrapper):
 def make_env(config: EnvConfig | None = None, render_mode: str | None = None) -> gym.Env:
     """The environment as the network sees it."""
     return HoverCentredActions(DroneEnv(config, render_mode))
+
+
+def make_race_env(config: EnvConfig | None = None, render_mode: str | None = None) -> gym.Env:
+    """The race (env/race_env.py) as the network sees it."""
+    return HoverCentredActions(RaceEnv(config, render_mode))

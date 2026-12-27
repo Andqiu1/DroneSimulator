@@ -19,7 +19,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from game import OWN_MAP, SPORT
+from game import ACRO, OWN_MAP, SPORT
 from web_game import WebGame
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -133,7 +133,7 @@ def test_the_page_asks_logic_js_only_for_what_it_has():
     asked = re.search(r"import \{([^}]*)\} from \"\./logic\.js\";", SCRIPT)
     assert asked, "play.js no longer takes its decisions from logic.js"
     there = set(re.findall(r"^export (?:function|const|class) (\w+)", LOGIC, re.M))
-    names = {name.strip() for name in asked.group(1).split(",") if name.strip()}
+    names = {name.strip().split(" as ")[0] for name in asked.group(1).split(",") if name.strip()}  # (viewYaw as facing)
     assert names and names <= there, names - there
     assert not re.search(r"^\s*import\b", LOGIC, re.M)  # it stands alone: nothing to fetch, nothing of the page's
     assert "document" not in LOGIC and "window" not in LOGIC
@@ -199,6 +199,44 @@ def test_the_address_is_read_as_the_readme_says(tmp_path):
     assert state["view"] == "fpv" and state["auto"] and page.game.knows == OWN_MAP and page.game.mode == SPORT
     with pytest.raises(ValueError, match="room"):
         WebGame(**answers["?room=moon"]["options"])
+
+
+@needs_node
+def test_the_address_can_ask_for_a_race_and_for_fpv(tmp_path):
+    """play/?race=1 (and &laps=5, &demo=1), and ?mode=fpv for the delivery game flown the FPV way."""
+    good = {
+        "?race=1": dict(race=True),
+        "?race": dict(race=True),
+        "?Race=YES": dict(race=True),
+        "?race=1&laps=5&seed=3": dict(race=True, laps=5, seed=3),
+        "?race=1&demo=1": dict(race=True, demo=True),
+        "?race=1&mode=sport&view=first": dict(race=True, mode="sport", view="first"),
+        "?race=1&laps=1": dict(race=True, laps=1),
+        "?race=1&laps=99": dict(race=True, laps=99),
+        "?race=0": {},
+        "?race=off&seed=4": dict(seed=4),
+        "?mode=fpv": dict(mode="fpv"),
+        "?mode=FPV&seed=7": dict(mode="fpv", seed=7),
+        "?laps=5": dict(laps=5),  # (the game itself says that laps are for a race)
+    }
+    bad = {
+        "?race=maybe": "race", "?race=2": "race", "?race=1&laps=0": "laps", "?race=1&laps=100": "laps",
+        "?race=1&laps=two": "laps", "?race=1&laps=": "laps", "?race=1&laps=-3": "laps", "?race=1&laps=2.5": "laps",
+    }  # fmt: skip
+    told = run_page(tmp_path, {"addresses": [*good, *bad], "asks": []})
+    answers = dict(zip([*good, *bad], told["addresses"]))
+    for address, wanted in good.items():
+        assert answers[address] == {"options": wanted}, address
+    for address, word in bad.items():
+        assert "options" not in answers[address] and word in answers[address]["error"], address
+    # ...and the bridge starts what was asked for.
+    page = WebGame(**answers["?race=1&laps=5&seed=3"]["options"])
+    assert page.race and page.game.laps == 5 and page.game.mode == ACRO and json.loads(page.room())["course"] == 3
+    assert WebGame(**answers["?race=1&mode=sport&view=first"]["options"]).game.mode == SPORT
+    flown = WebGame(**answers["?mode=FPV&seed=7"]["options"])
+    assert not flown.race and flown.game.mode == ACRO and json.loads(flown.room())["size"] == [80.0, 60.0, 20.0]
+    with pytest.raises(ValueError, match="laps is for a race"):
+        WebGame(**answers["?laps=5"]["options"])
 
 
 # ---------------------------------------------------------------- the page's clock

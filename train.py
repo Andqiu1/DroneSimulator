@@ -19,6 +19,13 @@
     (each of those two was followed by more runs of teach.py: the README's section "Training the neural
      network" has every command)
 
+    # Racing is taught as well (teach.py --lesson fast), and can then be practised: two simulators in three race,
+    # the rest go on with the earlier lessons, and for the first half million steps only the critic learns
+    # (the racing pilot that taught it has no critic, so the network's own has never seen a race).
+    python train.py --run-name race --resume checkpoints/fast_latest.zip --racing 0.67 --critic-first 500000 \
+                    --landing 0.5 --turning 0.5 --spawn-radius 1.5 --spawn-speed 2.0 --terrain any --max-wind 4 \
+                    --low-battery 0.3 --battery-ramp 0 --lr 0.00003 --final-lr 0.00001 --timesteps 8000000
+
 Without --run-name the run is called "hover", and overwrites checkpoints/hover_latest.zip, the supplied network
 (a copy of that one is kept as checkpoints/lessons/7_land.zip). A run always replaces an earlier run of the
 same name: it says so before it starts.
@@ -42,6 +49,7 @@ from __future__ import annotations
 import argparse
 import pickle
 import math
+from collections import deque
 from pathlib import Path
 
 import numpy as np
@@ -52,7 +60,7 @@ from stable_baselines3.common.logger import configure
 from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv, VecMonitor, VecNormalize
 
 from env import EnvConfig
-from env.factory import make_env
+from env.factory import make_env, make_race_env
 from models import DroneFeatureExtractor
 from options import SEED, number, run_name, saved_network, whole
 
@@ -71,10 +79,51 @@ def landing_env_factory():
     return make_env(EnvConfig(landing=True))
 
 
+def race_env_factory():
+    """A race (env/race_env.py): gates to fly through, a line to follow, and a pace to keep."""
+    return make_race_env()
+
+
+def racing_simulators(share: float, n_envs: int) -> int:
+    """How many of ``n_envs`` simulators race, for ``--racing share``.
+
+    The nearest whole number. But with any racing asked for at all, at least
+    one races; and short of all of them racing, at least one does not (when
+    there is more than one), so that the earlier lessons are still practised.
+    """
+    if share <= 0.0:
+        return 0
+    count = min(n_envs, max(1, round(share * n_envs)))
+    if share < 1.0 and n_envs > 1:
+        count = min(count, n_envs - 1)
+    return count
+
+
 class EpisodeStats(BaseCallback):
-    """Adds crash rate and final distance-from-target to the training log."""
+    """Adds crash rate and final distance-from-target to the training log.
+
+    When some of the simulators race, the races and the earlier lessons are
+    logged apart as well (``race/...``, ``earlier/...``): a crash rate that
+    mixes the two says little about either.
+    """
+
+    KEPT = 100  # episodes of each kind that the averages are taken over
+
+    def __init__(self):
+        super().__init__()
+        self.races: deque = deque(maxlen=self.KEPT)  # (crashed, gates flown through, seconds flown, reward)
+        self.earlier: deque = deque(maxlen=self.KEPT)  # (crashed, how far from the target at the end)
 
     def _on_step(self) -> bool:
+        for done, info in zip(self.locals.get("dones", ()), self.locals.get("infos", ())):
+            if not done:
+                continue
+            episode = info.get("episode", {})
+            if "race" in info:
+                seconds = float(episode.get("l", 0)) / 60.0
+                self.races.append((info["crash"] is not None, info["race"]["passed"], seconds, float(episode.get("r", 0.0))))
+            else:
+                self.earlier.append((info["crash"] is not None, info["distance"]))
         return True
 
     def _on_rollout_end(self) -> None:
@@ -82,6 +131,58 @@ class EpisodeStats(BaseCallback):
         if episodes:
             self.logger.record("rollout/crash_rate", float(np.mean([ep["crash"] is not None for ep in episodes])))
             self.logger.record("rollout/final_distance", float(np.mean([ep["distance"] for ep in episodes])))
+        if self.races:
+            crashed, gates, seconds, reward = (np.array(column, dtype=float) for column in zip(*self.races))
+            self.logger.record("race/crash_rate", float(crashed.mean()))
+            self.logger.record("race/gates_a_minute", float(60.0 * gates.sum() / max(1e-9, seconds.sum())))
+            self.logger.record("race/reward", float(reward.mean()))
+            if self.earlier:
+                crashed, distance = (np.array(column, dtype=float) for column in zip(*self.earlier))
+                self.logger.record("earlier/crash_rate", float(crashed.mean()))
+                self.logger.record("earlier/final_distance", float(distance.mean()))
+
+
+class CriticFirst(BaseCallback):
+    """For the first ``steps`` steps only the critic learns: the rest of the network is left exactly as it is.
+
+    A network that was shown how to do something (teach.py) can do it, and
+    has no idea how well it is doing: its critic was taught nothing about it
+    (the racing pilot that showed it how to race has no critic to copy). PPO
+    changes the actor by what the critic says, so with a critic that is
+    guessing, the first thing practice does is spoil what was taught. So the
+    critic is given a while to watch the network fly, and learn what its
+    flying is worth, before anything else is allowed to change.
+    """
+
+    def __init__(self, steps: int):
+        super().__init__()
+        self.steps = steps
+        self.waiting = False
+        self._first = None
+
+    def _only_the_critic(self, on: bool) -> None:
+        policy = self.model.policy
+        critic = {id(p) for part in (policy.mlp_extractor.value_net, policy.value_net) for p in part.parameters()}
+        for parameter in policy.parameters():
+            parameter.requires_grad_(not on or id(parameter) in critic)
+        self.waiting = on
+
+    def _on_training_start(self) -> None:
+        self._first = self.num_timesteps
+        if self.steps > 0:
+            self._only_the_critic(True)
+
+    def _on_step(self) -> bool:
+        return True
+
+    def _on_rollout_start(self) -> None:
+        if self.waiting and self.num_timesteps - self._first >= self.steps:
+            self._only_the_critic(False)
+        self.logger.record("curriculum/only_the_critic_learns", float(self.waiting))
+
+    def _on_training_end(self) -> None:
+        if self.waiting:  # (a run shorter than the wait: the network is saved able to learn, as ever)
+            self._only_the_critic(False)
 
 
 class CalmDown(BaseCallback):
@@ -133,12 +234,14 @@ class SpawnCurriculum(BaseCallback):
     The throw widens steadily between ``start`` and ``end`` of training.
     """
 
-    def __init__(self, radius: float | None, speed: float | None, total_timesteps: int, start: float, end: float):
+    def __init__(self, radius: float | None, speed: float | None, total_timesteps: int, start: float, end: float, where=None):
+        """``where``: which of the simulators (their numbers). Left out: all of them."""
         super().__init__()
         easy = EnvConfig()
         self.radius = (easy.spawn_radius, easy.spawn_radius if radius is None else radius)
         self.speed = (easy.spawn_speed, easy.spawn_speed if speed is None else speed)
         self.total, self.start, self.end = total_timesteps, start, end
+        self.where = where
         self._first = None
 
     def _on_step(self) -> bool:
@@ -151,7 +254,7 @@ class SpawnCurriculum(BaseCallback):
         fraction = float(np.clip((progress - self.start) / max(1e-9, self.end - self.start), 0.0, 1.0))
         radius = self.radius[0] + fraction * (self.radius[1] - self.radius[0])
         speed = self.speed[0] + fraction * (self.speed[1] - self.speed[0])
-        self.training_env.env_method("set_spawn", radius, speed)
+        self.training_env.env_method("set_spawn", radius, speed, indices=self.where)
         self.logger.record("curriculum/spawn_radius", radius)
         self.logger.record("curriculum/spawn_speed", speed)
 
@@ -164,9 +267,11 @@ class WindCurriculum(BaseCallback):
     stays still throughout.
     """
 
-    def __init__(self, max_wind: float, total_timesteps: int, start: float = 0.3, end: float = 0.8):
+    def __init__(self, max_wind: float, total_timesteps: int, start: float = 0.3, end: float = 0.8, where=None):
+        """``where``: which of the simulators (their numbers). Left out: all of them. (A race is flown in still air.)"""
         super().__init__()
         self.max_wind, self.total, self.start, self.end = max_wind, total_timesteps, start, end
+        self.where = where
         self._first = None
 
     def _on_step(self) -> bool:
@@ -176,8 +281,8 @@ class WindCurriculum(BaseCallback):
         if self._first is None:
             self._first = self.num_timesteps
         progress = (self.num_timesteps - self._first) / max(1, self.total)
-        wind = self.max_wind * float(np.clip((progress - self.start) / (self.end - self.start), 0.0, 1.0))
-        self.training_env.env_method("set_wind_strength", wind)
+        wind = self.max_wind * float(np.clip((progress - self.start) / max(1e-9, self.end - self.start), 0.0, 1.0))
+        self.training_env.env_method("set_wind_strength", wind, indices=self.where)
         self.logger.record("curriculum/wind", wind)
 
 
@@ -352,10 +457,27 @@ def main() -> None:
         "--terrain", default="scatter", choices=TERRAINS,
         help="what the practice courses are made of (see env/terrain.py); any = a different kind every episode",
     )  # fmt: skip
+    parser.add_argument(
+        "--racing", type=share, default=0.0, metavar="SHARE",
+        help="the share of the simulators that race (env/race_env.py). The rest go on with the earlier lessons, "
+        "as the other options set them up, so that those are not forgotten. For a network that has been taught "
+        "to race (teach.py --lesson fast)",
+    )  # fmt: skip
+    parser.add_argument(
+        "--critic-first", type=whole(0), default=0, metavar="STEPS",
+        help="for this many steps at the start only the critic learns, and the network's flying is left as it is. "
+        "For a network that was taught something by a teacher with no critic (the racing pilot)",
+    )  # fmt: skip
+    parser.add_argument(
+        "--clip", type=number(above=0.0, most=1.0), default=None,
+        help="how far one round of learning may move the network's answers (PPO's clip range; as it comes: 0.2)",
+    )  # fmt: skip
     parser.add_argument("--final-noise", type=number(above=0.0), default=0.03, help="exploration noise left at the end of training")
     parser.add_argument("--checkpoint-every", type=whole(1), default=250_000, help="timesteps between checkpoints")
     parser.add_argument("--resume", type=saved_network, default=None, help="continue training from this .zip")
     args = parser.parse_args()
+    if args.racing > 0.0 and not args.resume:
+        parser.error("--racing is practice for a network that has been taught to race: --resume one (teach.py --lesson fast)")
 
     CHECKPOINTS.mkdir(exist_ok=True)
     if (CHECKPOINTS / f"{args.run_name}_latest.zip").exists():
@@ -364,11 +486,15 @@ def main() -> None:
 
     make_vec = SubprocVecEnv if args.n_envs > 1 else DummyVecEnv
     rooms = landing_env_factory if args.landing > 0.0 else env_factory
-    venv = VecMonitor(make_vec([rooms] * args.n_envs), info_keywords=("crash", "distance"))
+    racing = racing_simulators(args.racing, args.n_envs)  # the simulators that race come first
+    earlier = list(range(racing, args.n_envs)) if racing else None  # (None: all of them, as ever)
+    venv = VecMonitor(make_vec([race_env_factory] * racing + [rooms] * (args.n_envs - racing)), info_keywords=("crash", "distance"))
+    if racing:
+        print(f"{racing} of the {args.n_envs} simulators race; the rest ({args.n_envs - racing}) go on with the earlier lessons.")
     # Rewards range from about +1 a step to -100 for a crash. Rescaling them
     # to a steady size makes learning much more stable. (Observations are
     # already scaled by the environment, so they are left alone.)
-    venv.env_method("set_terrain", args.terrain)
+    venv.env_method("set_terrain", args.terrain)  # (a race has its own course, and takes no notice of these three)
     venv.env_method("set_turning_practice", args.turning > 0.0, args.turning)
     venv.env_method("set_landing_practice", args.landing)
     stats_path = reward_stats_file(args.resume) if args.resume else None
@@ -385,6 +511,8 @@ def main() -> None:
     if args.resume:
         model = load_to_resume(args.resume, venv, learning_rate, args.seed)
         already[0] = model.num_timesteps
+        if args.clip is not None:
+            model.clip_range = lambda _: args.clip
     else:
         model = PPO(
             "MultiInputPolicy",
@@ -406,6 +534,8 @@ def main() -> None:
             device="cpu",
             verbose=1,
         )
+        if args.clip is not None:
+            model.clip_range = lambda _: args.clip
     model.set_logger(configure(str(LOGS / args.run_name), ["stdout", "csv", "tensorboard"]))
 
     # A network that has finished a lesson flies with a very steady hand. To
@@ -423,8 +553,9 @@ def main() -> None:
     callbacks = CallbackList(
         [
             EpisodeStats(),
-            SpawnCurriculum(args.spawn_radius, args.spawn_speed, args.timesteps, *widen),
-            WindCurriculum(args.max_wind, args.timesteps),
+            CriticFirst(args.critic_first),
+            SpawnCurriculum(args.spawn_radius, args.spawn_speed, args.timesteps, *widen, where=earlier),
+            WindCurriculum(args.max_wind, args.timesteps, where=earlier),
             BatteryCurriculum(args.low_battery, args.timesteps, end=args.battery_ramp),
             CalmDown(args.final_noise, args.timesteps, *calm),
             CheckpointCallback(

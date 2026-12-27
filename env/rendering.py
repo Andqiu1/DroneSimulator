@@ -1075,6 +1075,24 @@ class Helper:
             self._pipe.close()
 
 
+def view_yaw(had: float, m) -> float:
+    """Which way the third-person viewer faces, given the way it faced a moment ago and the drone's axes.
+
+    It faces the way the nose points on the map. Not while the drone is going over, though: half-way
+    through a loop the nose points back the way it came, and a viewer that followed it would swing
+    right round the drone and back again. So while the drone is on its side or its back the viewer
+    takes whichever is nearer to where it was looking: the nose's way or the opposite. (And with the
+    nose straight up or down, which is no way at all, it stays as it was.)
+    """
+    if m[0] * m[0] + m[3] * m[3] <= 0.05:
+        return had
+    nose = math.atan2(m[3], m[0])
+    if m[8] > 0.3:  # the right way up (within about 70 degrees): the nose's way, as ever
+        return nose
+    off = math.atan2(math.sin(nose - had), math.cos(nose - had))
+    return nose if abs(off) <= math.pi / 2 else math.atan2(-m[3], -m[0])
+
+
 class Renderer:
     _open = 0  # how many renderers there are: they share pygame's display and its fonts
 
@@ -1156,9 +1174,16 @@ class Renderer:
         #: (x, y) of a column of light, to show the pilot where to go, or (x, y, height) for
         #: one that stands on top of a box. None for no beacon.
         self.beacon: tuple | None = None
+        #: Openings to light up (a race's gates): (x, y, z, facing, width, height, colour) each. ``facing`` is the
+        #: way it is flown through: 0 east, 1 north, 2 west, 3 south.
+        self.gates: list[tuple] = []
+        #: What the compass marker and the panel's "TO ..." point at, when that is not the simulator's own
+        #: waypoint: (x, y, z). Where the drone is, is taken from its own position fix, as ever.
+        self.aim: tuple | None = None
         self.azimuth = math.radians(-22.0)  # room view: where the viewer stands around the room
         self.elevation = math.radians(27.0)
         self._view_yaw = 0.0  # third person: the way the drone's nose points, on the map
+        self.look_up = 0.0  # rad: first person looks this far up from the nose (a racing drone's camera is tilted so)
         self._frame = 0
         self._model = DronePainter(drone_model(), env.dyn.airframe.com)
         self._fine: Camera | None = None  # the camera that draws the panel's picture (never the drone's own)
@@ -1393,7 +1418,10 @@ class Renderer:
             # First person: the eye is at the camera lens and looks along the
             # drone's nose, so the picture leans and pitches with the drone.
             m = quat_to_matrix(dyn.quat)
-            nose, up = (m[0], m[3], m[6]), (m[2], m[5], m[8])
+            nose, up = np.array((m[0], m[3], m[6])), np.array((m[2], m[5], m[8]))
+            if self.look_up:
+                c, sn = math.cos(self.look_up), math.sin(self.look_up)
+                nose, up = c * nose + sn * up, c * up - sn * nose
             eye = dyn.body_to_world(*dyn.airframe.camera_pos)
             return _Projection(self.view, eye, nose, focal=400.0 * s, near=0.04, up=up, **look)
         if self.view_mode == CHASE:
@@ -1401,9 +1429,7 @@ class Renderer:
             # distance behind its tail and above it, and turns exactly as the
             # drone turns. So the drone is always seen from the same side. (The
             # viewer does not lean when the drone leans: the room stays level.)
-            m = quat_to_matrix(dyn.quat)
-            if m[0] * m[0] + m[3] * m[3] > 0.05:  # (unless the nose points straight up or down)
-                self._view_yaw = math.atan2(m[3], m[0])
+            self._view_yaw = view_yaw(self._view_yaw, quat_to_matrix(dyn.quat))
             c, sn = math.cos(self._view_yaw), math.sin(self._view_yaw)
             eye = (dyn.x - 1.6 * c, dyn.y - 1.6 * sn, dyn.z + 0.75)
             look_at = (dyn.x + 0.6 * c, dyn.y + 0.6 * sn, dyn.z)
@@ -1515,7 +1541,17 @@ class Renderer:
             bx, by = self.beacon[:2]
             foot = self.beacon[2] if len(self.beacon) > 2 else 0.0
             things.append((3, (bx - 0.2, by - 0.2, foot, bx + 0.2, by + 0.2, foot + min(2.4, env.world.size[2] - foot))))
+        for k, (gx, gy, gz, facing, width, height, _) in enumerate(self.gates):  # (4, 5, ...: the lit openings)
+            deep, wide = (0.05, width / 2) if facing % 2 == 0 else (width / 2, 0.05)
+            things.append((4 + k, (gx - deep, gy - wide, gz - height / 2, gx + deep, gy + wide, gz + height / 2)))
         return things
+
+    def to_aim(self) -> tuple[float, float, float]:
+        """From the drone to what the compass marker points at (m: east, north, up), by the drone's own position fix."""
+        way = self.env.readings.to_waypoint
+        if self.aim is None:
+            return way
+        return tuple(float(a - (w - t)) for a, w, t in zip(self.aim, self.env.waypoint, way))
 
     @staticmethod
     def _hazes(boxes: np.ndarray, eye) -> list[float]:
@@ -1548,8 +1584,10 @@ class Renderer:
             if self.show_frustum:
                 self._draw_frustum(proj)
             self._draw_drone(proj)
-        else:
+        elif kind == 3:
             self._draw_beacon(proj)
+        else:
+            self._draw_gate(proj, self.gates[kind - 4])
 
     def _draw_things(self, proj: _Projection) -> None:
         """Obstacles, target, beacon and drone, painted far-to-near (see ``paint_order``)."""
@@ -1671,6 +1709,26 @@ class Renderer:
             self._draw_moving(proj, kind)
             again(patch, order[place + 1 :])
 
+    def _draw_gate(self, proj: _Projection, gate: tuple) -> None:
+        """An opening lit up: a sheet of light across it with a bright rim, and arrowheads the way it is flown through."""
+        x, y, z, facing, width, height, colour = gate
+        left = (0.0, 1.0) if facing == 0 else (-1.0, 0.0) if facing == 1 else (0.0, -1.0) if facing == 2 else (1.0, 0.0)
+        ahead = (left[1], -left[0])
+        half, tall = width / 2 - 0.06, height / 2 - 0.06
+        rim = [(x + s * half * left[0], y + s * half * left[1], z + t * tall) for s, t in ((-1, -1), (1, -1), (1, 1), (-1, 1))]
+        proj.glass(rim, colour, 46)
+        for a, b in zip(rim, rim[1:] + rim[:1]):
+            proj.line(a, b, colour, 3)
+        # Arrowheads sliding through the opening, the way to fly.
+        slide = (self.env.dyn.time * 1.5) % 1.0
+        size = 0.18 * min(width, height)
+        for k in (-1, 0):
+            deep = (slide + k) * 0.5 * size * 3
+            tip = (x + (deep + size) * ahead[0], y + (deep + size) * ahead[1], z)
+            for s in (-1, 1):
+                wing = (x + deep * ahead[0] + s * size * left[0], y + deep * ahead[1] + s * size * left[1], z)
+                proj.line(wing, tip, colour, 2)
+
     def _draw_beacon(self, proj: _Projection) -> None:
         """A column of light with rings sliding down it: "land here"."""
         x, y = self.beacon[:2]
@@ -1762,8 +1820,8 @@ class Renderer:
         number = self.font.render(f"{heading:03.0f}", True, TEXT)
         view.blit(number, (cx - number.get_width() / 2, top + u(36)))
 
-        # Which way the waypoint is, as a green marker sliding along the compass.
-        way = r.to_waypoint
+        # Which way the waypoint is (or whatever else is aimed for), as a green marker sliding along the compass.
+        way = self.to_aim()
         flat = math.hypot(way[0], way[1])
         if flat > 0.3:
             bearing = (90.0 - math.degrees(math.atan2(way[1], way[0]))) % 360.0
@@ -1773,7 +1831,7 @@ class Renderer:
 
         # Speed on the left, height and climb rate on the right.
         speed = math.sqrt(r.velocity[0] ** 2 + r.velocity[1] ** 2 + r.velocity[2] ** 2)
-        height = self.env.waypoint[2] - way[2]
+        height = self.env.waypoint[2] - r.to_waypoint[2]
         mid = self.view_h // 2
         self._hud_box(u(150), mid, "SPEED", f"{speed:4.1f}", "m/s")
         self._hud_box(self.view_w - u(150), mid, "HEIGHT", f"{max(0.0, height):4.2f}", "m")
@@ -1936,11 +1994,11 @@ class Renderer:
         self._draw_map(left, u(412), u(160), u(120))
 
         # --- flight data ---------------------------------------------------------
-        way = r.to_waypoint
+        way = self.to_aim()
         speed = math.sqrt(r.velocity[0] ** 2 + r.velocity[1] ** 2 + r.velocity[2] ** 2)
         self._label("FLIGHT DATA", right, u(394))
         rows = (
-            ("height", f"{max(0.0, env.waypoint[2] - way[2]):5.2f} m"),
+            ("height", f"{max(0.0, env.waypoint[2] - r.to_waypoint[2]):5.2f} m"),
             ("speed", f"{speed:5.2f} m/s"),
             ("climb", f"{r.velocity[2]:+5.2f} m/s"),
             ("heading", f"{(90.0 - math.degrees(yaw)) % 360.0:5.0f} deg"),
@@ -2033,6 +2091,9 @@ class Renderer:
             px, py, radius = self.charger
             self._dot(screen, CHARGER, spot(px, py), max(3.0 * self.scale, radius * scale), 2 * thin)
             self._shape(screen, CHARGER, [spot(px + 0.8 * radius * bx, py + 0.8 * radius * by) for bx, by, _ in _BOLT])
+        for gx, gy, _, facing, wide, _, colour in self.gates:  # a lit opening: a bar across it
+            ax, ay = (0.0, wide / 2) if facing % 2 == 0 else (wide / 2, 0.0)
+            pygame.draw.line(screen, colour, spot(gx - ax, gy - ay), spot(gx + ax, gy + ay), max(2, u(3)))
         way = env.readings.to_waypoint
         wx, wy, _ = env.waypoint
         if self.show_waypoint:

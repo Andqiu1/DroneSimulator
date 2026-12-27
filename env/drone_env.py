@@ -14,7 +14,7 @@ Each step the agent sends four numbers, one throttle per motor (0..1), and
 receives a dictionary observation:
 
     "camera"     (32, 32, 3) uint8   picture from the forward/downward depth camera
-    "telemetry"  (27,) float32       everything else, scaled to -1..1
+    "telemetry"  (31,) float32       everything else, scaled to -1..1
 
 Telemetry layout (see ``TELEMETRY_FIELDS``). Everything is in the drone's own
 axes (x = nose, y = left, z = up), the way the drone itself experiences it:
@@ -32,6 +32,10 @@ axes (x = nose, y = left, z = up), the way the drone itself experiences it:
     25     land                    1 = the waypoint is on the floor: come down onto it and stand there
                                    with the motors idling; 0 = fly
     26     feet                    how many of its four feet are on the floor: 0, 0.25, 0.5, 0.75 or 1
+    27-29  fast_x, fast_y, fast_z  the same optical-flow velocity / 25 m/s: at racing speeds 14-16 are
+                                   pinned at 1 and say only which way
+    30     pace                    the speed to fly at, / 25 m/s. 0 = nobody has said: get to the waypoint
+                                   and stop there, as ever
 
 Motor order: 1 front-right, 2 rear-left, 3 front-left, 4 rear-right.
 
@@ -44,6 +48,12 @@ foot has a switch that closes when the foot is pressed against the floor.
 
 ``face`` is how the drone is told where to look (``set_heading``). Its camera
 is fixed to its nose, so looking somewhere means turning the whole drone.
+
+``pace`` is how the drone is told to hurry (``set_pace``). Without it the
+waypoint is somewhere to arrive and stop. With it the waypoint is something
+to chase: fly towards it at this speed, and do not expect to catch it. A race
+is flown that way (env/race_env.py): the waypoint runs round the racing line
+ahead of the drone, and the pace is the speed the line is flown at there.
 
 ``drift`` is the drone's only *memory*. The network itself forgets
 everything between one step and the next, so on its own it could never notice
@@ -86,10 +96,13 @@ TELEMETRY_FIELDS = (
     "drift_x", "drift_y", "drift_z",
     "face_x", "face_y",
     "land", "feet",
+    "fast_x", "fast_y", "fast_z",
+    "pace",
 )  # fmt: skip
 GYRO_SCALE = 8.0  # rad/s
 ACCEL_SCALE = 3.0 * GRAVITY  # m/s^2
 VELOCITY_SCALE = 5.0  # m/s
+FAST_SCALE = 25.0  # m/s: the same velocity again, and the pace asked for, on a scale that racing does not run off
 DISTANCE_SCALE = 2.0  # m
 DRIFT_SCALE = 0.5  # m*s; the drift memory is full at this much
 DRIFT_REACH = 0.25  # m; errors bigger than this count as this much
@@ -97,7 +110,9 @@ DRIFT_SPEED = 0.4  # m/s; the drift memory only fills while the drone is slower 
 LOOK_ROUND = 0.6  # rad; "keep turning" is asked for as a heading always this far ahead of the nose
 NEAR = 0.45  # m: a box this close to the drone on the map (or closer) is one its feet or rotors could be over
 # The rooms (metres: east, north, up). The networks were taught and measured in the small one.
-ROOMS = {"small": (8.0, 6.0, 4.0), "big": (16.0, 12.0, 5.0)}
+# The huge one is for flying fast in: its courses are built four times larger than life (MAGNIFY).
+ROOMS = {"small": (8.0, 6.0, 4.0), "big": (16.0, 12.0, 5.0), "huge": (80.0, 60.0, 20.0)}
+MAGNIFY = {"huge": 4.0}  # how many times larger than life a room's course is built (1 for a room not named here)
 FIRST_STYLES = terrain.STYLES  # (named here because EnvConfig has a field called "terrain" of its own)
 SQUASH = 0.08  # m: how far a standing leg may be pressed into what it stands on before that counts as hitting it
 CHARGER_RADIUS = 0.5  # m: the charging station is a round pad this big
@@ -146,6 +161,8 @@ class EnvConfig:
     # None: every episode gets a new course, decided by reset(seed=...).
     # A number: every episode flies that same course.
     terrain_seed: int | None = None
+    # How many times larger than life the course is built (see terrain.generate). 1: as it always was.
+    terrain_magnify: float = 1.0
     # timing
     control_hz: int = 60  # how often the agent acts
     physics_substeps: int = 2  # physics runs at control_hz * physics_substeps = 120 Hz
@@ -161,6 +178,10 @@ class EnvConfig:
     # and land. (Anything but the legs touching anything is still a crash.)
     landing: bool = False
     hard_landing_speed: float = 2.0  # m/s; touching down faster than this breaks the legs (a crash)
+    # Tipping over. Off (False): leaning past 90 degrees is a crash, and the episode ends there: the
+    # networks of lessons 1 to 7 were trained and measured that way. On: the drone may be flown at any
+    # angle, upside down and right round (an FPV drone does it for fun), and is lost only when it hits something.
+    flips: bool = False
     # models
     wind: WindConfig = field(default_factory=WindConfig)  # still air by default
     noise: SensorNoise = field(default_factory=SensorNoise)
@@ -218,6 +239,8 @@ class DroneEnv(gym.Env):
         self.drift = (0.0, 0.0, 0.0)  # m*s, world frame: the drift memory (see the top of this file)
         #: The compass bearing (rad) the nose should point along. None: nobody minds.
         self.heading: float | None = None
+        #: The speed (m/s) to chase the waypoint at. 0: nobody has said (fly to the waypoint and stop there).
+        self.pace = 0.0
         #: Training: keep handing out headings to face and turns to make (see _practise_turning).
         self.turning_practice = False
         self.turning_share = 1.0  # the share of episodes that get the practice
@@ -350,6 +373,7 @@ class DroneEnv(gym.Env):
                 cfg.num_obstacles,
                 keep_out,
                 cfg.terrain_kinds,
+                cfg.terrain_magnify,
             )
 
         if "charge" in opt:
@@ -393,6 +417,7 @@ class DroneEnv(gym.Env):
         self._prev_distance = self.distance_to_waypoint()
         self._prev_yaw = self.dyn.euler[2]
         self.heading = opt.get("heading")
+        self.pace = 0.0
         self._turn_kind, self._turn_until = "none", 0.0
         if self._landing_now:  # no turning practice on top; but two times in five there is a heading to keep
             self._turning_now = False
@@ -435,6 +460,7 @@ class DroneEnv(gym.Env):
                     self.crash = "hard landing"
             self._sink_rate = -self.dyn.vz
             self._charge()
+        self._lead()
         self.readings = self.sensors.read(self.dyn, self.world, self.waypoint, self.dt, rng)
         self._remember(self.readings)
         reward, terms = self._reward(throttle)
@@ -486,6 +512,17 @@ class DroneEnv(gym.Env):
             self.spawn_radius = float(radius)
         if speed is not None:
             self.spawn_speed = float(speed)
+
+    def set_pace(self, speed: float) -> None:
+        """The speed (m/s) to chase the waypoint at. 0: fly to the waypoint and stop there, as ever."""
+        self.pace = max(0.0, float(speed))
+
+    def _lead(self) -> None:
+        """Called in every step once the drone has moved, before its sensors are read.
+
+        Here: nothing. A simulator that moves the waypoint itself as the drone
+        flies (a race: env/race_env.py) does it in this.
+        """
 
     def set_heading(self, bearing: float | None) -> None:
         """Ask for the nose (and so the camera) to point along this compass bearing (rad). None: nobody minds."""
@@ -701,7 +738,7 @@ class DroneEnv(gym.Env):
     # ------------------------------------------------------------------ internals
     def _check_crash(self) -> str | None:
         dyn = self.dyn
-        if dyn.tilt > math.pi / 2:
+        if dyn.tilt > math.pi / 2 and not self.config.flips:
             return "flip"
         # Only run the detailed outline test when something is actually close.
         if not self.world.anything_within(dyn.x, dyn.y, dyn.z, dyn.airframe.radius + 0.05):
@@ -808,6 +845,8 @@ class DroneEnv(gym.Env):
                 face[0], face[1],
                 0.0 if self.landing_spot is None else 1.0,
                 r.feet / 4.0,
+                vel[0] / FAST_SCALE, vel[1] / FAST_SCALE, vel[2] / FAST_SCALE,
+                self.pace / FAST_SCALE,
             ],
             dtype=np.float32,
         )  # fmt: skip

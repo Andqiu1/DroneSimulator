@@ -38,7 +38,7 @@ def test_spaces_are_as_documented(env):
     assert env.action_space.shape == (4,)  # one throttle per motor
     assert env.action_space.low.min() == 0.0 and env.action_space.high.max() == 1.0
     assert env.observation_space["camera"].shape == (32, 32, 3)
-    assert env.observation_space["telemetry"].shape == (len(TELEMETRY_FIELDS),) == (27,)
+    assert env.observation_space["telemetry"].shape == (len(TELEMETRY_FIELDS),) == (31,)
 
 
 def test_observations_stay_inside_the_space_even_when_tumbling(env):
@@ -936,8 +936,9 @@ def test_without_landing_legs_the_station_does_nothing(env):
 
 
 # ------------------------------------------------------ being told to land
-def test_the_telemetry_ends_with_the_order_to_land_and_the_feet():
-    assert tuple(TELEMETRY_FIELDS[-2:]) == ("land", "feet")
+def test_the_telemetry_has_the_order_to_land_and_the_feet_and_ends_with_what_racing_needs():
+    assert tuple(TELEMETRY_FIELDS[25:27]) == ("land", "feet")  # (where they have been since the landing lesson)
+    assert tuple(TELEMETRY_FIELDS[27:]) == ("fast_x", "fast_y", "fast_z", "pace")  # added last: older networks are not shown them
     env = landing_env()
     obs, _ = env.reset(seed=0, options=dict(ON_TARGET))
     assert obs["telemetry"][FIELD["land"]] == 0.0 and obs["telemetry"][FIELD["feet"]] == 0.0  # free to fly, and flying

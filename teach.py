@@ -1,4 +1,4 @@
-"""Teach the network something by showing it what a teacher does: to fly on any battery, or to land.
+"""Teach the network something by showing it what a teacher does: to fly on any battery, to land, or to race.
 
     python teach.py --student checkpoints/lessons/5_steady.zip --run-name taught
     python teach.py --student checkpoints/lessons/5_steady.zip --try-teacher 20     # only watch the teacher's scores
@@ -6,6 +6,8 @@
 
     python teach.py --lesson landing --student checkpoints/lessons/6_taught.zip --run-name land
     python teach.py --lesson landing --student checkpoints/lessons/6_taught.zip --try-teacher 20
+
+    python teach.py --lesson fast --student checkpoints/lessons/7_land.zip --run-name fast --rounds 12
 
 Most lessons are *practice*: the network tries things, and whatever earns
 reward is kept (reinforcement learning, train.py). Practice turned out to be a
@@ -43,6 +45,17 @@ told to land, it is shown the waypoint 4 cm lower than it is, so that it keeps
 coming down until its feet meet the floor; and told to land with a foot on the
 floor, its throttles are let go to idle. The student gets two new inputs to do
 it with: the order to land, and the touch switches in its feet.
+
+The racing lesson (``--lesson fast``) has a teacher of another kind: not a
+network but the racing pilot (controllers/racer.py), the flight controller
+allowed to lean 55 degrees and told to chase a point round a racing line at
+the line's speed. Each racing simulator works out, at every step, what that
+pilot would do with the motors, and hands it over next to the observation
+(``ShownHow``). The student is given what the pilot is given, through two new
+inputs: its own speed on a scale that does not run out at 5 m/s, and the pace
+to fly at. Two simulators in three race. The rest fly the earlier lessons,
+and there the teacher is the student as it was before this lesson
+(``Itself``): what it could already do is kept by going on doing it.
 """
 
 from __future__ import annotations
@@ -51,14 +64,17 @@ import argparse
 import copy
 import shutil
 
+import gymnasium as gym
 import numpy as np
 import torch
+from gymnasium import spaces
 from stable_baselines3 import PPO
 from stable_baselines3.common.vec_env import DummyVecEnv, SubprocVecEnv
 
-from env import TELEMETRY_FIELDS
+from controllers.racer import Racer, shown_gains
+from env import TELEMETRY_FIELDS, EnvConfig, RaceEnv
 from env.drone_env import DISTANCE_SCALE
-from env.factory import battery_boost, to_action, to_throttle
+from env.factory import battery_boost, hover_throttle, make_env, make_race_env, to_action, to_throttle
 from evaluate import FACE, LAND, NetworkPilot, score, score_landings
 from options import SEED, number, run_name, saved_network, whole
 from train import CHECKPOINTS, TERRAINS, env_factory, landing_env_factory, load_to_resume, reward_stats_file
@@ -70,6 +86,8 @@ UP = slice(TELEMETRY_FIELDS.index("up_x"), TELEMETRY_FIELDS.index("up_z") + 1)
 WAYPOINT = slice(TELEMETRY_FIELDS.index("waypoint_x"), TELEMETRY_FIELDS.index("waypoint_z") + 1)
 NOISE = 0.05  # how clumsily the student flies in its own rounds: the size of the random wobble on its throttles
 HELD_BACK = 0.05  # the share of each round that is not learned from, only used to check how well the copying is going
+RACING = 2 / 3  # --lesson fast: the share of the simulators that race (the rest fly the earlier lessons)
+SEEN = ("camera", "telemetry")  # what a network is shown of an observation (a simulator may hand over more: ShownHow)
 
 
 def outputs(policy, observation: dict) -> tuple[torch.Tensor, torch.Tensor]:
@@ -78,7 +96,7 @@ def outputs(policy, observation: dict) -> tuple[torch.Tensor, torch.Tensor]:
     Returns its four throttle corrections (before any exploration noise) and
     its guess at how well the rest of the episode will go (the critic).
     """
-    tensors, _ = policy.obs_to_tensor(observation)
+    tensors, _ = policy.obs_to_tensor({key: observation[key] for key in SEEN})
     features = policy.extract_features(tensors)
     for_actor, for_critic = policy.mlp_extractor(features)
     return policy.action_net(for_actor), policy.value_net(for_critic).squeeze(-1)
@@ -159,6 +177,98 @@ class LandingTeacher:
         return answer, value.numpy()
 
 
+class ShownHow(gym.Wrapper):
+    """A simulator that hands over, with every observation, what the racing pilot would do at that moment.
+
+    The racing pilot is a flight controller, not a network: it works from the
+    drone's instruments, so it has to live in the simulator, where a
+    network's teacher lives outside. Its answer is ``shown``: four numbers in
+    the network's own language (-1..1, 0 = hover throttle). In a simulator
+    that is not a race there is nothing to show (zeros), and the teacher is
+    somebody else.
+
+    As a teacher it keeps nothing from one step to the next
+    (``controllers.racer.shown_gains``): what it says follows from what the
+    drone senses at that moment, whoever has been flying. A student that
+    remembers nothing either can learn exactly that, and nothing else.
+    """
+
+    def __init__(self, env: gym.Env):
+        super().__init__(env)
+        base = env.unwrapped
+        self.racer = Racer(base.dyn, shown_gains()) if isinstance(base, RaceEnv) else None
+        self.hover = hover_throttle(base.dyn)
+        self.observation_space = spaces.Dict(
+            {**env.observation_space.spaces, "shown": spaces.Box(-1.0, 1.0, shape=(4,), dtype=np.float32)}
+        )
+
+    def _shown(self) -> np.ndarray:
+        if self.racer is None:
+            return np.zeros(4, dtype=np.float32)
+        base = self.env.unwrapped
+        return to_action(self.racer.act(base.readings, base.pace, base.dt), self.hover)
+
+    def reset(self, **kwargs):
+        observation, info = self.env.reset(**kwargs)
+        if self.racer is not None:
+            self.racer.reset()
+        return {**observation, "shown": self._shown()}, info
+
+    def step(self, action):
+        observation, reward, terminated, truncated, info = self.env.step(action)
+        return {**observation, "shown": self._shown()}, reward, terminated, truncated, info
+
+
+def racing_env_factory():
+    """A racing simulator that shows what the racing pilot would do (--lesson fast)."""
+    return ShownHow(make_race_env())
+
+
+def earlier_env_factory():
+    """A simulator for the earlier lessons (legs that can stand), in the same wrapping as the racing ones."""
+    return ShownHow(make_env(EnvConfig(landing=True)))
+
+
+class Itself:
+    """The network as it was before the lesson: what it would do, and its critic's guess.
+
+    The teacher for what the student can already do. It is a copy, and is not
+    shown any input that was added after it was trained.
+    """
+
+    def __init__(self, policy, hover: float):
+        self.policy = copy.deepcopy(policy)
+        self.policy.set_training_mode(False)
+        self.hover = hover
+        self.inputs = policy.observation_space["telemetry"].shape[0]
+
+    @torch.no_grad()
+    def answers(self, observation: dict) -> tuple[np.ndarray, np.ndarray]:
+        telemetry = np.array(observation["telemetry"][:, : self.inputs], dtype=np.float32)
+        said, value = outputs(self.policy, {"camera": observation["camera"], "telemetry": telemetry})
+        return np.clip(said.numpy(), -1.0, 1.0), value.numpy()
+
+
+class Coach:
+    """--lesson fast: the racing pilot for the simulators that race, the network as it was for the rest.
+
+    The racing simulators are the first ``racing`` of them. There the answer
+    is the one the simulator handed over (``shown``), and there is no guess at
+    how well things will go (the racing pilot has no critic): not-a-number,
+    which ``learn`` leaves out.
+    """
+
+    def __init__(self, policy, hover: float, racing: int):
+        self.itself = Itself(policy, hover)
+        self.racing = racing
+
+    def answers(self, observation: dict) -> tuple[np.ndarray, np.ndarray]:
+        action, value = self.itself.answers(observation)
+        action[: self.racing] = observation["shown"][: self.racing]
+        value[: self.racing] = np.nan
+        return action, value
+
+
 class TeacherPilot(NetworkPilot):
     """The teacher as a pilot that evaluate.py can score. ``lesson``: "battery" or "landing"."""
 
@@ -218,7 +328,8 @@ def how_far(policy, lessons: dict, batch: int = 4096) -> tuple[float, float]:
             rows = slice(start, start + batch)
             said, guessed = outputs(policy, {"camera": lessons["camera"][rows], "telemetry": lessons["telemetry"][rows]})
             throttle += float(((said - torch.as_tensor(lessons["action"][rows])) ** 2).mean(dim=1).sum())
-            guess += float(((guessed - torch.as_tensor(lessons["value"][rows])) ** 2).sum())
+            # (where the teacher made no guess, there is nothing to be away from)
+            guess += float((torch.nan_to_num(guessed - torch.as_tensor(lessons["value"][rows]), nan=0.0) ** 2).sum())
     return 100.0 * 0.5 * (throttle / count) ** 0.5, (guess / count) ** 0.5
 
 
@@ -240,7 +351,9 @@ def learn(policy, lessons: dict, epochs: int = 4, lr: float = 1e-4, batch: int =
             rows = np.sort(order[start : start + batch])
             said, guessed = outputs(policy, {"camera": lessons["camera"][rows], "telemetry": lessons["telemetry"][rows]})
             # A throttle that is wrong by as much as the practice noise counts as much as a guess that is wrong by 1.
-            loss = (((said - action[rows]) / NOISE) ** 2).mean() + 0.5 * ((guessed - value[rows]) ** 2).mean()
+            # (A teacher with no critic makes no guess: not-a-number, and nothing is learned from it.)
+            off = torch.nan_to_num(guessed - value[rows], nan=0.0)
+            loss = (((said - action[rows]) / NOISE) ** 2).mean() + 0.5 * (off**2).mean()
             optimiser.zero_grad()
             loss.backward()
             torch.nn.utils.clip_grad_norm_(policy.parameters(), 0.5)
@@ -257,13 +370,18 @@ def hold_back(lessons: dict, share: float = HELD_BACK) -> tuple[dict, dict]:
     return {key: rows[:cut] for key, rows in lessons.items()}, {key: rows[cut:] for key, rows in lessons.items()}
 
 
-def join(first: dict | None, second: dict) -> dict:
-    return second if first is None else {key: np.concatenate([first[key], second[key]]) for key in second}
+def join(first: dict | None, second: dict, most: int | None = None) -> dict:
+    """One set of lessons after another. ``most``: keep no more than this many, the newest."""
+    joined = second if first is None else {key: np.concatenate([first[key], second[key]]) for key in second}
+    if most is not None and len(joined["action"]) > most:
+        joined = {key: rows[-most:] for key, rows in joined.items()}
+    return joined
 
 
 def teach(
     student, venv, hover: float, rounds: int = 3, steps: int = 120_000, epochs: int = 4, lr: float = 1e-4, seed: int = 0,
     teacher_from=None, lesson: str = "battery", student_first: bool = False, after_round=None,
+    racing: int = 0, most: int | None = None,
 ):  # fmt: skip
     """The whole lesson: ``rounds`` rounds of flying and learning. ``student`` (a network) is changed in place.
 
@@ -273,15 +391,23 @@ def teach(
     flies the first round, unless ``student_first``: a student that has had
     this lesson before does the flying from the start. ``after_round`` is
     called with the round's number at the end of each round (to save the
-    student as it is by then, say).
+    student as it is by then, say). ``lesson`` "fast" has two teachers
+    (``Coach``): the racing pilot in the first ``racing`` simulators, and the
+    network as it was in the rest. ``most``: no more than this many steps are
+    kept to learn from, the newest (a long lesson's pictures would not fit in
+    memory).
     """
     rng = np.random.default_rng(seed)
-    teacher = (LandingTeacher if lesson == "landing" else Teacher)(student if teacher_from is None else teacher_from, hover)
+    before_lesson = student if teacher_from is None else teacher_from
+    if lesson == "fast":
+        teacher = Coach(before_lesson, hover, racing)
+    else:
+        teacher = (LandingTeacher if lesson == "landing" else Teacher)(before_lesson, hover)
     lessons = checks = None
     for number in range(1, rounds + 1):
         flier = None if number == 1 and not student_first else student
         fresh, check = hold_back(collect(venv, teacher, flier, steps, rng=rng))
-        lessons, checks = join(lessons, fresh), join(checks, check)
+        lessons, checks = join(lessons, fresh, most), join(checks, check, most)
         before = how_far(student, checks)
         learn(student, lessons, epochs, lr, rng=rng)
         after = how_far(student, checks)
@@ -298,7 +424,7 @@ def teach(
 
 def default_run_name(lesson: str) -> str:
     """What a lesson's network is called when no --run-name is given."""
-    return "land" if lesson == "landing" else "taught"
+    return {"landing": "land", "fast": "fast"}.get(lesson, "taught")
 
 
 def main() -> None:
@@ -312,7 +438,15 @@ def main() -> None:
         help="the network the teacher is made from (.zip), when that is not the student: "
         "to carry on teaching a student that has had this lesson before",
     )  # fmt: skip
-    parser.add_argument("--lesson", default="battery", choices=["battery", "landing"], help="what the teacher shows")
+    parser.add_argument("--lesson", default="battery", choices=["battery", "landing", "fast"], help="what the teacher shows")
+    parser.add_argument(
+        "--racing", type=share, default=RACING, metavar="SHARE",
+        help="--lesson fast: the share of the simulators that race (the rest fly the earlier lessons, to keep them)",
+    )  # fmt: skip
+    parser.add_argument(
+        "--keep", type=whole(1), default=1_200_000, metavar="STEPS",
+        help="--lesson fast: learn from no more than this many steps, the newest (each is a picture: a million is 3 GB)",
+    )  # fmt: skip
     parser.add_argument(
         "--landing", type=share, default=0.5, metavar="SHARE",
         help="--lesson landing: the share of episodes that practise landing and taking off (the rest fly as before)",
@@ -365,18 +499,30 @@ def main() -> None:
         return
 
     make_vec = SubprocVecEnv if args.n_envs > 1 else DummyVecEnv
-    venv = make_vec([landing_env_factory if landing else env_factory] * args.n_envs)
-    venv.seed(args.seed)
-    # A student from before the telemetry grew is given the new inputs, with nothing connected to them yet.
-    student = load_to_resume(args.student, venv, args.lr, args.seed)
-    # The conditions of the latest lessons, at full strength from the first step.
-    venv.env_method("set_terrain", args.terrain)
-    venv.env_method("set_turning_practice", args.turning > 0.0, args.turning)
-    venv.env_method("set_spawn", args.spawn_radius, args.spawn_speed)
-    venv.env_method("set_wind_strength", args.max_wind)
+    fast = args.lesson == "fast"
+    racing = min(args.n_envs, max(1, round(args.racing * args.n_envs))) if fast else 0
+    if fast:
+        venv = make_vec([racing_env_factory] * racing + [earlier_env_factory] * (args.n_envs - racing))
+        venv.seed(args.seed)
+        # (The student is built for what a plain simulator hands over: not for the teacher's answers.)
+        plain = DummyVecEnv([landing_env_factory])
+        student = load_to_resume(args.student, plain, args.lr, args.seed)
+        plain.close()
+    else:
+        venv = make_vec([landing_env_factory if landing else env_factory] * args.n_envs)
+        venv.seed(args.seed)
+        # A student from before the telemetry grew is given the new inputs, with nothing connected to them yet.
+        student = load_to_resume(args.student, venv, args.lr, args.seed)
+    # The conditions of the latest lessons, at full strength from the first step. (A race has its own.)
+    earlier = list(range(racing, args.n_envs))
+    if earlier:
+        venv.env_method("set_terrain", args.terrain, indices=earlier)
+        venv.env_method("set_turning_practice", args.turning > 0.0, args.turning, indices=earlier)
+        venv.env_method("set_spawn", args.spawn_radius, args.spawn_speed, indices=earlier)
+        venv.env_method("set_wind_strength", args.max_wind, indices=earlier)
+        if landing or fast:
+            venv.env_method("set_landing_practice", args.landing, indices=earlier)
     venv.env_method("set_battery_practice", args.low_battery)
-    if landing:
-        venv.env_method("set_landing_practice", args.landing)
 
     CHECKPOINTS.mkdir(exist_ok=True)
     latest = CHECKPOINTS / f"{args.run_name}_latest"
@@ -393,6 +539,7 @@ def main() -> None:
     teach(
         student.policy, venv, venv.get_attr("hover")[0], args.rounds, args.steps, args.epochs, args.lr, args.seed,
         teacher_from, args.lesson, student_first=bool(args.teacher), after_round=save_round,
+        racing=racing, most=args.keep if fast else None,
     )  # fmt: skip
     venv.close()
 

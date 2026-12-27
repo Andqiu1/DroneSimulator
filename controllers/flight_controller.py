@@ -29,7 +29,18 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass
 
-from env.rotations import Quat, Vec3, cross, quat_conjugate, quat_from_euler, quat_from_matrix, quat_multiply, rotate
+from env.rotations import (
+    Quat,
+    Vec3,
+    cross,
+    quat_conjugate,
+    quat_from_euler,
+    quat_from_matrix,
+    quat_from_rotvec,
+    quat_multiply,
+    quat_normalize,
+    rotate,
+)
 from env.sensors import SensorReadings
 
 
@@ -68,6 +79,11 @@ class Gains:
     yaw_rate_i: float = 5.0
     rate_i_limit: float = 20.0  # rad/s^2
     drag_twist: float = 0.012  # N*m of nose-up twist per m/s of forward speed (see fly_rates)
+    # acro (see fly_acro)
+    acro_rate: float = 12.0  # rad/s: the fastest it will roll or pitch when asked to
+    acro_yaw_rate: float = 6.0  # rad/s: and the fastest it will turn
+    acro_lead: float = math.radians(50.0)  # the attitude asked for is never further than this ahead of the drone
+    acro_twist: float = 0.3  # the share of a motor's thrust that turning may use (0.15 in the other modes)
 
 
 class FlightController:
@@ -123,6 +139,7 @@ class FlightController:
         self._wind = [0.0, 0.0]  # m/s^2, world axes: the wind's push as last felt, smoothed
         self._rate_i = [0.0, 0.0, 0.0]
         self.yaw_target: float | None = None  # heading to hold; set from the first reading
+        self.acro_target: Quat | None = None  # acro: the attitude to hold; set from the first reading
 
     # ------------------------------------------------------------------ flight modes
     def hold_position(self, s: SensorReadings, dt: float, yaw_rate: float = 0.0) -> tuple[float, ...]:
@@ -253,17 +270,26 @@ class FlightController:
         return keep * self._wind[0], keep * self._wind[1]
 
     def fly_tilt(
-        self, s: SensorReadings, roll: float, pitch: float, climb_rate: float, yaw_rate: float, dt: float
+        self,
+        s: SensorReadings,
+        roll: float,
+        pitch: float,
+        climb_rate: float,
+        yaw_rate: float,
+        dt: float,
+        most: float | None = None,
     ) -> tuple[float, ...]:
         """Pilot-style "stabilise" mode: hold a lean angle, a climb rate and a turn rate.
 
         Let go of the sticks (all zeros) and the drone levels itself and stops
-        climbing, but it keeps whatever sideways speed it had.
+        climbing, but it keeps whatever sideways speed it had. ``most``: the
+        furthest it will lean each way (rad). Left out: ``Gains.max_tilt``.
         """
         g = self.gains
+        most = g.max_tilt if most is None else most
         az = self._climb_acceleration(s, climb_rate, dt)
         yaw = self._advance_yaw(s, yaw_rate, dt)
-        wanted = quat_from_euler(_clamp(roll, g.max_tilt), _clamp(pitch, g.max_tilt), yaw)
+        wanted = quat_from_euler(_clamp(roll, most), _clamp(pitch, most), yaw)
         return self.fly_attitude(s, wanted, self._thrust_for(s, az), dt, yaw_rate)
 
     def fly_attitude(
@@ -287,7 +313,47 @@ class FlightController:
         )
         return self.fly_rates(s, rates, thrust, dt)
 
-    def fly_rates(self, s: SensorReadings, rates: Vec3, thrust: float, dt: float) -> tuple[float, ...]:
+    def fly_acro(self, s: SensorReadings, rates: Vec3, thrust: float, dt: float) -> tuple[float, ...]:
+        """FPV "acro" mode: the pilot asks for a roll, pitch and turn rate (rad/s, about the drone's own axes)
+        and a total thrust (N), and that is all.
+
+        Nothing here knows which way is up. There is no lean it levels out
+        from and none it stops at: asked to keep pitching, it goes on over,
+        upside down and round again. Asked for nothing, it stays at whatever
+        attitude it has got to.
+
+        That last part is the one thing done for the pilot. Holding rates of
+        zero is not the same as holding still: a knock, or a gyro that reads a
+        little off, and the drone has turned a few degrees and stays turned.
+        So the rates asked for are added up into an attitude, and that
+        attitude is held (the layer above the rate loop, as in every other
+        mode). It never gets more than ``acro_lead`` ahead of the drone, or a
+        drone that could not keep up would go on turning after the pilot let go.
+        """
+        g = self.gains
+        if self.acro_target is None:
+            self.acro_target = s.quat  # keep whatever attitude we start with
+        rates = (_clamp(rates[0], g.acro_rate), _clamp(rates[1], g.acro_rate), _clamp(rates[2], g.acro_yaw_rate))
+        wanted = quat_normalize(quat_multiply(self.acro_target, quat_from_rotvec(rates[0] * dt, rates[1] * dt, rates[2] * dt)))
+        # How far ahead of the drone is that? (As a rotation in the drone's own axes: an axis, times an angle.)
+        err = quat_multiply(quat_conjugate(s.quat), wanted)
+        if err[0] < 0.0:
+            err = (-err[0], -err[1], -err[2], -err[3])  # the short way round
+        half = math.sqrt(err[1] ** 2 + err[2] ** 2 + err[3] ** 2)
+        angle = 2.0 * math.atan2(half, err[0])
+        ahead = [0.0, 0.0, 0.0] if half < 1e-12 else [angle * v / half for v in err[1:]]
+        if angle > g.acro_lead:
+            ahead = [v * g.acro_lead / angle for v in ahead]
+            wanted = quat_normalize(quat_multiply(s.quat, quat_from_rotvec(*ahead)))
+        self.acro_target = wanted
+        follow = (
+            _clamp(rates[0] + g.angle_p * ahead[0], g.acro_rate),
+            _clamp(rates[1] + g.angle_p * ahead[1], g.acro_rate),
+            _clamp(rates[2] + g.yaw_p * ahead[2], g.acro_yaw_rate),
+        )
+        return self.fly_rates(s, follow, thrust, dt, twist=g.acro_twist)
+
+    def fly_rates(self, s: SensorReadings, rates: Vec3, thrust: float, dt: float, twist: float = 0.15) -> tuple[float, ...]:
         """Innermost layer: hold roll, pitch and yaw rates (rad/s) at a total thrust (N)."""
         g = self.gains
         torque = [0.0, 0.0, 0.0]
@@ -306,11 +372,14 @@ class FlightController:
             forward, left, _ = rotate(quat_conjugate(s.quat), s.velocity)
             torque[0] -= g.drag_twist * left
             torque[1] += g.drag_twist * forward
-        return self.mix(thrust, torque, s.voltage)
+        return self.mix(thrust, torque, s.voltage, twist)
 
     # ------------------------------------------------------------------ mixer
-    def mix(self, thrust: float, torque, voltage: float) -> tuple[float, ...]:
-        """Turn "this much total thrust and these three torques" into four throttles."""
+    def mix(self, thrust: float, torque, voltage: float, twist: float = 0.15) -> tuple[float, ...]:
+        """Turn "this much total thrust and these three torques" into four throttles.
+
+        ``twist``: the share of one motor's full thrust that turning (yaw) may use.
+        """
         # Voltage compensation: a sagging battery spins the motors slower, so the
         # same throttle gives less thrust. Thrust available goes with voltage squared.
         full = self.max_thrust * (voltage / self.full_voltage) ** 2
@@ -319,8 +388,8 @@ class FlightController:
         # harder lifts the nose (-pitch); a counter-clockwise rotor pushing
         # harder twists the body clockwise (-yaw).
         lean = [torque[0] / (4.0 * y) - torque[1] / (4.0 * x) for x, y, _ in self.rotors]
-        twist = [_clamp(-spin * torque[2] / (4.0 * self.torque_coeff), 0.15 * full) for _, _, spin in self.rotors]
-        share = [a + b for a, b in zip(lean, twist)]
+        turn = [_clamp(-spin * torque[2] / (4.0 * self.torque_coeff), twist * full) for _, _, spin in self.rotors]
+        share = [a + b for a, b in zip(lean, turn)]
         spread = max(share) - min(share)
         if spread > full:  # asking for more difference than the motors have: scale it down
             share = [v * full / spread for v in share]

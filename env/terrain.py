@@ -69,6 +69,7 @@ def generate(
     amount: int = 4,
     keep_out: list[Sphere] | tuple[Sphere, ...] = (),
     kinds: tuple[str, ...] = STYLES,
+    magnify: float = 1.0,
 ) -> str:
     """Rebuild ``world`` as a course of the given style. Returns the style used.
 
@@ -83,7 +84,22 @@ def generate(
     the drone and its target). Any box that would reach into one is left out.
 
     ``kinds`` is what "any" picks from.
+
+    ``magnify`` builds the course larger than life: it is laid out in a room
+    that many times smaller each way, and every box is then made that many
+    times bigger (a doorway 1.5 m wide becomes one 6 m wide at ``magnify=4``).
+    A very big room filled at life size would hold thousands of boxes, with
+    gaps no wider than in a small room: nothing to fly fast through. The balls
+    in ``keep_out`` are given at their real size.
     """
+    if magnify != 1.0:
+        model = World(tuple(s / magnify for s in world.size))
+        balls = [tuple(v / magnify for v in ball) for ball in keep_out]
+        style = generate(model, seed, style, amount, balls, kinds)
+        world.clear()
+        for box in model.obstacles:
+            world.add_obstacle(*(float(v) * magnify for v in box))
+        return style
     rng = seed if isinstance(seed, np.random.Generator) else np.random.default_rng(seed)
     if style == "any":
         style = kinds[int(rng.integers(len(kinds)))]

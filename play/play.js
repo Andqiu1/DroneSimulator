@@ -15,7 +15,7 @@ import { MTLLoader } from "three/addons/loaders/MTLLoader.js";
 import { Line2 } from "three/addons/lines/Line2.js";
 import { LineGeometry } from "three/addons/lines/LineGeometry.js";
 import { LineMaterial } from "three/addons/lines/LineMaterial.js";
-import { BUILT, FLOOR, Pace, asks, options, square } from "./logic.js"; // (what can be checked without a browser)
+import { BUILT, FLOOR, Pace, asks, options, square, viewYaw as facing } from "./logic.js"; // (what can be checked without a browser)
 
 const PYODIDE = "https://cdn.jsdelivr.net/pyodide/v0.27.8/full/";
 const ROOT = new URL("../", import.meta.url); // the top of the repository, as the web server serves it
@@ -24,9 +24,11 @@ const ROOT = new URL("../", import.meta.url); // the top of the repository, as t
 const SOURCES = [
   "web_game.py",
   "game.py",
+  "race_game.py",
   "controllers/__init__.py",
   "controllers/flight_controller.py",
   "controllers/navigator.py",
+  "controllers/racer.py",
   "controllers/wayfinder.py",
   "env/__init__.py",
   "env/airframe.py",
@@ -36,6 +38,8 @@ const SOURCES = [
   "env/palette.py",
   "env/pathfinder.py",
   "env/perception_mapper.py",
+  "env/race.py",
+  "env/race_env.py",
   "env/rotations.py",
   "env/sensors.py",
   "env/terrain.py",
@@ -197,8 +201,9 @@ const drone = new THREE.Group(); // at the drone's centre of mass, turned as the
 const rotors = []; // {still, blur, pivot, shaft, radius}
 let roomGroup = null, padGroup = null, walls = [];
 let shadows = [], dropLine = null, beacon = null, pathLine = null, trailLine = null, frustum = null, corners = [];
+let gateGroup = null, arrows = []; // a race's lit gates, and the arrowheads sliding through them
 let lineMaterials = [];
-let padsKey = "", pathKey = "", trailId = -1;
+let padsKey = "", pathKey = "", gatesKey = "", trailId = -1;
 const trail = [];
 let viewYaw = 0, azimuth = (-22 * Math.PI) / 180, elevation = (27 * Math.PI) / 180;
 
@@ -451,6 +456,37 @@ function buildPads(state) {
   scene.add(padGroup);
 }
 
+/** A race's gates to fly through next, lit up: a sheet of light across each opening with a bright rim, and
+ *  arrowheads the way it is flown through. `gates`: [x, y, z, way through, width, height, colour] each. */
+function buildGates(gates) {
+  dispose(gateGroup);
+  lineMaterials = lineMaterials.filter((material) => !material.gate);
+  gateGroup = new THREE.Group();
+  arrows = [];
+  for (const [x, y, z, way, width, height, shade] of gates) {
+    const left = [[0, 1], [-1, 0], [0, -1], [1, 0]][way], ahead = [left[1], -left[0]];
+    const half = width / 2 - 0.06, tall = height / 2 - 0.06;
+    const rim = [[-1, -1], [1, -1], [1, 1], [-1, 1]].map(([s, t]) => [x + s * half * left[0], y + s * half * left[1], z + t * tall]);
+    const sheet = new THREE.Mesh(quads([rim]), new THREE.MeshBasicMaterial({
+      color: colour(shade), transparent: true, opacity: 0.18, side: THREE.DoubleSide, depthWrite: false,
+    }));
+    const edge = fatLine(colour(shade), 3);
+    edge.material.gate = true; // (thrown away with the gate: see above)
+    edge.geometry = new LineGeometry().setPositions([...rim, rim[0]].flat());
+    edge.layers.set(0);
+    edge.visible = true;
+    gateGroup.add(sheet, edge);
+    const size = 0.18 * Math.min(width, height);
+    for (const k of [-1, 0]) {
+      const tip = [size * ahead[0], size * ahead[1], 0];
+      const head = segments([-1, 1].map((s) => [[s * size * left[0], s * size * left[1], 0], tip]), colour(shade));
+      gateGroup.add(head);
+      arrows.push({ head, at: [x, y, z], ahead, size, k });
+    }
+  }
+  scene.add(gateGroup);
+}
+
 const _m = new THREE.Matrix4(), _v = new THREE.Vector3(), _nose = new THREE.Vector3(), _up = new THREE.Vector3();
 
 function place(state) {
@@ -483,18 +519,27 @@ function place(state) {
   line.setXYZ(1, x, y, z);
   line.needsUpdate = true;
 
-  // The beacon stands on the green pad, which may be up on a roof.
-  const [px, py_, , , foot] = state.pads[1], top = Math.min(2.4, room.size[2] - foot);
-  beacon.position.set(px, py_, foot);
-  beacon.children[0].position.z = top / 2;
-  beacon.children[0].scale.y = top;
-  const slide = (state.time * 0.6) % 0.8;
-  for (let k = 0; k < 3; k++) {
-    const ring = beacon.children[k + 1], height = top - slide - 0.8 * k;
-    ring.visible = height > 0.05;
-    ring.position.z = height;
-    ring.scale.setScalar(0.12 + 0.1 * height);
-    ring.scale.z = 0.12; // (a thin ring, whatever its size)
+  // The beacon stands on the green pad, which may be up on a roof. (A race has none: its gates are lit.)
+  beacon.visible = Boolean(state.beacon);
+  if (state.beacon) {
+    const [px, py_, foot] = state.beacon, top = Math.min(2.4, room.size[2] - foot);
+    beacon.position.set(px, py_, foot);
+    beacon.children[0].position.z = top / 2;
+    beacon.children[0].scale.y = top;
+    const slide = (state.time * 0.6) % 0.8;
+    for (let k = 0; k < 3; k++) {
+      const ring = beacon.children[k + 1], height = top - slide - 0.8 * k;
+      ring.visible = height > 0.05;
+      ring.position.z = height;
+      ring.scale.setScalar(0.12 + 0.1 * height);
+      ring.scale.z = 0.12; // (a thin ring, whatever its size)
+    }
+  }
+  // The arrowheads slide through the lit gates, the way to fly.
+  const through = (state.time * 1.5) % 1;
+  for (const { head, at, ahead, size, k } of arrows) {
+    const deep = (through + k) * 1.5 * size;
+    head.position.set(at[0] + deep * ahead[0], at[1] + deep * ahead[1], at[2]);
   }
 
   // The planned path (yellow) and where the drone has been (blue).
@@ -506,8 +551,9 @@ function place(state) {
       pathLine.geometry.dispose();
       pathLine.geometry = new LineGeometry().setPositions(state.path.flat());
     }
+    const dotted = state.path.length <= corners.length; // (a long line, such as a racing line, has no corners to mark)
     corners.forEach((corner, i) => {
-      corner.visible = pathLine.visible && i + 1 < state.path.length;
+      corner.visible = pathLine.visible && dotted && i + 1 < state.path.length;
       if (corner.visible) corner.position.set(...state.path[i + 1]);
     });
   }
@@ -548,15 +594,19 @@ function aim(state) {
   camera.up.set(0, 0, 1);
   if (view === "fpv") {
     // First person: the eye is at the camera lens and looks along the drone's nose, so the picture leans and
-    // pitches with the drone.
+    // pitches with the drone. Flown the FPV way it looks up from the nose a little, as a racing drone's camera
+    // does: flying fast the nose is down, and the eye is then on where the drone is going.
+    const c = Math.cos(state.look_up || 0), s = Math.sin(state.look_up || 0);
+    const look = [c * _nose.x + s * _up.x, c * _nose.y + s * _up.y, c * _nose.z + s * _up.z];
     camera.position.set(...state.lens);
-    camera.up.copy(_up);
-    camera.lookAt(state.lens[0] + _nose.x, state.lens[1] + _nose.y, state.lens[2] + _nose.z);
+    camera.up.set(c * _up.x - s * _nose.x, c * _up.y - s * _nose.y, c * _up.z - s * _nose.z);
+    camera.lookAt(state.lens[0] + look[0], state.lens[1] + look[1], state.lens[2] + look[2]);
     camera.layers.set(0);
   } else if (view === "chase") {
     // Third person: the viewer is bolted to the drone, always the same distance behind its tail and above it,
     // and turns exactly as the drone turns. (It does not lean when the drone leans: the room stays level.)
-    if (_nose.x * _nose.x + _nose.y * _nose.y > 0.05) viewYaw = Math.atan2(_nose.y, _nose.x);
+    // (Through a flip it does not swing round with the nose: logic.js says which way it faces.)
+    viewYaw = facing(viewYaw, [_nose.x, _nose.y, _nose.z], [_up.x, _up.y, _up.z]);
     const c = Math.cos(viewYaw), s = Math.sin(viewYaw);
     camera.position.set(x - 1.6 * c, y - 1.6 * s, z + 0.75);
     camera.lookAt(x + 0.6 * c, y + 0.6 * s, z);
@@ -685,7 +735,7 @@ function drawVisor(state) {
     }
     shape(hud, TEXT, [[cx, top + 24], [cx - 6, top + 34], [cx + 6, top + 34]]);
     words(hud, fmt(heading, 0, 3, false, true), cx, top + 36, TEXT, 15, false, "center");
-    // Which way the pad is, as a green marker sliding along the compass.
+    // Which way the pad is (in a race: the next gate), as a green marker sliding along the compass.
     const way = p.to_pad;
     if (Math.hypot(way[0], way[1]) > 0.3) {
       const bearing = (((90 - degrees(Math.atan2(way[1], way[0]))) % 360) + 360) % 360;
@@ -833,6 +883,10 @@ function drawMap(x, y, width, height, state) {
     panel.stroke();
   }
   for (const [px, py_, radius, shade] of state.pads) dot(panel, css(shade), spot(px, py_), Math.max(3, radius * k), 2);
+  for (const [gx, gy, , way, wide, , shade] of state.gates) { // a lit gate: a bar across its opening
+    const [ax, ay] = way % 2 === 0 ? [0, wide / 2] : [wide / 2, 0];
+    stroke(panel, css(shade), spot(gx - ax, gy - ay), spot(gx + ax, gy + ay), 3);
+  }
   if (state.charger) {
     const [px, py_, radius] = state.charger;
     dot(panel, css(C.CHARGER), spot(px, py_), Math.max(3, radius * k), 2);
@@ -949,10 +1003,10 @@ function drawPanel(state) {
     // Whoever is flying is told which way it is and nothing else, so that is all the panel says.
     const bearing = (((90 - degrees(Math.atan2(way[1], way[0]))) % 360) + 360) % 360; // clockwise from north, like the compass
     const slope = degrees(Math.atan2(way[2], Math.hypot(way[0], way[1])));
-    label("WHICH WAY TO LANDING PAD", left, y);
+    label(`WHICH WAY TO ${state.aim_name}`, left, y);
     text(`bearing ${fmt(bearing, 0, 3, false, true)}  ${slope >= 0 ? "up" : "down"} ${fmt(Math.abs(slope), 0, 2)} deg  no distance`, left, y + 17);
   } else {
-    label("TO LANDING PAD  (m)", left, y);
+    label(`TO ${state.aim_name}  (m)`, left, y);
     text(`east ${fmt(way[0], 2, 5, true)}  north ${fmt(way[1], 2, 5, true)}  up ${fmt(way[2], 2, 5, true)}`, left, y + 17);
   }
   y += 42;
@@ -1016,7 +1070,7 @@ function catchMouse(on) {
 
 const GAME_KEYS = new Set([
   "KeyW", "KeyA", "KeyS", "KeyD", "KeyQ", "KeyE", "Space", "ShiftLeft", "ShiftRight", "ArrowLeft", "ArrowRight",
-  "ArrowUp", "ArrowDown", "Digit1", "Digit2", "KeyV", "KeyB", "KeyR", "KeyN", "KeyK", "KeyF", "KeyI", "KeyP",
+  "ArrowUp", "ArrowDown", "Digit1", "Digit2", "Digit3", "KeyV", "KeyB", "KeyR", "KeyN", "KeyK", "KeyF", "KeyI", "KeyP",
   "KeyC", "KeyX", "KeyH", "KeyM", "BracketLeft", "BracketRight",
 ]);
 
@@ -1058,7 +1112,9 @@ function listen() {
     else if (event.button === 2) py.drag(true);
   });
   when(window, "mouseup", (event) => { if (event.button === 2) py.drag(false); });
-  when(window, "mousemove", (event) => { if (event.movementX) py.mouse(event.movementX); });
+  when(window, "mousemove", (event) => {
+    if (event.movementX || event.movementY) py.mouse(event.movementX || 0, event.movementY || 0);
+  });
 }
 
 let pace = null, panelDue = true; // (pace: how many ticks each frame flies, and how the page is keeping up)
@@ -1082,6 +1138,11 @@ function loop(now) {
     if (key !== padsKey) {
       padsKey = key;
       buildPads(state);
+    }
+    const lit = JSON.stringify(state.gates);
+    if (lit !== gatesKey) {
+      gatesKey = lit;
+      buildGates(state.gates);
     }
     if (state.map) {
       mapDrawn = state.map;

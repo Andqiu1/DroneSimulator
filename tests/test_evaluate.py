@@ -98,13 +98,14 @@ def test_the_supplied_network_loads_and_flies():
     env = DroneEnv()
     pilot = NetworkPilot(SUPPLIED, env)
     observation, _ = env.reset(seed=5001)
-    assert pilot.inputs in (20, 23, len(observation["telemetry"]))  # an older network simply is not shown the newer inputs
+    assert pilot.inputs in (20, 23, 27, len(observation["telemetry"]))  # an older network simply is not shown the newer inputs
     action = pilot.act(observation, env)
     assert action.shape == (4,) and ((action >= 0.0) & (action <= 1.0)).all()
     run = fly_episode(env, pilot, seed=5001)
     assert not run["crashed"] and run["error"] < 0.15
     # A network can explore only if it was taught to point its camera where it is told (lesson 4).
-    assert pilot.can_look == (pilot.inputs == len(observation["telemetry"]))
+    assert pilot.can_look == (pilot.inputs >= 25) and pilot.can_land == (pilot.inputs >= 27)
+    assert pilot.can_race == (pilot.inputs == len(observation["telemetry"]) == 31)  # (the racing lesson's four come last)
     pilot.look(1.0)  # asking is always allowed; an older network just is not shown the request
     assert pilot.act(observation, env).shape == (4,)
 

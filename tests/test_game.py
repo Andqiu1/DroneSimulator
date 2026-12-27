@@ -8,6 +8,7 @@ import pygame
 import pytest
 
 from play_manual import (
+    ACRO,
     AWARE,
     CRASHED,
     EASY,
@@ -114,7 +115,7 @@ def test_keys_map_to_controls():
 
 
 def test_the_unstabilised_mode_is_not_on_any_key():
-    assert set(MODE_KEYS.values()) == {EASY, SPORT}
+    assert set(MODE_KEYS.values()) == {EASY, SPORT, ACRO} and MANUAL not in MODE_KEYS.values()
 
 
 # ---------------------------------------------------------------- flying: the flight controller does the stabilising
@@ -403,8 +404,10 @@ def test_other_keys(app):
     game = app.game
     press(app, pygame.K_2)
     assert game.mode == SPORT
-    press(app, pygame.K_3)  # there is no third mode on the keyboard
-    assert game.mode == SPORT
+    press(app, pygame.K_3)  # FPV: no levelling, no limit (tests/test_fpv.py)
+    assert game.mode == ACRO
+    press(app, pygame.K_4)  # there is no fourth mode on the keyboard
+    assert game.mode == ACRO
     press(app, pygame.K_1)
     assert game.mode == EASY
     press(app, pygame.K_h, frames=1)
@@ -1727,7 +1730,7 @@ def test_the_autopilot_lands_on_roofs_all_over_a_city():
     assert on_roofs >= 3 and game.deliveries >= on_roofs + 2
 
 
-def test_the_game_starts_in_the_big_room_with_every_kind_on_offer(monkeypatch, capsys):
+def test_the_game_starts_in_the_huge_room_with_every_kind_on_offer(monkeypatch, capsys):
     import play_manual
     from env import terrain
 
@@ -1737,12 +1740,17 @@ def test_the_game_starts_in_the_big_room_with_every_kind_on_offer(monkeypatch, c
     monkeypatch.setattr(play_manual, "Game", lambda *a, **k: made.append(real(*a, **k)) or made[-1])
     monkeypatch.setattr("sys.argv", ["play_manual.py", "--demo", "--seed", "3", "--max-frames", "120"])
     play_manual.main()
-    assert made[0].env.world.size == (16.0, 12.0, 5.0) and made[0].env.config.terrain_kinds == terrain.ALL_STYLES
+    assert made[0].env.world.size == (80.0, 60.0, 20.0) and made[0].env.config.terrain_kinds == terrain.ALL_STYLES
+    assert made[0].mode == EASY  # (the delivery game still starts the easy way: FPV is key 3, or --mode fpv)
     monkeypatch.setattr("sys.argv", ["play_manual.py", "--demo", "--seed", "3", "--room", "small", "--terrain", "cave",
                                      "--max-frames", "120"])  # fmt: skip
     play_manual.main()
     assert made[1].env.world.size == (8.0, 6.0, 4.0) and made[1].env.terrain_built == "cave"
-    assert capsys.readouterr().out.count("120 frames in") == 2
+    monkeypatch.setattr("sys.argv", ["play_manual.py", "--demo", "--seed", "3", "--room", "big", "--max-frames", "60"])
+    play_manual.main()
+    assert made[2].env.world.size == (16.0, 12.0, 5.0)
+    said = capsys.readouterr().out
+    assert said.count("120 frames in") == 2 and said.count("60 frames in") == 1
 
 
 def test_a_pad_on_a_roof_is_drawn_on_the_roof_in_every_view(app):

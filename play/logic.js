@@ -2,7 +2,8 @@
 // browser: tests/test_page.py runs them with Node.js, when that is installed. Nothing here touches the page.
 
 /**
- * What the address asks for: ?seed=7&room=small&knows=map&view=first&mode=sport&terrain=hills&demo=1
+ * What the address asks for: ?seed=7&room=small&knows=map&view=first&mode=fpv&terrain=hills&demo=1, or a race:
+ * ?race=1&laps=5&seed=7&mode=sport&demo=1
  * Returns the options for web_game.WebGame. A course that is not a number, or a demo that is neither yes nor
  * no, is an Error with words for the player: the page shows it instead of quietly starting some other game.
  * (Whether a room, a view or a kind of course exists is for the game itself to say: it knows the list.)
@@ -27,7 +28,37 @@ export function options(search) {
       throw new Error(`the address says demo=${demo}: it is ?demo=1 to watch the autopilot, and nothing at all to fly yourself`);
     }
   }
+  if (asked.has("race")) {
+    const race = asked.get("race").toLowerCase();
+    if (["", "1", "true", "yes", "on"].includes(race)) out.race = true;
+    else if (!["0", "false", "no", "off"].includes(race)) {
+      throw new Error(`the address says race=${race}: it is ?race=1 for the race, and nothing at all for the delivery game`);
+    }
+  }
+  if (asked.has("laps")) {
+    const laps = asked.get("laps");
+    if (!/^\d{1,2}$/.test(laps) || Number(laps) < 1) {
+      throw new Error(`the address asks for "${laps}" laps: a race is 1 to 99 laps, as in ?race=1&laps=5`);
+    }
+    out.laps = Number(laps);
+  }
   return out;
+}
+
+/**
+ * Which way the third-person viewer faces, given the way it faced a moment ago and the drone's nose and up
+ * (each [x, y, z] in the room). It faces the way the nose points on the map. Not while the drone is going over,
+ * though: half-way through a loop the nose points back the way it came, and a viewer that followed it would
+ * swing right round the drone and back again. So while the drone is on its side or its back the viewer takes
+ * whichever is nearer to where it was looking: the nose's way or the opposite. (With the nose straight up or
+ * down, which is no way at all, it stays as it was.) The same rule as env/rendering.py's view_yaw.
+ */
+export function viewYaw(had, nose, up) {
+  if (nose[0] * nose[0] + nose[1] * nose[1] <= 0.05) return had;
+  const way = Math.atan2(nose[1], nose[0]);
+  if (up[2] > 0.3) return way; // the right way up (within about 70 degrees): the nose's way, as ever
+  const off = Math.atan2(Math.sin(way - had), Math.cos(way - had));
+  return Math.abs(off) <= Math.PI / 2 ? way : Math.atan2(-nose[1], -nose[0]);
 }
 
 /** Does the address ask for this extra (?bench=1)? */

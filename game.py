@@ -19,7 +19,8 @@ import numpy as np
 from controllers import FlightController, Navigator, PathFollower
 from controllers.wayfinder import Memory, Senses, Wayfinder
 from env import DroneEnv, EnvConfig, terrain
-from env.drone_env import CHARGER_RADIUS, ROOMS
+from env.camera import CameraParams
+from env.drone_env import CHARGER_RADIUS, MAGNIFY, ROOMS
 from env.dynamics import BatteryParams
 from env.palette import CHARGER, TARGET, TEXT
 from env.pathfinder import Map
@@ -28,10 +29,11 @@ from env.rotations import rotate
 from env.sensors import SensorNoise
 from env.terrain import STYLES
 
-EASY, SPORT, MANUAL = "EASY", "SPORT", "MANUAL"
+EASY, SPORT, ACRO, MANUAL = "EASY", "SPORT", "ACRO", "MANUAL"
 MODE_NOTES = {
     EASY: "EASY: levels itself, holds",  # kept short: the compass is just to the right
     SPORT: "SPORT: levels itself",
+    ACRO: "FPV: any angle, no levelling",
     MANUAL: "MANUAL: NO STABILISATION",
 }
 LANDED, FLYING, CRASHED, GAME_OVER = "LANDED", "FLYING", "CRASHED", "GAME OVER"
@@ -47,9 +49,10 @@ KNOWS_NOTES = {
 KNOWS_WORDS = {"everything": AWARE, "map": OWN_MAP, "sensors": SENSORS}  # what --knows calls them
 
 EASY_SPEED = 2.5  # m/s at a held key
+FAR_SPEED = 6.0  # m/s at a held key in a room whose course is built larger than life (the huge one)
+FAR_CLIMB = 3.0  # m/s: and how fast it climbs and comes down there
 EASY_ACCEL = 8.0  # m/s^2: how quickly the speed you ask for builds up, so the drone does not lurch
-CLIMB_RATE = 1.5  # m/s
-DESCENT_RATE = 1.5  # m/s
+CLIMB_RATE = 1.5  # m/s, up and down
 GENTLE_DESCENT = 0.35  # m/s: in easy mode the descent slows to this as the legs reach the floor
 STILL = 0.06  # m/s: slower than this (once the jitter is averaged out) counts as stopped...
 SETTLED = 0.4  # m/s^2: ...as long as it is also speeding up or slowing down by less than this...
@@ -58,17 +61,27 @@ STEADY = 0.1  # s: the measured speed and position are averaged over about this 
 COAST = 0.35  # s: a drone still moving at v when it is told to stay rolls on about v * COAST
 GIVE_UP = 1.5  # s: if it has not stopped this long after the keys were let go, stay where it is anyway
 SPORT_LEAN = math.radians(25.0)  # sport mode: lean angle at a held key
+FAR_LEAN = math.radians(50.0)  # ...and in the huge room, where there is the space to use it
 TURN_RATE = math.radians(110.0)  # rad/s, with Q or E held
 TURN_ACCEL = math.radians(500.0)  # rad/s^2: how quickly a turn from the keys starts and stops
 MOUSE_TURN = 0.15  # degrees of turn per pixel the mouse moves
 MAX_LEAD = math.radians(150.0)  # the heading you ask for can be at most this far ahead of where the drone points
 MANUAL_IDLE = 0.35  # manual mode: below this throttle a drone on the floor counts as landed
+# FPV (acro): the keys and the mouse ask for a spin about the drone's own axes, and nothing levels it.
+ACRO_RATE = math.radians(400.0)  # rad/s: roll (A/D) and pitch (W/S) at a held key: a full flip in under a second
+ACRO_TURN = math.radians(220.0)  # rad/s: turning, with Q or E held
+ACRO_ACCEL = math.radians(3000.0)  # rad/s^2: how quickly a key's spin builds up and dies away (a tap is a nudge)
+ACRO_THROTTLE = 6.0  # per second: how quickly SPACE and SHIFT take hold, and let go
+ACRO_IDLE = 0.08  # the least the rotors push, as a share of the drone's weight (SHIFT held, or upside down)
+ACRO_LOOK_UP = math.radians(25.0)  # FPV: first person looks this far up from the nose (a racing drone's camera is tilted so)
+MOUSE_PITCH = 0.15  # degrees of pitch per pixel the mouse moves forward or back (FPV only)
 
 PAD_RADIUS = 0.5  # m
 ROOF_SHARE = 0.4  # this share of the pads is put up on a roof, in a room that has a roof big enough
 HEADROOM = 1.6  # m of clear air a pad needs above it
 ON_LEVEL = 0.15  # m: standing within this of a pad's own height counts as standing on it
 DRAIN = 6.0  # the game's battery runs down this many times faster than a real one: about 2.5 minutes of flying
+FAR_DRAIN = 3.0  # ...and in the huge room this many: about five minutes. Everything is four times as far away there
 LOW_BATTERY = 0.25  # below this the pilot is told to go and charge
 HOME_PAD = (110, 124, 150)
 RED = (255, 96, 96)
@@ -92,6 +105,7 @@ class Controls:
     up: float = 0.0  # +1 climb (SPACE), -1 descend (SHIFT)
     turn: float = 0.0  # +1 turn left (Q), -1 turn right (E)
     turn_by: float = 0.0  # an extra turn this tick, in radians (+ = left). This is what moving the mouse gives
+    pitch_by: float = 0.0  # FPV only: an extra pitch this tick, in radians (+ = nose down). The mouse, pushed forward
     auto: bool = False  # these come from the autopilot: fly them the EASY way, whatever mode the pilot has chosen
 
 
@@ -106,22 +120,37 @@ class Game:
         mode: str = EASY,
         drones: int = 3,
         terrain: str = "scatter",
-        drain: float = DRAIN,
+        drain: float | None = None,
         knows: str = AWARE,
         room: str = "small",
         kinds: tuple[str, ...] = STYLES,
     ):
+        # A room whose course is built larger than life (the huge one: four times) is flown faster, and
+        # planned in bigger cubes that keep further from everything: there is the room for it, and at
+        # that speed the need. The camera sees that much further too. Everything else is life size:
+        # the drone, the pads, how gently it has to land.
+        self.scale = scale = MAGNIFY.get(room, 1.0)
+        self.cell = 0.25 * scale  # m: the planner's cubes
+        self.margin = 0.5 if scale == 1.0 else 0.375 * scale  # m: how far the planner keeps from everything
+        self.easy_speed = EASY_SPEED if scale == 1.0 else FAR_SPEED  # m/s at a held key, flown the EASY way
+        self.climb_rate = CLIMB_RATE if scale == 1.0 else FAR_CLIMB  # m/s, up and down
+        self.sport_lean = SPORT_LEAN if scale == 1.0 else FAR_LEAN  # rad: the lean at a held key, flown the SPORT way
+        if drain is None:  # how many times faster than a real battery this one runs down
+            drain = DRAIN if scale == 1.0 else FAR_DRAIN
         config = EnvConfig(
-            arena=ROOMS[room],  # "small": the 8 x 6 x 4 m practice room; "big": 16 x 12 x 5 m
+            arena=ROOMS[room],  # "small": 8 x 6 x 4 m, where the networks practise; "big": 16 x 12 x 5 m; "huge": 80 x 60 x 20 m
+            terrain_magnify=scale,
+            camera=CameraParams(max_range=CameraParams().max_range * scale),
             num_obstacles=obstacles,
             terrain=terrain,  # what the course is made of (see env/terrain.py)
             terrain_kinds=kinds,  # what "any" picks from
             noise=SensorNoise() if noise else SensorNoise.none(),
             episode_seconds=1e9,  # no time limit when a human is flying
             landing=True,  # the legs can stand on the floor
+            flips=True,  # upside down is not a crash until something is hit (FPV flying goes right over)
             battery=BatteryParams(drain_scale=drain),  # a small battery, so that charging matters
         )
-        self.env = DroneEnv(config)
+        self.env = self._simulator(config)
         self.controller = FlightController.for_drone(self.env.dyn)
         self._forget()
         self.mode = mode  # how the pilot has chosen to fly
@@ -141,8 +170,52 @@ class Game:
         self._ways_for = None  # ...and the room those are of
         self._sites: list[tuple[float, float]] = []  # where on the floor of this room pads have been
         self._building = False  # is the room still being built? (only then may things be cleared away for a pad)
-        self.autopilot = AutoPilot(self)
+        self.autopilot = self._new_autopilot()
         self.new_game(seed)
+
+    def _simulator(self, config: EnvConfig) -> DroneEnv:
+        """The simulator the game is played in. (A race has one of its own: race_game.py.)"""
+        return DroneEnv(config)
+
+    def _new_autopilot(self) -> "AutoPilot":
+        return AutoPilot(self)
+
+    # ------------------------------------------------------------------ what the screen shows of the game
+    @property
+    def pads_drawn(self) -> list[tuple]:
+        """The pads to draw: ``(x, y, radius, colour, height)`` each. The drone's own, and the one to land on."""
+        return [(*self.home, PAD_RADIUS, HOME_PAD, self.home_height), (*self.pad, PAD_RADIUS, TARGET, self.pad_height)]
+
+    @property
+    def beacon(self) -> tuple[float, float, float] | None:
+        """Where the column of light stands: on the pad to land on."""
+        return (*self.pad, self.pad_height)
+
+    @property
+    def aim(self) -> tuple[float, float, float] | None:
+        """What the compass marker and the panel's "TO ..." point at. None: the simulator's own waypoint (the pad)."""
+        return None
+
+    aim_name = "LANDING PAD"  # what that is called on the panel
+
+    @property
+    def status(self) -> tuple[str, str, str, str]:
+        """The four lines at the top right."""
+        battery = f"BATTERY {round(100 * max(0.0, self.env.dyn.charge))}%"
+        return f"SCORE {self.score}", f"DRONES {self.drones}", battery, f"BEST {self.best}"
+
+    @property
+    def course_note(self) -> str:
+        """One line about the room being flown."""
+        return f"course {self.course} ({self.env.terrain_built})"
+
+    @property
+    def gates_drawn(self) -> list[tuple]:
+        """Openings to light up: ``(x, y, z, facing, width, height, colour)`` each. Only a race has any."""
+        return []
+
+    auto_note = "AUTOPILOT: flies the easy way"  # the screen's first line while the autopilot has the controls
+    wants_pictures = False  # does whoever flies at the F key look through the camera, whatever it knows? (race_game.py)
 
     # ------------------------------------------------------------------ starting and restarting
     def new_game(self, seed: int | None = None) -> None:
@@ -217,6 +290,8 @@ class Game:
         """Clear everything the pilot remembers from one moment to the next."""
         self._speed = list(speed)  # m/s: the speed being asked for, after smoothing
         self._key_turn = 0.0  # rad/s: the turn the keys are asking for, after smoothing
+        self._spin = [0.0, 0.0, 0.0]  # rad/s: FPV: the roll, pitch and turn the keys are asking for, after smoothing
+        self._lift = 0.0  # FPV: how far SPACE (+) or SHIFT (-) has taken hold, -1 to 1
         self._stay_xy: tuple[float, float] | None = None  # the spot on the map to stay over, once stopped
         self._stay_z: float | None = None  # the height to stay at, once stopped
         self._free_xy = self._free_z = 0.0  # s: how long ago the keys were let go
@@ -369,13 +444,16 @@ class Game:
                 - 0.060 * max(-1.5, min(1.5, turn / TURN_RATE)) * rotor.spin  # turn left: speed up the clockwise pair
                 for rotor in env.dyn.airframe.rotors
             ]
+        if mode == ACRO:
+            return self._fly_acro(c, s, dt)
         if mode == SPORT:
-            climb = (CLIMB_RATE if c.up > 0.0 else DESCENT_RATE) * c.up
-            return self.controller.fly_tilt(s, SPORT_LEAN * c.right, SPORT_LEAN * c.forward, climb, turn, dt)
+            climb = self.climb_rate * c.up
+            lean = self.sport_lean
+            return self.controller.fly_tilt(s, lean * c.right, lean * c.forward, climb, turn, dt, most=lean)
 
         # EASY: the keys ask for a speed, measured from where the nose points.
         push = max(1.0, math.hypot(c.forward, c.right))  # two keys at once must not be faster than one
-        ahead, leftward = EASY_SPEED * c.forward / push, -EASY_SPEED * c.right / push
+        ahead, leftward = self.easy_speed * c.forward / push, -self.easy_speed * c.right / push
         yaw = s.euler[2]
         cos_yaw, sin_yaw = math.cos(yaw), math.sin(yaw)
 
@@ -397,9 +475,9 @@ class Game:
         here = [p + STEADY * v for p, v in zip(self._seen_p, speed)]
 
         if c.up >= 0.0:
-            vertical = CLIMB_RATE * c.up
+            vertical = self.climb_rate * c.up
         else:  # slow down near the ground (the floor, or a roof: the rangefinder says how far down it is)
-            vertical = c.up * min(DESCENT_RATE, GENTLE_DESCENT + 1.2 * s.below)
+            vertical = c.up * min(self.climb_rate, GENTLE_DESCENT + 1.2 * s.below)
         wanted = (cos_yaw * ahead - sin_yaw * leftward, sin_yaw * ahead + cos_yaw * leftward, vertical)
         # Speed builds up gradually, so the drone does not lurch when a key goes
         # down. Slowing down is passed on at once: when you let go, it brakes now.
@@ -442,6 +520,33 @@ class Game:
         # put: the speed left over while it brakes is not something to "correct".
         settled = (self._stay_xy is not None, self._stay_z is not None)
         return self.controller.fly_velocity(s, command, dt, turn, learn=settled)
+
+    def _fly_acro(self, c: Controls, s, dt: float):
+        """FPV: the way a racing drone is flown. The keys and the mouse turn the drone about its own axes;
+        nothing levels it and nothing stops it leaning, so it can be rolled and flipped right over.
+
+        W/S pitch it and A/D roll it, for as long as they are held: let go and it stays as it is. Q/E and
+        the mouse turn it, and the mouse pushed forward or pulled back pitches it too.
+
+        SPACE and SHIFT are the throttle, and what it does is push along the drone's own "up", wherever
+        that points. Two things are done for a pilot who has keys and not a throttle stick. With neither
+        key held the rotors push just hard enough to carry the drone's weight at the lean it has (up to
+        60 degrees: past that it sinks), so that flying level does not take a finger on SPACE. And as it
+        goes over on its back the push fades to almost nothing, since upside down every newton drives it
+        at the floor.
+        """
+        step = ACRO_ACCEL * dt
+        asked = (ACRO_RATE * c.right, ACRO_RATE * c.forward, ACRO_TURN * c.turn)
+        self._spin = [had + max(-step, min(step, want - had)) for had, want in zip(self._spin, asked)]
+        rates = (self._spin[0], self._spin[1] + c.pitch_by / dt, self._spin[2] + c.turn_by / dt)
+        step = ACRO_THROTTLE * dt
+        self._lift += max(-step, min(step, c.up - self._lift))
+        weight = self.controller.mass * self.controller.gravity
+        idle, full = ACRO_IDLE * weight, 4.0 * self.controller.max_thrust
+        upright = s.up[2]  # 1 level, 0 on its side, -1 on its back
+        carry = weight / upright if upright >= 0.5 else max(idle, 2.0 * weight * (upright + 0.5))
+        thrust = carry + (full - carry) * self._lift if self._lift >= 0.0 else carry + (carry - idle) * self._lift
+        return self.controller.fly_acro(s, rates, thrust, dt)
 
     def _turn_rate(self, c: Controls, yaw: float, dt: float) -> float:
         """How fast the wanted heading should swing round (rad/s), from the turn keys and the mouse."""
@@ -547,7 +652,7 @@ class Game:
             x0, y0, x1, y1, top = roofs[int(dice.integers(len(roofs)))]
             x, y = float(dice.uniform(x0, x1)), float(dice.uniform(y0, y1))
             if (
-                math.hypot(x - self.home[0], y - self.home[1]) >= 2.5
+                math.hypot(x - self.home[0], y - self.home[1]) >= 2.5 * self.scale
                 and self._off_the_charger(x, y)
                 and self._open_above(x, y, top)
                 and self._can_get_to(x, y, top)
@@ -567,7 +672,7 @@ class Game:
         """
         room = (self.course, len(self.env.world.obstacles))
         if self._ways_for != room:
-            course = Map.of_world(self.env.world)
+            course = Map.of_world(self.env.world, self.cell, self.margin)
             self._ways = (course, course.reach((*self.home, self.home_height + self.env.dyn.rest_height)))
             self._ways_for = room
         course, reached = self._ways
@@ -618,7 +723,7 @@ class Game:
         edge = PAD_RADIUS + 0.4
         spot = (width / 2, depth / 2)
         for attempt in range(600):
-            far_enough = 2.5 if attempt < 300 else 1.2  # a crowded room: settle for a shorter hop
+            far_enough = self.scale * (2.5 if attempt < 300 else 1.2)  # a crowded room: settle for a shorter hop
             x, y = rng.uniform(edge, width - edge), rng.uniform(edge, depth - edge)
             if (
                 math.hypot(x - self.home[0], y - self.home[1]) >= far_enough
@@ -990,18 +1095,18 @@ class AutoPilot:
         if not self.aware:
             return self._plan_by_camera(goal)
         here, world = game.position(aware=True), game.env.world
-        path = Map.of_world(world).find_path(here, goal)
+        path = Map.of_world(world, game.cell, game.margin).find_path(here, goal)
         if path is None:
             # No way that keeps half a metre from everything (flown by hand into a narrow place, say).
             # One that keeps less is better than hovering there until the battery is flat: it is flown slowly.
-            path = Map.of_world(world, margin=self.TIGHT).find_path(here, goal)
+            path = Map.of_world(world, game.cell, self.TIGHT * game.margin / 0.5).find_path(here, goal)
             self.tight = path is not None
         if path is None:
             self.follower = None
         elif self.tight:
-            self.follower = PathFollower(path, lookahead=self.CAREFUL_LOOKAHEAD, corner=self.CAREFUL_CORNER)
+            self.follower = PathFollower(path, lookahead=self.CAREFUL_LOOKAHEAD * game.scale, corner=self.CAREFUL_CORNER * game.scale)
         else:
-            self.follower = PathFollower(path, lookahead=self.LOOKAHEAD, corner=0.5)
+            self.follower = PathFollower(path, lookahead=self.LOOKAHEAD * game.scale, corner=0.5 * game.scale)
         return path is not None
 
     def _plan_by_camera(self, goal) -> bool:
@@ -1011,7 +1116,10 @@ class AutoPilot:
         if self.navigator is None or self._mapped != room:
             self._lead = _OwnWaypoint(game.env)
             self.navigator = Navigator(
-                self._lead, mapper=Mapper(self._lead), lookahead=self.CAREFUL_LOOKAHEAD, corner=self.CAREFUL_CORNER
+                self._lead,
+                mapper=Mapper(self._lead, game.cell, game.margin, max_range=5.0 * game.scale),
+                lookahead=self.CAREFUL_LOOKAHEAD * game.scale,
+                corner=self.CAREFUL_CORNER * game.scale,
             )
             self._mapped = room
         whole = self.navigator.go_to(goal)  # (it looks before it plans)
@@ -1112,7 +1220,7 @@ class AutoPilot:
             # nowhere to go, turns it right round to look at everything).
             cx, cy, cz = self._lead.carrot or (x, y, z)
             facing = self.navigator.heading()
-        c.forward, c.right = toward(cx, cy, self.REACH)
+        c.forward, c.right = toward(cx, cy, self.REACH * game.scale)
         if self.tight:
             c.forward, c.right = self.TIGHT_SPEED * c.forward, self.TIGHT_SPEED * c.right
         c.up = max(-1.0, min(1.0, (cz - z) / 0.5))
@@ -1127,46 +1235,52 @@ class AutoPilot:
         """Kept to its sensors: ask the Wayfinder which way to go next, and press the keys for that."""
         game = self.game
         goal = (*self.goal, self.goal_height)
+        # In a room built larger than life the Wayfinder is shown everything that many times smaller, and
+        # what it asks for is made bigger again (Wayfinder.for_drone). Speeds are made bigger by less than
+        # lengths are (the drone flies 2.4 times faster in the huge room, which is 4 times larger than
+        # life), so its clock runs slower by the difference.
+        far, quick = game.scale, game.easy_speed / EASY_SPEED
+        reckoned = np.array(game.reckoned) / far  # the game's own dead reckoning, at the Wayfinder's size
         if not self._on_this_flight():
             # A new drone, or a new room: it knows nothing about where it is standing.
-            self.finder = Wayfinder.for_drone(game.env)
+            self.finder = Wayfinder.for_drone(game.env, shrink=far)
             self._anchor = tuple(game.env.dyn.position)
-            self._sketch = _Sketch(self.finder.memory, self._anchor, game.env.world.size)
+            self._sketch = _Sketch(self.finder.memory, self._anchor, game.env.world.size, far)
             self._finder_for = None
         elif self._felt_at is not None and game.env.steps - self._felt_at > 1:
             # Somebody else has been flying (the pilot took the controls, or it was allowed to know more for a
             # while), and the Wayfinder was not keeping track of where it went. The game's own dead reckoning
             # goes on all the time, from the same flow sensor: the Wayfinder moves on by as much as that has.
             # Then it begins again from here. Whatever it was in the middle of is over.
-            self.finder.position = self.finder.position + (np.array(game.reckoned) - self.finder.position - self._ahead_by)
+            self.finder.position = self.finder.position + (reckoned - self.finder.position - self._ahead_by)
             self._finder_for = None
         self._felt_at = game.env.steps
-        self._ahead_by = np.array(game.reckoned) - self.finder.position
+        self._ahead_by = reckoned - self.finder.position
         if self._finder_for != (game.flights, goal):
             # (Going back to the charging station, it may follow its own trail from the last time it stood there.)
             self.finder.new_goal(back=self.to_charger)
             self._finder_for = (game.flights, goal)
         if game.state == LANDED and self.to_charger and game.env.on_charger:
             self.finder.mark_home()  # it will want to get back here: from now on it remembers the way it goes
-            self._ahead_by = np.array(game.reckoned) - self.finder.position  # (its height may just have been put right)
+            self._ahead_by = reckoned - self.finder.position  # (its height may just have been put right)
             return c  # standing on the charging station: wait for a full battery
         s = game.env.readings
         # The beacon's direction-finder: which way the pad is from here. The
         # Wayfinder is handed the direction and nothing else (Senses.of throws
         # the length away), and never sees where the drone is.
         toward = tuple(g - p for g, p in zip(goal, game.measured_position()))
-        steer = self.finder.step(Senses.of(s, toward), game.env.dt)
+        steer = self.finder.step(Senses.of(s, toward).shrunk(far, quick), game.env.dt * quick / far)
         self.landing = self.finder.landing
         yaw = s.euler[2]
-        vx, vy, vz = steer.velocity
+        vx, vy, vz = (quick * v for v in steer.velocity)
         ahead, leftward = math.cos(yaw) * vx + math.sin(yaw) * vy, -math.sin(yaw) * vx + math.cos(yaw) * vy
-        c.forward, c.right = ahead / EASY_SPEED, -leftward / EASY_SPEED
+        c.forward, c.right = ahead / game.easy_speed, -leftward / game.easy_speed
         if steer.land:
             c.up = -1.0  # all the way down: the flight controller slows the last of it
         elif vz >= 0.0:
-            c.up = min(1.0, vz / CLIMB_RATE)
+            c.up = min(1.0, vz / game.climb_rate)
         else:
-            c.up = max(-1.0, vz / min(DESCENT_RATE, GENTLE_DESCENT + 1.2 * s.below))
+            c.up = max(-1.0, vz / min(game.climb_rate, GENTLE_DESCENT + 1.2 * s.below))
         if steer.face is not None:
             bearing = math.atan2(math.sin(steer.face - yaw), math.cos(steer.face - yaw))  # + = to the left
             c.turn = max(-1.0, min(1.0, bearing / 0.5))
@@ -1181,8 +1295,9 @@ class AutoPilot:
             return []  # the pilot has the controls: what it chose before it was taken off them is not being flown
         way, height, _ = finder.choice
         x, y, z = self.game.env.dyn.position
-        level = self._anchor[2] + height
-        return [(x, y, z), (x, y, level), (x + 1.5 * math.cos(way), y + 1.5 * math.sin(way), level)]
+        far = self.game.scale  # (the Wayfinder's lengths are the room's, made smaller by this much)
+        level, reach = self._anchor[2] + far * height, 1.5 * far
+        return [(x, y, z), (x, y, level), (x + reach * math.cos(way), y + reach * math.sin(way), level)]
 
 
 class _Sketch:
@@ -1195,16 +1310,19 @@ class _Sketch:
 
     COARSE = 2  # the panel's squares are this many of the memory's cubes across
 
-    def __init__(self, memory: Memory, anchor, size):
+    def __init__(self, memory: Memory, anchor, size, far: float = 1.0):
+        """``far``: how many times smaller than the room the Wayfinder was shown everything (Wayfinder.for_drone)."""
         self.memory = memory
         self.course = self  # (the panel asks for ``course.cell``)
-        self.cell = memory.CELL * self.COARSE
+        self._cube = memory.CELL * far  # m: how big one of the memory's cubes is in the room
+        self.cell = self._cube * self.COARSE
         self._n = self.COARSE
         self._count = [int(math.ceil(side / self.cell)) for side in size[:2]]
         # The first of the memory's cubes that lies over the room's floor, along x and along y.
-        self._low = [int(math.floor((-anchor[k] - memory.corner[k]) / memory.CELL)) for k in range(2)]
+        self._low = [int(math.floor((-anchor[k] / far - memory.corner[k]) / memory.CELL)) for k in range(2)]
         self._lift = anchor[2]
         self._ceiling = size[2]
+        self._far = far
 
     def _block(self, grid: np.ndarray) -> np.ndarray:
         """The part of one of the memory's grids that is over the room, padded where the memory does not reach."""
@@ -1232,7 +1350,7 @@ class _Sketch:
         """For each square of floor, the height (m above the room's floor) of the tallest thing seen there."""
         memory = self.memory
         solid = self._block(memory.hits) >= memory.BELIEVE
-        tops = (np.arange(solid.shape[2]) + 1) * memory.CELL + memory.corner[2] + self._lift
+        tops = ((np.arange(solid.shape[2]) + 1) * memory.CELL + memory.corner[2]) * self._far + self._lift
         tops = np.where(tops > self._ceiling - 0.05, 0.0, tops)  # (the ceiling is not a thing standing in the room)
         tallest = (solid * np.maximum(tops, 0.0)).max(axis=2)
         return self._coarse(tallest, np.max)
