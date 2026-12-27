@@ -2616,9 +2616,10 @@ from a player:
   5%-battery rows. Two things had moved, and are now as measured. The
   tables under [Exploring](#exploring) had not been measured since the
   first audit made the explorer more careful about climbing: that rule
-  costs the PID one course of hills in 205 and the lesson-5 network one
-  course of pillars (each stops and hovers), and it saves the network a
-  crash in the big room. And the working days had moved a little when the
+  cost the PID one course of hills in 205 and the lesson-5 network one
+  course of pillars (each stopped and hovered; the explorer's sixth rule
+  has since got both across), and it saves the network a crash in the big
+  room. And the working days had moved a little when the
   drone's legs were taught to stand on the tops of things: the supplied
   network visits 384 places in five days, not 386, and lesson 6's network,
   which cannot land, now loses one of its five days to a flat battery.
