@@ -634,10 +634,14 @@ card), with nothing else running, `?bench=1` measures 1.8 ms a tick with you
 or the fully aware autopilot flying, and about 9 ms with the autopilot drawing
 its own map or feeling its way with its sensors. While you watch, those two
 show around 50 frames a second at the drone's real speed; flying yourself,
-60. On a slower computer the page flies up to four ticks a frame, so that the
-drone keeps its real speed at a lower frame rate; if even that is not enough
-the game runs in slow motion, and the line under the picture says by how
-much. On a phone the picture fits the screen, but there is nothing to fly it
+60. (Those were measured in the big room. In the huge room, on the published
+page, the sensors-only autopilot measured 6.3 ms a tick, and it and the
+own-map autopilot showed 60 frames a second once the game was under way: for
+the first half minute of one game on its own map the page said 22 ms a tick
+and 61% of real speed.) On a slower computer the page flies up to four ticks a
+frame, so that the drone keeps its real speed at a lower frame rate; if even
+that is not enough the game runs in slow motion, and the line under the
+picture says by how much. On a phone the picture fits the screen, but there is nothing to fly it
 with: watch the autopilot (`?demo=1`). Two things were done for speed:
 the drone's own camera is switched off while nothing is looking through it
 (taking its picture was half the work of a tick), and boxes the camera cannot
@@ -2807,6 +2811,16 @@ third person has then come out at 13 to 21 ms, which is 40 to 55 pictures a
 second. When a frame is late, the game runs the physics steps it missed
 before drawing the next one, so the drone always flies at real speed. If it
 bothers you, `--scale 1` draws less than half as many pixels.
+
+**The huge room is more to draw**: nearly five times as many grid lines,
+and about twice as many boxes in view. Measured in a real window on the same
+laptop after a night of training, not rested (the big room's course 301
+then took 11 to 15 ms a frame, 54 to 58 pictures a second), the huge room's
+course 301 took 22 ms a frame in third person and its course 104 18 ms: 43
+and 50 pictures a second, with a second physics step in about one frame in
+three, so the drone kept its real speed. `--room big` is the old room. The
+[browser version](#play-it-in-your-browser) draws with the graphics card
+and shows 60 pictures a second in the huge room.
 
 Without a window (the tests, and `--screenshot` with no display) there is no
 second process and nothing is kept from frame to frame, so that the same
