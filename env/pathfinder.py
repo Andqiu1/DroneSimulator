@@ -82,6 +82,9 @@ class Map:
         #: True where a cell next to this one on its own level (corners included) has not been looked
         #: at: the drone is wider than a cell, so part of it would be in there. None when the course is known.
         self.beside: np.ndarray | None = None
+        #: After a search that found no way: every cell it could get to (as places in the flattened arrays).
+        #: None after one that found its way.
+        self.within_reach: set[int] | None = None
         self._boxes: list[tuple[float, ...]] = []  # the boxes it was told about (``block_box``)
         nx, ny, nz = self.shape
         centres = [(np.arange(n) + 0.5) * cell for n in self.shape]
@@ -144,6 +147,13 @@ class Map:
             return False
         i, j, k = self.cell_of(point)
         return not self.blocked[i + 1, j + 1, k + 1]
+
+    def could_get_to(self, point) -> bool:
+        """After a search that found no way: is this point in a cell that the search could get to?"""
+        if self.within_reach is None or any(c < 0.0 or c > s for c, s in zip(point, self.size)):
+            return False
+        i, j, k = self.cell_of(point)
+        return ((i + 1) * (self.shape[1] + 2) + (j + 1)) * (self.shape[2] + 2) + (k + 1) in self.within_reach
 
     def _cells_along(self, a, b):
         """The cells a straight line passes through, sampled every eighth of a cell. None if it leaves the room."""
@@ -319,6 +329,7 @@ class Map:
         while frontier:
             _, so_far, here = heapq.heappop(frontier)
             if here == goal:
+                self.within_reach = None
                 return route_to(here)
             if here in done:
                 continue
@@ -346,6 +357,7 @@ class Map:
                     came_from[there] = here
                     heapq.heappush(frontier, (total + remaining(there), total, there))
         # No way to the goal. Every cell in `done` can be reached, though.
+        self.within_reach = done
         if otherwise == "nearest":
             return route_to(min(done, key=lambda n: (remaining(n), best[n])))
         if otherwise == "highest":

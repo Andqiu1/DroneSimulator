@@ -138,6 +138,12 @@ class Navigator:
       reach, and turns right round there to look at everything;
     * if that does not help, it climbs to the highest spot it can reach (the
       camera sees further up from higher up) and looks round from there;
+    * if it can get no higher, it goes somewhere else for a look: to the spot
+      it can reach from which the camera would see most of the cubes that are
+      keeping it down (the camera cannot look up, so what is just overhead
+      has to be looked at from across the room). If no spot has such a view,
+      it goes back the way it came, to the last place it was that the map no
+      longer lets it plan a way to, and looks round from there;
     * and if nothing helps, it gives up and hovers where it is (``gave_up``),
       rather than fly somewhere it cannot see.
     """
@@ -147,6 +153,9 @@ class Navigator:
     PATIENCE = 2.0  # s: how long to wait at the edge of unseen space before going another way
     SCAN_AHEAD = LOOK_ROUND  # rad: while turning to look round, aim this far ahead of the nose
     CLIMBS = 6  # how many times it may try from "the highest spot it can reach"
+    LOOKS = 8  # how many times it may go somewhere else for a look, before it gives up
+    SEES_UP = 0.34  # how far up the camera sees for each metre away (the top of its picture is 20 degrees above level)
+    SEES_TO = 5.0  # m: and how far away
 
     def __init__(self, env, course: Map | None = None, mapper=None, margin: float = 0.5, cell: float = 0.25, **follow):
         self.env = env
@@ -165,7 +174,13 @@ class Navigator:
         self._scanned = 0.0  # rad turned so far while looking round
         self._yaw = None
         self._climbs = 0
-        self._aim = "nearest"  # what the present path makes for when it cannot reach the goal: "nearest" or "highest"
+        # What the present path makes for when it cannot reach the goal: the "nearest" spot to it,
+        # the "highest", or somewhere "elsewhere" to look from.
+        self._aim = "nearest"
+        self._looks = 0  # how many times it has gone somewhere else for a look
+        self._elsewhere: Point | None = None  # ...and where to, this time
+        self._track: list[Point] = []  # where it has been, on the way to the present goal
+        self._retracing = False  # going back the way it came (the present path is part of the track, backwards)
         self._tried: list[Point] = []  # spots it has already looked right round from
         self._held_at, self._held_since = None, 0.0
         self._look_at: Point | None = None
@@ -187,9 +202,10 @@ class Navigator:
     def go_to(self, goal) -> bool:
         """Plan a path to ``goal`` from where the drone is now. False if there is no way."""
         self.goal = tuple(float(c) for c in goal)
-        self.plans = self.waited = self._climbs = 0
+        self.plans = self.waited = self._climbs = self._looks = 0
         self.gave_up = False
         self._scanned, self._tried = 0.0, []
+        self._track, self._retracing = [], False
         if self.mapper:
             self.mapper.look(self.env.readings, self.position())  # an explorer looks before it plans
         return self.replan()
@@ -202,7 +218,10 @@ class Navigator:
         "highest"), unless ``only_whole`` says to carry on as it was.
         """
         here = self.position()
-        path = self.course.find_path(here, self.goal, otherwise=otherwise if self.mapper else None)
+        if otherwise == "elsewhere":  # on its way to look from somewhere else: carry on there
+            path = self.course.find_path(here, self._elsewhere)
+        else:
+            path = self.course.find_path(here, self.goal, otherwise=otherwise if self.mapper else None)
         self.plans += 1
         self._planned_at = self.env.steps * self.env.dt
         self._seen_at_plan = self.mapper.seen_cells if self.mapper else 0
@@ -210,6 +229,7 @@ class Navigator:
         if only_whole and not whole:
             return False
         self._held_at = None
+        self._retracing = False
         self._aim = otherwise
         self.partial = path is not None and not whole
         # Stuck: no way at all, or the best that can be done is to stay put.
@@ -300,21 +320,33 @@ class Navigator:
 
         if self.gave_up:
             return self.follower.update(here)
+        # Where it has been: there is a way back along that, whatever the map says by now.
+        if not self._track or math.dist(here, self._track[-1]) > 0.5:
+            self._track = [here]  # (the first point; or it was picked up and put down somewhere else)
+        elif math.dist(here, self._track[-1]) >= 0.5 * self.course.cell:
+            self._track.append(here)
         # Is there more to go on than when the present path was planned?
         learned = found_something or mapper.seen_cells - self._seen_at_plan >= self.WORTH_A_LOOK
         learned = learned and now - self._planned_at >= self.REPLAN_EVERY
-        if self.blocked_ahead():
+        if self._retracing:  # going back the way it came: the map may call that blocked, and it is not
+            if self.follower.arrived:
+                self._retracing = False
+                self._hold(here)  # back where there was more to choose from: look round from here
+                self._scanned = 0.0
+            elif learned:
+                self.replan("nearest", only_whole=True)
+        elif self.blocked_ahead():
             self.replan(self._aim)
         elif self.stuck:  # turning on the spot, looking round
             if learned:
                 # After a climb, finish looking round unless a way right to the goal turns up.
-                self.replan("nearest", only_whole=self._aim == "highest")
+                self.replan("nearest", only_whole=self._aim != "nearest")
             elif self._scanned > 2.0 * math.pi + self.SCAN_AHEAD:
                 self._after_looking_round(here)
         elif self.partial:  # on the way to a better place to look from
             if self.follower.arrived:
-                if self._aim == "highest":
-                    self._hold(here)  # at the top: look round from up here
+                if self._aim != "nearest":
+                    self._hold(here)  # at the top, or at the place it came to look from: look round from here
                     self._scanned = 0.0
                 else:
                     self.replan("nearest")
@@ -370,19 +402,99 @@ class Navigator:
         """It has turned right round on the spot and still sees no way to the goal. What next?"""
         self._scanned = 0.0
         self._tried.append(here)
-        if self._aim == "highest":
-            # That was from the top of a climb. Can it get anywhere new, nearer the goal, with what it saw?
+        if self._aim != "nearest":
+            # That was from the top of a climb, or from somewhere it went for a look.
+            # Can it get anywhere new, nearer the goal, with what it saw?
             if self.replan("nearest"):
                 return
             if not self.stuck and all(math.dist(self.follower.goal, spot) > 0.5 for spot in self._tried):
                 return
         # Climb: from higher up the camera sees further up.
-        self._climbs += 1
         if self.replan("highest"):
             return
         not_much_higher = self.follower.goal[2] - here[2] < 2.0 * self.course.cell
-        if self.stuck or not_much_higher or self._climbs > self.CLIMBS:
+        if self.stuck or not_much_higher or self._climbs >= self.CLIMBS:
+            self._look_from_somewhere_else(here)
+        else:
+            self._climbs += 1
+
+    def _look_from_somewhere_else(self, here: Point) -> None:
+        """Nothing nearer and nothing higher. Before giving up: is there a better place to look from?
+
+        The camera cannot look up. What is just above the drone it has never
+        seen, and it may not rise into what it has not seen. From across the
+        room the same cubes are in plain view.
+        """
+        if self._looks >= self.LOOKS:
             self._give_up(here)
+            return
+        self._looks += 1
+        spot = self._somewhere_to_look_from(here)
+        if spot is not None:
+            self._elsewhere = spot
+            self.replan("elsewhere")
+            return
+        # Nowhere it can get to has a view of them. Then the way it came: it may have flown in through a gap
+        # that the map, knowing more now, calls too narrow, and where it was before there was more to try.
+        back = self._the_way_it_came(here)
+        if back is None:
+            self._give_up(here)
+            return
+        self.stuck, self.partial, self._retracing = False, True, True
+        self._aim, self._elsewhere, self._held_at = "elsewhere", back[-1], None
+        self.follower = PathFollower(back, **self.follow)
+        self.env.set_waypoint(*self.follower.update(here))
+
+    def _the_way_it_came(self, here: Point) -> list[Point] | None:
+        """A path back along its own track to the last place it was that it can no longer get to. None: no such place."""
+        course, track = self.course, self._track
+        if course.within_reach is None:
+            return None  # (the last search found its way: there is nothing to say where it cannot get to)
+        back_to = next((n for n in range(len(track) - 1, -1, -1) if course.is_free(track[n]) and not course.could_get_to(track[n])), None)
+        if back_to is None:
+            return None
+        # Fly as the map allows to where the track came into the part it can still get about in, then along the track.
+        came_in = next((n for n in range(back_to + 1, len(track)) if course.could_get_to(track[n])), len(track) - 1)
+        first = course.find_path(here, track[came_in]) or [here, track[came_in]]
+        return first + track[back_to:came_in][::-1]
+
+    def _somewhere_to_look_from(self, here: Point) -> Point | None:
+        """The spot it can get to from which the camera would see most of what is keeping it down. None: there is none."""
+        course, cell = self.course, self.course.cell
+        if not course.within_reach:
+            return None
+        reach = np.zeros(course.blocked.shape, dtype=bool)
+        reach.reshape(-1)[list(course.within_reach)] = True
+        # Where could it rise to, if only it had seen enough? One level above anywhere it can get to.
+        above = np.zeros_like(reach)
+        above[:, :, 1:] = reach[:, :, :-1]
+        rise_to = _round_about(above) & ~course.blocked & ~reach
+        # What it would have to have seen first: those cubes, the ones round each of them, and the one above each.
+        needed = _round_about(rise_to)
+        needed[:, :, 1:] |= rise_to[:, :, :-1]
+        hidden = np.argwhere(needed & course.unseen)
+        spots, hidden = _some_of(np.argwhere(reach), 400), _some_of(hidden, 600)
+        if not len(hidden) or not len(spots):
+            return None
+        spots, hidden = (spots - 0.5) * cell, (hidden - 0.5) * cell  # (the arrays have a border one cell wide)
+        for tried in self._tried:  # not from where it has looked round already
+            spots = spots[np.linalg.norm(spots - np.asarray(tried), axis=1) > 0.5]
+        if not len(spots):
+            return None
+        to = hidden[None, :, :] - spots[:, None, :]
+        level = np.hypot(to[:, :, 0], to[:, :, 1])
+        in_view = (to[:, :, 2] <= self.SEES_UP * level) & (to[:, :, 2] >= -3.0 * level)
+        in_view &= np.linalg.norm(to, axis=2) <= self.SEES_TO
+        solid, shape = self.mapper.solid, np.array(course.shape)
+        for part in np.linspace(0.0, 1.0, 8)[1:-1]:  # and nothing it knows of in the way
+            cubes = np.clip(np.floor((spots[:, None, :] + part * to) / cell).astype(int), 0, shape - 1)
+            in_view &= ~solid[cubes[:, :, 0], cubes[:, :, 1], cubes[:, :, 2]]
+        sees = in_view.sum(axis=1)
+        if not sees.max():
+            return None
+        best = np.flatnonzero(sees == sees.max())
+        nearest = best[np.linalg.norm(spots[best] - np.asarray(here), axis=1).argmin()]
+        return tuple(float(c) for c in spots[nearest])
 
     def _give_up(self, here: Point) -> None:
         self._hold(here)
@@ -620,3 +732,23 @@ def new_mission(
 
 
 __all__ = ["LandingApproach", "Navigator", "PathFollower", "Rounds", "new_mission", "path_length"]
+
+
+def _some_of(cells: np.ndarray, most: int) -> np.ndarray:
+    """No more than ``most`` of these cubes, from all over (every nth one of a big room's would all be on one level)."""
+    if len(cells) <= most:
+        return cells
+    return cells[np.sort(np.random.default_rng(0).choice(len(cells), most, replace=False))]
+
+
+def _round_about(cells: np.ndarray) -> np.ndarray:
+    """Each True cell, and the eight round it on its own level."""
+    out = cells.copy()
+    for axis in (0, 1):
+        grown = out.copy()
+        index_a, index_b = [slice(None)] * 3, [slice(None)] * 3
+        index_a[axis], index_b[axis] = slice(1, None), slice(None, -1)
+        grown[tuple(index_a)] |= out[tuple(index_b)]
+        grown[tuple(index_b)] |= out[tuple(index_a)]
+        out = grown
+    return out

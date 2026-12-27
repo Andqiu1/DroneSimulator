@@ -5,7 +5,7 @@ import math
 import numpy as np
 import pytest
 
-from controllers import FlightController, Navigator, new_mission
+from controllers import FlightController, Navigator, PathFollower, new_mission
 from env import DroneEnv, EnvConfig
 from env.pathfinder import Map
 from env.perception_mapper import Mapper
@@ -284,7 +284,13 @@ def explore(env, goal, seconds=25.0):
     navigator = Navigator(env, mapper=Mapper(env), lookahead=1.0)
     navigator.mapper.look(env.readings)
     navigator.go_to(goal)
-    navigator.flown = []  # (for the tests: where the drone has been)
+    return navigator, follow(env, navigator, seconds)
+
+
+def follow(env, navigator, seconds):
+    """Fly an exploring navigator until it arrives or gives up. Returns the nearest the drone came to anything."""
+    navigator.flown = []  # (for the tests: where the drone has been...
+    navigator.went_back = False  # ...and whether it ever went back the way it came)
     pilot = PidPilot(env)
     closest = math.inf
     for _ in range(int(seconds * 60)):
@@ -296,9 +302,10 @@ def explore(env, goal, seconds=25.0):
         assert not terminated, f"crashed: {info['crash']}"
         closest = min(closest, clearance(env))
         navigator.flown.append(tuple(env.dyn.position))
+        navigator.went_back = navigator.went_back or navigator._retracing
         if (navigator.arrived or navigator.gave_up) and np.linalg.norm(env.dyn.velocity) < 0.1:
             break
-    return navigator, closest
+    return closest
 
 
 def test_it_starts_out_by_planning_straight_through_the_wall_it_has_not_seen():
@@ -390,6 +397,349 @@ def test_a_window_too_high_to_see_is_found_by_climbing_where_it_has_looked():
     navigator, closest = explore(env, goal, seconds=40.0)
     assert navigator.arrived and math.dist(env.dyn.position, goal) < 0.2
     assert closest > 0.12
+
+
+# ---------------------------------------------------------------- going somewhere else for a look
+def pen(height, far=2.75, near=1.75, away=4.25, thick=0.2):
+    """Three walls against the west wall of the room: a pen with no way out but over the top."""
+    return [
+        (0.0, away, 0.0, far + thick, away + thick, height),
+        (0.0, near - thick, 0.0, far + thick, near, height),
+        (far, near, 0.0, far + thick, away, height),
+    ]
+
+
+OUT = (6.5, 3.0, 1.2)  # somewhere outside the pen
+LID = (0.0, 1.55, 2.0, 2.95, 4.45, 2.2)  # lies on top of a pen 2 m tall
+
+
+def test_in_a_pen_it_goes_to_the_far_side_for_a_look_and_climbs_out(monkeypatch):
+    """The camera cannot look up. Standing under the air it needs to rise through, the drone never sees it.
+
+    The pen is 2 m tall and the drone may rise only into cubes it has looked at, with the cubes round
+    them and the one above. From where it turned round, the ones overhead are out of view. From the
+    far side of the pen they are in plain view.
+    """
+    inside = (1.5, 3.0, 1.2)
+    env = hovering(*pen(2.0), noise=True, position=inside, target=inside)
+    navigator, closest = explore(env, OUT, seconds=60.0)
+    assert navigator.arrived and math.dist(env.dyn.position, OUT) < 0.2 and closest > 0.2
+    assert navigator._looks >= 1 and not navigator.went_back
+    # It turned right round by the wall nearest the goal, saw no way, and went to the far side of the pen to look back.
+    assert navigator._tried[0][0] > 1.8 and min(x for x, _, _ in navigator.flown) < 0.9
+
+    # The control: the same drone without the rule turns round where it is, cannot rise, and gives up.
+    monkeypatch.setattr(Navigator, "LOOKS", 0)
+    env = hovering(*pen(2.0), noise=True, position=inside, target=inside)
+    navigator, _ = explore(env, OUT, seconds=60.0)
+    assert navigator.gave_up and not navigator.arrived and env.dyn.x < 2.6 and navigator._looks == 0
+
+
+def test_in_a_taller_pen_it_climbs_a_flight_at_a_time():
+    """Each look from across the pen shows it a little more of the air above the other side: up it goes, to and fro."""
+    inside = (1.5, 3.0, 1.0)
+    env = hovering(*pen(2.5), noise=True, position=inside, target=inside)
+    navigator, closest = explore(env, OUT, seconds=90.0)
+    assert navigator.arrived and closest > 0.2
+    assert navigator._looks >= 2 and max(z for _, _, z in navigator.flown) > 3.0  # over a wall 2.5 m tall
+
+
+def test_with_a_lid_on_the_pen_it_looks_and_then_gives_up():
+    """Going for a look is not a way of never giving up. With nothing left to look at, it stops."""
+    inside = (1.5, 3.0, 1.0)
+    env = hovering(*pen(2.0), LID, noise=True, position=inside, target=inside)
+    navigator, closest = explore(env, OUT, seconds=60.0)
+    assert navigator.gave_up and not navigator.arrived and closest > 0.2
+    assert 1 <= navigator._looks <= 3 and env.steps * env.dt < 30.0
+    assert env.dyn.x < 2.6 and env.dyn.z < 1.9 and navigator.heading() is None  # hovering in the pen, not looking round
+
+
+def test_a_pen_too_narrow_to_look_across_is_one_it_cannot_leave():
+    """What it cannot do. In a pen a metre across, nowhere is far enough back to see the air above the other side."""
+    inside = (1.0, 3.0, 1.2)
+    env = hovering(*pen(2.0, far=2.0, near=2.0, away=4.0), noise=True, position=inside, target=inside)
+    navigator, closest = explore(env, OUT, seconds=60.0)
+    assert navigator.gave_up and closest > 0.2 and env.dyn.x < 1.9
+    assert not navigator.went_back  # it never left the pen, so there is no way back to anywhere else
+
+
+def test_shut_in_a_hollow_it_goes_back_the_way_it_came():
+    """Course 308, hills. The drone flew down into a hollow a metre across, through a gap that the map,
+    once it had seen the hills on both sides, called too narrow. Nothing in the hollow has a view of the air
+    above it. Where the drone had come from, there was room to climb: it flies back along its own track."""
+    env = DroneEnv(EnvConfig(episode_seconds=60.0))
+    navigator = new_mission(env, 308, "hills", explore=True)
+    closest = follow(env, navigator, 60.0)
+    assert navigator.arrived and closest > 0.2
+    assert navigator.went_back and navigator._looks == 1
+    # It went back through cubes that the map calls too close to something: that is the point of it.
+    assert any(not navigator.course.is_free(point) for point in navigator.flown)
+
+
+def shut_in(seen_below, walls=None, here=(2.0, 3.5, 1.1)):
+    """A navigator in a pen with walls to the ceiling. It has looked at every cube below this level, and found no way."""
+    env = hovering(position=here, target=here)
+    navigator = Navigator(env, mapper=Mapper(env), lookahead=1.0)
+    mapper, course = navigator.mapper, navigator.course
+    for box in walls or pen(4.0):
+        course.block_box(*box)
+    mapper.seen[:, :, :seen_below] = True
+    course.unseen[1:-1, 1:-1, 1:-1] = ~mapper.seen
+    course.note_headroom()
+    navigator.goal = OUT
+    assert course.find_path(here, OUT, otherwise="highest")[-1] != OUT and course.within_reach
+    return navigator
+
+
+def test_it_looks_from_where_most_of_what_keeps_it_down_is_in_view():
+    """The pen's floor is 7 cubes by 6. Everything below 2 m has been looked at and nothing above.
+
+    It can stand as high as 1.625 m (the cube above it there has been seen, and the one above that
+    has not). The cubes it needs to see are the ones at 2.125 m: half a metre up, so not in view from
+    nearer than a metre and a half. Only a corner is that far from anything, and it takes the nearest.
+    """
+    navigator = shut_in(seen_below=8)
+    here = navigator.position()
+    first = navigator._somewhere_to_look_from(here)
+    assert first == pytest.approx((2.125, 3.625, 1.625))  # the corner it is next to
+    navigator._tried.append(first)  # having looked round from there, it goes to the next nearest corner
+    second = navigator._somewhere_to_look_from(here)
+    assert second == pytest.approx((2.125, 2.375, 1.625))
+    navigator._tried.append((2.0, 2.5, 1.5))  # (half a metre from a place it has tried is too near to try)
+    assert navigator._somewhere_to_look_from(here) == pytest.approx((0.625, 3.625, 1.625))
+    # A cube it has not looked at but can fly into (level, with the camera on it) is not what keeps it down.
+    # This one is right under the first corner, out of view from there and in view from the other three.
+    navigator._tried.clear()
+    navigator.mapper.seen[8, 14, 3] = False
+    navigator.course.unseen[1:-1, 1:-1, 1:-1] = ~navigator.mapper.seen
+    navigator.course.note_headroom()
+    assert navigator.course.find_path(here, OUT, otherwise="highest")[-1] != OUT
+    assert navigator.course.could_get_to((2.125, 3.625, 0.875))
+    assert navigator._somewhere_to_look_from(here) == first
+
+
+def knowing(reach, hidden, here=(1.0, 3.0, 1.1)):
+    """A navigator in an empty room that has looked at every cube but the ``hidden`` ones, and whose last
+    search could get to the ``reach`` cubes and no others."""
+    env = hovering(position=here, target=here)
+    navigator = Navigator(env, mapper=Mapper(env), lookahead=1.0)
+    mapper, course = navigator.mapper, navigator.course
+    mapper.seen[:] = True
+    for cube in hidden:
+        mapper.seen[cube] = False
+    course.unseen[1:-1, 1:-1, 1:-1] = ~mapper.seen
+    course.note_headroom()
+    deep, tall = course.shape[1] + 2, course.shape[2] + 2
+    course.within_reach = {((i + 1) * deep + (j + 1)) * tall + (k + 1) for i, j, k in reach}
+    return navigator
+
+
+def middle(cube):
+    return tuple((n + 0.5) * 0.25 for n in cube)
+
+
+def test_it_knows_what_its_camera_would_see_from_a_spot():
+    """The top of the picture is 20 degrees above level, the bottom is nearly straight down, and it reaches 5 m."""
+    under, hidden = (8, 12, 4), (8, 12, 6)  # it can stand here, and has not seen the cube two above
+
+    def look_from(spot, tried=(), solid=()):
+        navigator = knowing([under, spot], [hidden])
+        navigator._tried.extend(tried)
+        for cube in solid:
+            navigator.mapper.hits[cube] = navigator.mapper.believe_after
+        return navigator._somewhere_to_look_from(navigator.position())
+
+    assert knowing([under], [hidden])._somewhere_to_look_from((1.0, 3.0, 1.1)) is None  # not from right underneath
+    # Half a metre below the cube: a metre and a half away it is in the picture, and from any nearer it is above it.
+    assert look_from((14, 12, 4)) == pytest.approx(middle((14, 12, 4)))
+    assert look_from((13, 12, 4)) is None and look_from((9, 12, 4)) is None
+    assert look_from((8, 18, 4)) == pytest.approx(middle((8, 18, 4)))  # (whichever way it lies)
+    assert look_from((11, 12, 5)) == pytest.approx(middle((11, 12, 5)))  # (and from one cube higher, 75 cm will do)
+    assert look_from((10, 12, 5)) is None
+    # From above: 1.75 m higher, it has to be off to one side by more than half a metre.
+    assert look_from((11, 12, 13)) == pytest.approx(middle((11, 12, 13)))
+    assert look_from((10, 12, 13)) is None and look_from((8, 12, 13)) is None
+    # Five metres is as far as it sees.
+    assert look_from((27, 12, 4)) == pytest.approx(middle((27, 12, 4)))
+    assert look_from((29, 12, 4)) is None
+    # Not from where it has looked round already, and not through anything it knows to be solid.
+    assert look_from((14, 12, 4), tried=[middle((14, 12, 4))]) is None
+    assert look_from((14, 12, 4), tried=[middle((16, 12, 4))]) is None  # (half a metre from there is the same place)
+    assert look_from((14, 12, 4), tried=[middle((17, 12, 4))]) is not None
+    assert look_from((14, 12, 4), solid=[(11, 12, 5)]) is None
+    assert look_from((14, 12, 4), solid=[(11, 14, 5)]) is not None  # (something solid that is not in the way)
+
+
+def test_in_a_big_room_it_chooses_among_spots_on_every_level():
+    """With thousands of cubes to stand in, it weighs up four hundred of them. Taking every 21st, in a room
+    it can get about in on seven levels, took them all from the lowest level: too low to see anything from."""
+    here = (2.0, 2.0, 1.0)
+    env = DroneEnv(EnvConfig(arena=(16.0, 12.0, 5.0), noise=SensorNoise.none()))
+    env.reset(seed=0, options={**STILL, "position": here, "target": here, "obstacles": []})
+    navigator = Navigator(env, mapper=Mapper(env), lookahead=1.0)
+    mapper, course = navigator.mapper, navigator.course
+    course.block_box(7.9, 0.0, 0.0, 8.1, 12.0, 5.0)  # a wall right across, and everything below 2.5 m looked at
+    mapper.seen[:, :, :10] = True
+    course.unseen[1:-1, 1:-1, 1:-1] = ~mapper.seen
+    course.note_headroom()
+    navigator.goal = (14.0, 6.0, 1.0)
+    assert course.find_path(here, navigator.goal, otherwise="highest")[-1][2] == pytest.approx(2.125)
+    assert len(course.within_reach) == 28 * 44 * 7  # (seven levels of it, so every 21st cube is on the same one)
+    spot = navigator._somewhere_to_look_from(here)
+    assert spot is not None and spot[2] == pytest.approx(2.125)  # as high as it can stand: most to see from there
+    assert 2.0 < spot[0] < 6.0 and 3.0 < spot[1] < 9.0  # and out in the middle of its side of the wall
+
+
+def test_what_keeps_it_down_may_be_beside_where_it_would_rise_to():
+    """A pen two cubes wide. All of it has been looked at but the cubes along both sides at one level:
+    air, inside the walls' safety margin, that the drone's propellers would be in as it rose past."""
+    walls, inside = pen(4.0, far=1.5), (0.75, 3.0, 1.1)
+    navigator = shut_in(seen_below=16, walls=walls, here=inside)
+    assert navigator._somewhere_to_look_from(inside) is None  # nothing is keeping it down: it can go to the top
+    navigator.mapper.seen[1, :, 7] = navigator.mapper.seen[4, :, 7] = False
+    navigator.course.unseen[1:-1, 1:-1, 1:-1] = ~navigator.mapper.seen
+    navigator.course.note_headroom()
+    assert navigator.course.find_path(inside, OUT, otherwise="highest")[-1][2] == pytest.approx(1.625)  # no higher now
+    spot = navigator._somewhere_to_look_from(inside)
+    assert spot is not None and spot[2] == pytest.approx(1.625) and abs(spot[1] - 3.0) > 0.5  # from one end of the pen
+
+
+def test_there_is_nowhere_to_look_from_with_something_in_the_way_or_nothing_left_to_see():
+    navigator = shut_in(seen_below=8)
+    here = navigator.position()
+    assert navigator._somewhere_to_look_from(here) is not None
+    navigator.mapper.hits[5, 8:16, :] = navigator.mapper.believe_after  # a screen down the middle of the pen
+    assert navigator._somewhere_to_look_from(here) is None
+    # All of it looked at, as high as the walls go: nothing is keeping it down but the walls.
+    assert shut_in(seen_below=16)._somewhere_to_look_from(here) is None
+    # A pen too small to look across.
+    small = shut_in(seen_below=8, walls=pen(4.0, far=2.0, near=2.0, away=4.0), here=(1.0, 3.0, 1.1))
+    assert small._somewhere_to_look_from(small.position()) is None
+    # And a navigator whose last search found its way has nothing to go on.
+    navigator.course.within_reach = None
+    assert navigator._somewhere_to_look_from(here) is None
+
+
+def test_at_the_place_it_went_to_look_from_it_stops_and_turns_right_round():
+    """Arriving is not enough: it came for the view. (Flying on to wherever is nearest the goal would take
+    it straight back to where it could not see.)"""
+    here = (0.75, 3.5, 1.1)
+    navigator = shut_in(seen_below=8, here=here)
+    navigator._aim, navigator._elsewhere, navigator.partial = "elsewhere", here, True
+    navigator.follower = PathFollower([here], **navigator.follow)
+    navigator.follower.update(here)
+    navigator._scanned = 1.0
+    assert navigator.follower.arrived and not navigator.stuck
+    navigator.update()
+    assert navigator.stuck and not navigator.partial and navigator._scanned == 0.0
+    assert navigator.follower.path == [pytest.approx(here, abs=1e-6)] and navigator.heading() is not None  # turning
+
+
+def test_after_a_look_from_somewhere_else_it_tries_getting_nearer_and_then_climbing():
+    here = (0.75, 3.5, 1.1)
+    navigator = shut_in(seen_below=8, here=here)
+    navigator._aim, navigator.stuck = "elsewhere", True
+    navigator._after_looking_round(here)
+    # No way out to be seen from over here. The nearest it can get to the goal is across the pen, and it
+    # has not looked round from there: that first.
+    assert navigator._aim == "nearest" and navigator.partial and not navigator.stuck
+    assert navigator.follower.goal[0] > 2.0 and navigator._tried == [here] and navigator._climbs == 0
+    # Had it looked round from there already, it would climb.
+    navigator._tried.append(navigator.follower.goal)
+    navigator._aim, navigator.stuck = "elsewhere", True
+    navigator._after_looking_round(here)
+    assert navigator._aim == "highest" and navigator.follower.goal[2] == pytest.approx(1.625)
+    assert navigator._climbs == 1 and navigator._looks == 0
+
+
+def going_back(wall):
+    """A navigator on its way back along its own track, in a room it has looked all over."""
+    here = (1.0, 3.0, 1.2)
+    env = hovering(position=here, target=here)
+    navigator = Navigator(env, mapper=Mapper(env), lookahead=1.0)
+    navigator.mapper.seen[:] = True
+    navigator.course.unseen[1:-1, 1:-1, 1:-1] = False
+    navigator.course.note_headroom()
+    if wall:
+        navigator.course.block_box(3.9, 0.0, 0.0, 4.1, 6.0, 4.0)
+    navigator.goal = (6.5, 3.0, 1.2)
+    navigator._aim, navigator.partial, navigator._retracing = "elsewhere", True, True
+    navigator.follower = PathFollower([here, (1.0, 5.0, 1.2)], **navigator.follow)
+    navigator._planned_at, navigator._seen_at_plan = -1.0, -1000  # (it is a while since it planned, and it has seen more)
+    return navigator
+
+
+def test_going_back_the_way_it_came_it_takes_a_way_to_the_goal_if_one_turns_up():
+    navigator = going_back(wall=False)
+    navigator.update()
+    assert not navigator._retracing and not navigator.partial and navigator._aim == "nearest"
+    assert navigator.follower.goal == pytest.approx(navigator.goal)
+
+
+def test_going_back_the_way_it_came_it_settles_for_nothing_less_than_a_way_to_the_goal():
+    """Somewhere a little nearer the goal is where it has just come from."""
+    navigator = going_back(wall=True)
+    navigator.update()
+    assert navigator._retracing and navigator.partial and navigator._aim == "elsewhere"
+    assert navigator.follower.goal == pytest.approx((1.0, 5.0, 1.2))
+    # At the end of the track it stops, and looks round from there.
+    navigator.follower.update(navigator.follower.goal)
+    navigator.follower.arrived = True
+    navigator.update()
+    assert not navigator._retracing and navigator.stuck and navigator._scanned == 0.0
+
+
+def test_the_way_back_is_its_own_track_to_the_last_place_it_can_no_longer_get_to():
+    here = (3.0, 3.0, 1.0)
+    env = hovering(position=here, target=here)
+    navigator = Navigator(env, mapper=Mapper(env), lookahead=1.0)
+    course = navigator.course
+    navigator.mapper.seen[:] = True
+    course.unseen[1:-1, 1:-1, 1:-1] = False
+    course.note_headroom()
+    # It flew in from the west along y = 3. Since then a wall has been mapped right across behind it
+    # (what it flew through is a gap in that wall, which the map, with its margin, calls no gap at all).
+    navigator._track = [(float(x), 3.0, 1.0) for x in np.arange(0.5, 3.01, 0.125)]
+    course.block_box(1.9, 0.0, 0.0, 2.1, 6.0, 4.0)  # with its margin: nothing from 1.5 to 2.5 m is free
+    assert not any(course.is_free((x, 3.0, 1.0)) for x in np.arange(1.625, 2.5, 0.25))
+    navigator.goal = (0.6, 3.0, 1.0)
+    assert course.find_path(here, navigator.goal) is None
+    # The last free place on the far side is at 1.375 m: back to there, by the track, in order.
+    back = navigator._the_way_it_came(here)
+    assert back[0] == pytest.approx(here) and back[-1] == pytest.approx((1.375, 3.0, 1.0))
+    assert [point[0] for point in back[-9:]] == pytest.approx(list(np.arange(2.375, 1.37, -0.125)))
+    assert all(math.dist(a, b) < 0.6 for a, b in zip(back, back[1:]))
+    # Working that out took a search that found its way (to where the track came in), and after one of
+    # those there is nothing to say where it cannot get to: no way back until a search has failed again.
+    assert course.within_reach is None and navigator._the_way_it_came(here) is None
+    assert course.find_path(here, navigator.goal) is None and navigator._the_way_it_came(here) == back
+    # A track that never left the part it can still get about in leads nowhere new.
+    navigator._track = [(float(x), 3.0, 1.0) for x in np.arange(2.75, 3.01, 0.125)]
+    assert course.find_path(here, navigator.goal) is None and navigator._the_way_it_came(here) is None
+
+
+def test_the_track_starts_again_when_the_drone_is_put_somewhere_else_and_with_each_goal():
+    env = hovering(noise=True)
+    navigator = Navigator(env, mapper=Mapper(env), lookahead=1.0)
+    navigator.go_to((6.0, 3.0, 1.2))
+    pilot = PidPilot(env)
+    for _ in range(120):
+        navigator.update()
+        pilot.look(navigator.heading())
+        env.step(pilot.act(env.observe(), env))
+    track = list(navigator._track)
+    assert len(track) > 5 and track[0] == pytest.approx(HERE, abs=0.05)
+    assert all(0.1 < math.dist(a, b) < 0.3 for a, b in zip(track, track[1:]))  # a point every half cube or so
+    env.reset(seed=1, options={**STILL, "position": (6.0, 4.5, 1.5), "target": (6.0, 4.5, 1.5), "obstacles": []})
+    navigator.update()
+    assert len(navigator._track) == 1 and navigator._track[0] == pytest.approx((6.0, 4.5, 1.5), abs=0.05)
+    for _ in range(60):
+        navigator.update()
+        env.step(pilot.act(env.observe(), env))
+    assert len(navigator._track) > 1
+    navigator._looks, navigator._retracing = 3, True
+    navigator.go_to((2.0, 3.0, 1.2))
+    assert navigator._track == [] and navigator._looks == 0 and not navigator._retracing
 
 
 def test_with_no_mapper_the_same_drone_would_have_flown_into_the_wall():

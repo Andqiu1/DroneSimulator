@@ -572,3 +572,28 @@ def test_it_never_climbs_past_space_nobody_has_looked_at():
     assert climbing and all(2.95 < p[0] < 3.3 and 2.95 < p[1] < 3.3 for p in climbing)  # up the middle of it
     # Level flight, and coming down, are as they were: the camera looks where it is going then.
     assert course.clear_line((1.0, 3.1, 1.1), (6.0, 3.1, 1.1))
+
+
+def test_a_search_that_finds_no_way_says_where_it_could_get_to():
+    """An explorer that is stuck asks this, to choose where to look from and whether to go back the way it came."""
+    course = Map((8.0, 6.0, 4.0))
+    assert course.within_reach is None and not course.could_get_to((1.0, 3.0, 1.0))
+    course.block_box(3.9, 0.0, 0.0, 4.1, 6.0, 4.0)  # a wall right across
+    assert course.find_path((1.0, 3.0, 1.0), (7.0, 3.0, 1.0)) is None
+    assert course.could_get_to((1.0, 3.0, 1.0)) and course.could_get_to((3.3, 5.4, 3.4))  # anywhere this side of it
+    assert not course.could_get_to((7.0, 3.0, 1.0)) and not course.could_get_to((4.5, 3.0, 1.0))  # not past it
+    assert not course.could_get_to((3.6, 3.0, 1.0))  # nor inside its safety margin
+    assert not course.could_get_to((1.0, 3.0, 0.2)) and not course.could_get_to((-1.0, 3.0, 1.0))  # nor outside the room
+    reach = np.zeros(course.blocked.shape, dtype=bool)
+    reach.reshape(-1)[list(course.within_reach)] = True
+    assert np.array_equal(reach[1:-1, 1:-1, 1:-1], course.reach((1.0, 3.0, 1.0))[1:-1, 1:-1, 1:-1])
+    # A search that finds its way has nothing to say about it.
+    assert course.find_path((1.0, 3.0, 1.0), (3.0, 5.0, 2.0)) is not None
+    assert course.within_reach is None and not course.could_get_to((1.0, 3.0, 1.0))
+    # With no safety margin the cubes along the walls can be got to. Outside the walls is still outside.
+    course = Map((8.0, 6.0, 4.0), margin=0.0)
+    course.block_box(3.75, 0.0, 0.0, 4.25, 6.0, 4.0)
+    assert course.find_path((1.0, 3.0, 1.0), (7.0, 3.0, 1.0)) is None
+    assert course.could_get_to((0.1, 3.0, 1.0)) and course.could_get_to((1.0, 5.9, 3.9))
+    assert not course.could_get_to((-0.1, 3.0, 1.0)) and not course.could_get_to((1.0, 6.1, 1.0))
+    assert not course.could_get_to((1.0, 3.0, 4.1)) and not course.could_get_to((1.0, 3.0, -0.1))

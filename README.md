@@ -616,6 +616,17 @@ The rules that fixed it:
   can, then turns on the spot to look at everything.
 - **Still no way? Go up.** From higher up, the camera sees higher. It climbs
   (through space it has seen) and looks round again from the top.
+- **Can't get higher? Look from somewhere else.** The air just above the
+  drone is the one thing it can never see from where it is, and from across
+  the room the same air is in plain view. So it works out which unseen cubes
+  are keeping it down, flies to the spot it can reach from which the camera
+  would see most of them, and looks round from there. It may do that eight
+  times on the way to one goal.
+- **Nowhere to look from? Go back the way you came.** It may have flown in
+  through a gap that the map, knowing more by now, calls too narrow. Its own
+  track is a way back that it knows is clear, whatever the map says. It
+  flies back along it to the last place the map no longer lets it plan a way
+  to, and looks round from there.
 - **Give up safely.** If nothing helps, it says so and hovers where it is,
   rather than fly somewhere it cannot see.
 
@@ -1639,14 +1650,16 @@ comparison, the same courses flown with the map known in advance:
 | 25 walls | 25 / 25 | 0 | 0 | 6.1 s | 9.0 s | 24 cm | 29 cm | 6.2 |
 | 25 mixed | 25 / 25 | 0 | 0 | 5.3 s | 8.1 s | 27 cm | 28 cm | 3.6 |
 | 25 pillars | 25 / 25 | 0 | 0 | 5.1 s | 7.3 s | 34 cm | 33 cm | 2.4 |
-| 25 hills | 24 / 25 | 0 | 1 | 4.7 s | 7.3 s | 49 cm | 29 cm | 2.2 |
+| 25 hills | 25 / 25 | 0 | 0 | 4.7 s | 7.9 s | 49 cm | 29 cm | 3.6 |
 | 25 scatter | 25 / 25 | 0 | 0 | 4.8 s | 7.3 s | 39 cm | 38 cm | 1.3 |
 
 Exploring takes about half as long again, because the drone flies more slowly
 and has to stop and look. It kept about as far from the obstacles as the drone
-that knew the course. On one course of hills (308) it found no way that its
-camera could check first, and stopped to hover where it was: more about that
-under the table of the explorer's versions, below.
+that knew the course. On one course of hills (308) it flew down into a hollow
+that it could see no way out of, went back the way it had come and found
+another way. That one flight took 24 s, which is why the hills take longer
+than the rest. More about it under the table of the explorer's versions,
+below.
 
 **The network exploring.** From lesson 4 on the network can point its camera
 where the explorer asks, so it can fly these too
@@ -1680,11 +1693,11 @@ Exploring:
 
 | Courses | Lesson 4 | Lesson 5 | Lesson 6 | Lesson 7 | PID |
 | --- | --- | --- | --- | --- | --- |
-| 80 of any kind | 79, one crash | 79, 10 cm (gave up on one) | 80, 14 cm | 80, 8 cm | 80, 22 cm |
+| 80 of any kind | 79, one crash | 80, 10 cm | 80, 14 cm | 80, 8 cm | 80, 22 cm |
 | 25 walls | 25, 15 cm | 25, 14 cm | 25, 11 cm | 25, 22 cm | 25, 29 cm |
 | 25 mixed | 25, 19 cm | 25, 18 cm | 25, 15 cm | 25, 16 cm | 25, 28 cm |
 | 25 pillars | 25, 7 cm | 25, 16 cm | 25, 19 cm | 25, 19 cm | 25, 33 cm |
-| 25 hills | 25, 39 cm | 25, 31 cm | 25, 33 cm | 25, 34 cm | 24, 29 cm (gave up on one) |
+| 25 hills | 25, 39 cm | 25, 31 cm | 25, 33 cm | 25, 34 cm | 25, 29 cm |
 | 25 scatter | 25, 16 cm | 25, 12 cm | 25, 17 cm | 25, 15 cm | 25, 38 cm |
 
 With the map known:
@@ -1700,10 +1713,11 @@ With the map known:
 
 After lesson 5, and again after lessons 6 and 7, the network made all 410
 flights without a crash: 205 courses explored, and the same 205 with the map
-known. Lesson 4's crashed once, exploring among pillars. Two flights ended
-with the drone hovering where it was, having found no way that its camera
-could check first: the lesson-5 network on a course of pillars (113), and the
-PID on a course of hills (308). Exploring, the lesson-7 network takes
+known. Lesson 4's crashed once, exploring among pillars. No flight ended
+with the drone giving up. Two came close to it, and took far longer than
+any other: the lesson-5 network on a course of pillars (113, 34 s) and the
+PID on a course of hills (308, 24 s). What they did instead is under the
+table of the explorer's versions, below. Exploring, the lesson-7 network takes
 6.4 to 8.3 s a course where the PID takes 7.3 to
 9.0 s.
 
@@ -1744,6 +1758,7 @@ air:
 | 4. Mind your head: stay below space nobody has looked at | 0 of 205 | 0 | 22 cm |
 | The same, with today's flight controller (it feels the wind) and navigator | 0 of 205 | 0 | 28 cm |
 | 5. Never climb past space beside the drone that nobody has looked at | 0 of 205 | 1 | 22 cm |
+| 6. Before giving up: look from somewhere else, or go back the way it came | 0 of 205 | 0 | 22 cm |
 
 Version 1 also had a bug in its own scoring: a drone that was stuck in front
 of a wall counted as "arrived". Version 2 stopped the crashes but lost its way
@@ -1754,24 +1769,54 @@ found every way through, and then showed one more blind spot: it once passed
 Version 5 was added after the first audit. The drone is wider than one cube
 of the map, and rising, it looks ahead and down, never at what it is rising
 past. So it may only climb where every cube round it has been looked at.
-That rule costs one course in 205: on a course of hills (308) the drone
-stops in a hollow where it has to climb, one cube of air beside it has never
-been looked at, and it cannot look at that cube without going somewhere
-else. It hovers there. Versions 1 to 4 crossed that course. (The lesson-5
-network stops the same way on one course of pillars, 113. With the rule
-switched off, both cross their course again, and the lesson-7 network
-crashes again on the big-room course that the rule now gets it across.)
-Going somewhere else for a look, before giving up, would be the next rule.
+That rule cost one course in 205. On a course of hills (308) the drone flew
+down into a hollow a metre across, through a gap that the map, once it had
+seen the hills on both sides, called too narrow to fly back through. To get
+out it had to climb, and it may only climb into air it has looked at, with
+the air round it and the air above it. From inside a hollow that small the
+camera, which sees no higher than 20° above level, never gets that far up.
+So the drone gave up and hovered there. Versions 1 to 4 crossed that
+course. (The lesson-5 network stopped the same way on one course of
+pillars, 113, in a corner a metre and a half across. With rule 5 switched
+off, both crossed their course again, and the lesson-7 network crashed
+again on the big-room course that the rule gets it across.)
+
+Version 6 is what a person would do: step back for a better look. Before
+it gives up, the drone works out which unseen cubes are keeping it down and
+whether any spot it can reach has them in view. To see a cube half a metre
+higher than itself, the camera has to be a metre and a half away. On
+course 113 the far corner of the pocket is that far: the lesson-5 network
+flies there, turns round, sees the way up and crosses the course in 34 s.
+In the hollow of course 308 no spot is. Then the drone goes back the way it
+came, along its own track, which it knows is clear whatever the map says.
+The PID flies back out through the gap, looks round from where it was
+before, climbs there, and crosses the course in 24 s, never closer than
+32 cm to anything. Every other flight in these tables is the same as it was
+under version 5, to the last digit: the new rule only comes into it where
+the drone would otherwise have given up.
+
+The PID then explored 2,820 courses that nobody had looked at before: 300 of
+any kind and 300 of each of the five kinds (courses 1000 to 1299), 900 more
+of hills (2000 to 2899), and 120 of any kind in the big room. It arrived on
+2,815, did not crash, and gave up on 5. All five are courses of hills where
+the drone starts at the bottom of a hollow about a metre across. Version 6
+got it out of one hollow that was a little wider (course 1228: it looked
+from the far side and saw the way). In those five there is no far side to
+look from, and no way it came in by. See the limits, below.
 
 Some hand-built rooms, to see what it does when it gets hard (PID controller):
 
 | Room | What happened |
 | --- | --- |
-| A wall right across, no way through | Looked round, climbed for a better look twice, then gave up and hovered (26 s) |
+| A wall right across, no way through | Looked round, climbed for a better look, looked round again, then gave up and hovered (26 s) |
 | The same wall with a door at one side | Found the door: 7 s |
 | A window high in the wall (2.0 to 3.6 m up) | Climbed where it had looked, found the window: 15 s |
 | A 2 m wall with a gap over the top | Over the top: 15 s |
 | Empty room, goal 2.4 m higher than the start and almost straight above it | Climbed through space it had seen: 13 s |
+| Shut in a pen with walls 2 m tall, 2.75 by 2.5 m inside | Looked round, flew to the far side to look back at the air over the pen, climbed out: 30 s. (Version 5 gave up after 17 s.) |
+| The same pen with walls 2.5 m tall | To and fro three times, a little higher each time, and out over the top: 59 s |
+| The 2 m pen with a lid on it | Went for a look twice, saw the lid, gave up and hovered (17 s) |
+| A pen 2 m tall and only 2 by 2 m inside | Nowhere far enough back to look from: gave up and hovered (7 s) |
 
 **Limits.** These are worth knowing:
 
@@ -1780,6 +1825,17 @@ Some hand-built rooms, to see what it does when it gets hard (PID controller):
   level: how it does there is under [Fly it yourself](#fly-it-yourself).
 - The "mind your head" rule is a preference, not a guarantee. Where the only
   way on runs right under unseen space, the drone takes it.
+- A drone that starts at the bottom of a hollow less than about a metre and
+  a half across cannot get out of it, though the way out is straight up. The
+  camera cannot look up, nowhere in the hollow is far enough back to see the
+  air above it, and there is no way it came in by to go back along. It gives
+  up and hovers: on 5 of the 2,820 new courses above, all five of them among
+  the 1,200 courses of hills. The drone has a rangefinder on its back that
+  looks straight up, which the pilot with no map already climbs by. The
+  explorer does not use it yet.
+- Going for a look takes time: up to eight trips for one goal, each with a
+  full turn at the end of it. In a room with truly no way through, the drone
+  can spend that long before it gives up.
 - The map never forgets, so an obstacle that moved away would stay on it.
 - In strong wind it can be blown into something (see above).
 - The networks pass much closer to obstacles than the PID does. In still
@@ -2241,7 +2297,7 @@ explores (the mapper and the planner run too). Training draws nothing at all.
 
 ## Tests
 
-`pytest` runs 1185 checks (twenty to thirty-five minutes on a laptop, depending on
+`pytest` runs 1202 checks (twenty to thirty-five minutes on a laptop, depending on
 what else it is doing). Some of what they pin down:
 
 - Free fall matches the textbook; a tumbling drone conserves angular momentum.
@@ -2278,6 +2334,10 @@ what else it is doing). Some of what they pin down:
   really is, and noisy pictures do not make it fatter.
 - An exploring drone never moves the carrot into space it has not looked at.
   Faced with a wall with no way through, it gives up and hovers.
+- Shut in a pen 2 m tall, an exploring drone flies to the far side for a look
+  at the air over it and climbs out (without the rule it gives up); in a
+  taller pen it does so a flight at a time; with a lid on the pen it looks
+  and then gives up. On course 308 it goes back the way it came.
 - A 4 m/s wind that starts all at once: the controller feels it, leans in, and
   is blown less than 45 cm off, back within 4 cm in a few seconds. A
   controller that cannot feel it is blown 60 cm off, and over the next four
@@ -2583,6 +2643,49 @@ The same reviewer found that the check on `train.py`'s options would have
 started a whole training run, and never finished, had an option ever been
 let through. It now asks for the shortest run there is.
 
+Checks added with the explorer's sixth rule (look from somewhere else, or go
+back the way it came, before giving up):
+
+- Shut in a pen with walls 2 m tall, the drone flies to the far side, looks
+  back at the air over the pen and climbs out. With the rule switched off,
+  the same drone gives up inside it. In a pen 2.5 m tall it gets out a
+  flight at a time, and passes over the wall more than 3 m up.
+- With a lid on the pen it goes for a look, at most three times, and then
+  gives up and hovers inside. In a pen too narrow to look across it gives
+  up. (Both are what it should do. The second is the limit described under
+  [Exploring](#exploring).)
+- On course 308 the drone goes back the way it came, through cubes its map
+  calls too close to something, and arrives, never closer than 20 cm to
+  anything.
+- What the camera would see from a spot is worked out as the camera sees:
+  nothing higher than 20° above level, nothing further than 5 m, nothing
+  behind a cube it knows to be solid. Of the spots that see most, it takes
+  the nearest, and never one within half a metre of where it has already
+  looked round.
+- In a big room it chooses among spots on every level it can reach. (The
+  first version took every 21st of them, which in that room were all on the
+  lowest level, too low to see anything from. Timing the rule in the big
+  room found it.)
+- The cubes that keep it down are the ones it would rise into, the ones
+  beside them and the ones above them, and nothing else: a cube it has not
+  looked at but can fly into level is not one of them.
+- The way back is its own track, in order, to the last place it was that
+  the map no longer lets it plan a way to. A track that never left the part
+  of the room it can still get about in leads nowhere, and so does asking
+  after a search that found its way.
+- At the place it went to look from, it stops and turns right round before
+  anything else. After that it tries getting nearer the goal, then climbing.
+  On its way back along its track it takes a way to the goal if one turns
+  up, and nothing less.
+- The track starts again with each goal, and when the drone is put
+  somewhere else.
+- A search that finds no way says which cubes it could get to. One that
+  finds its way says nothing, and outside the room is never one of them.
+
+Each part of the rule was then taken out or changed, 46 times in all, to
+see that a check fails without it. Three did not at first: checks were
+added until they did.
+
 The game in the browser (`tests/test_web.py`; no browser is run, but the
 game is loaded the way the page loads it):
 
@@ -2715,7 +2818,12 @@ What could come next (there is no fixed schedule):
    to be checked on every other test first: so far only hovering has been
    flown blind.
 8. **Moving obstacles**, and a mapper that can forget.
-9. **A graphics card for the window's picture.** In the window every pixel is
+9. **An explorer that can look up.** Starting at the bottom of a hollow about
+   a metre across, the exploring drone gives up, because its camera cannot
+   see the air above it (5 of 1,200 courses of hills). The rangefinder on its
+   back can. Rising straight up for as long as that rangefinder reads clear
+   air, the way the pilot with no map already does, would get it out.
+10. **A graphics card for the window's picture.** In the window every pixel is
    worked out by the processor, in Python. That is why each face of the drone
    is one flat colour, why shadows only ever fall straight down, and why the
    window is no bigger. The [browser version](#play-it-in-your-browser)
