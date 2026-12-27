@@ -608,6 +608,10 @@ The rules that fixed it:
 - **Mind your head.** The top of a doorway can sit just above the camera's
   view while the space under it counts as seen. So the planner never climbs
   right up against unseen space, and prefers to fly a cube or two below it.
+- **Mind your sides.** The drone is wider than one cube of the map, and while
+  it rises the camera looks ahead and down, never at what it is rising past.
+  So it climbs into a cube only if all eight cubes round that one, on the
+  same level, have been looked at.
 - **No way through? Look round.** The drone flies as near to the goal as it
   can, then turns on the spot to look at everything.
 - **Still no way? Go up.** From higher up, the camera sees higher. It climbs
@@ -1255,7 +1259,7 @@ anything away:
 | Turns its nose where it is told | no | no | no | yes | yes | yes | yes | yes |
 | Unknown courses explored, of 20 | cannot | cannot | cannot | 20 | 20 | 20 | 20 | 20 |
 | Lands on a charging station when told, of 30 | not tried | not tried | not tried | not tried | not tried | 0 | 30 | 30 |
-| Places visited in five working days, charging by itself | | | | | | 147 | **386** | 365 |
+| Places visited in five working days, charging by itself | | | | | | 148 | **384** | 365 |
 
 Lesson 7's network is the one supplied, because it can do everything: hover
 within a centimetre or two, hold against wind, turn where it is told, follow
@@ -1611,13 +1615,16 @@ then 20 with `--terrain everything`, then 20 with `--explore`):
 | | PID controller | 40 / 40 | 0 | 8.9 s | 12.7 m | 24 cm |
 | 20 of `everything`, map known | Network after lesson 7 | 20 / 20 | 0 | 9.2 s | 13.5 m | 15 cm |
 | | PID controller | 20 / 20 | 0 | 9.6 s | 13.5 m | 31 cm |
-| 20 of the five kinds, exploring | Network after lesson 7 | 19 / 20 | 1 | 12.5 s | 11.5 m | hit something |
-| | PID controller | 20 / 20 | 0 | 14.8 s | 14.2 m flown | 15 cm |
+| 20 of the five kinds, exploring | Network after lesson 7 | 20 / 20 | 0 | 13.1 s | 14.3 m flown | 25 cm |
+| | PID controller | 20 / 20 | 0 | 14.6 s | 13.9 m flown | 29 cm |
 
-The network crashed on mission 502 (pillars) with the map known and on
-mission 514 (hills) while exploring. Neither crash has been looked into. It
-cuts its corners as closely here as it does in the small room, and here the
-paths are more than twice as long.
+The network crashed on mission 502 (pillars) with the map known, and that
+crash has not been looked into. It cuts its corners as closely here as it
+does in the small room, and here the paths are more than twice as long.
+(Exploring, it used to crash on mission 514, among hills. Since the
+explorer was made more careful about climbing, after the first audit, it
+crosses that course, and with that one rule switched off again it crashes
+there again: see [Exploring](#exploring).)
 
 ### Exploring
 
@@ -1628,16 +1635,18 @@ comparison, the same courses flown with the map known in advance:
 
 | Courses | Arrived | Crashes | Gave up | Time (map known) | Time (exploring) | Closest (map known) | Closest (exploring) | Plans per course |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| 80 of any kind | 80 / 80 | 0 | 0 | 5.2 s | 7.6 s | 25 cm | 29 cm | 3.1 |
-| 25 walls | 25 / 25 | 0 | 0 | 6.1 s | 8.9 s | 24 cm | 29 cm | 6.2 |
-| 25 mixed | 25 / 25 | 0 | 0 | 5.3 s | 8.3 s | 27 cm | 28 cm | 3.6 |
-| 25 pillars | 25 / 25 | 0 | 0 | 5.1 s | 7.2 s | 34 cm | 32 cm | 2.4 |
-| 25 hills | 25 / 25 | 0 | 0 | 4.7 s | 7.1 s | 49 cm | 32 cm | 2.6 |
-| 25 scatter | 25 / 25 | 0 | 0 | 4.8 s | 7.1 s | 39 cm | 37 cm | 1.3 |
+| 80 of any kind | 80 / 80 | 0 | 0 | 5.2 s | 7.7 s | 25 cm | 22 cm | 3.1 |
+| 25 walls | 25 / 25 | 0 | 0 | 6.1 s | 9.0 s | 24 cm | 29 cm | 6.2 |
+| 25 mixed | 25 / 25 | 0 | 0 | 5.3 s | 8.1 s | 27 cm | 28 cm | 3.6 |
+| 25 pillars | 25 / 25 | 0 | 0 | 5.1 s | 7.3 s | 34 cm | 33 cm | 2.4 |
+| 25 hills | 24 / 25 | 0 | 1 | 4.7 s | 7.3 s | 49 cm | 29 cm | 2.2 |
+| 25 scatter | 25 / 25 | 0 | 0 | 4.8 s | 7.3 s | 39 cm | 38 cm | 1.3 |
 
 Exploring takes about half as long again, because the drone flies more slowly
-and has to stop and look. It kept as far from the obstacles as the drone that
-knew the course.
+and has to stop and look. It kept about as far from the obstacles as the drone
+that knew the course. On one course of hills (308) it found no way that its
+camera could check first, and stopped to hover where it was: more about that
+under the table of the explorer's versions, below.
 
 **The network exploring.** From lesson 4 on the network can point its camera
 where the explorer asks, so it can fly these too
@@ -1646,16 +1655,16 @@ and with `--wind 4`):
 
 | Pilot | Air | Arrived | Crashes | Gave up | Time | Closest it came to anything | Error at the goal | Plans per course |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Network after lesson 4 | still | 20 / 20 | 0 | 0 | 7.3 s | 14 cm | 5.0 cm | 3.1 |
-| Network after lesson 5 | still | 20 / 20 | 0 | 0 | 6.9 s | 6 cm | 6.0 cm | 2.7 |
-| Network after lesson 6 | still | 20 / 20 | 0 | 0 | 7.0 s | 23 cm | 5.6 cm | 2.8 |
-| Network after lesson 7 | still | 20 / 20 | 0 | 0 | 7.0 s | 22 cm | 5.8 cm | 3.2 |
-| PID controller | still | 20 / 20 | 0 | 0 | 7.6 s | 32 cm | 2.4 cm | 3.1 |
-| Network after lesson 4 | 4 m/s wind | 20 / 20 | 0 | 0 | 10.2 s | 10 cm | 14.0 cm | 2.6 |
-| Network after lesson 5 | 4 m/s wind | 20 / 20 | 0 | 0 | 10.6 s | 13 cm | 13.1 cm | 3.1 |
-| Network after lesson 6 | 4 m/s wind | 20 / 20 | 0 | 0 | 11.8 s | 9 cm | 12.6 cm | 3.0 |
-| Network after lesson 7 | 4 m/s wind | 20 / 20 | 0 | 0 | 9.1 s | 10 cm | 13.9 cm | 2.9 |
-| PID controller | 4 m/s wind | 20 / 20 | 0 | 0 | 10.9 s | 20 cm | 11.6 cm | 2.7 |
+| Network after lesson 4 | still | 20 / 20 | 0 | 0 | 7.5 s | 18 cm | 4.8 cm | 3.1 |
+| Network after lesson 5 | still | 20 / 20 | 0 | 0 | 7.4 s | 22 cm | 5.8 cm | 3.0 |
+| Network after lesson 6 | still | 20 / 20 | 0 | 0 | 7.1 s | 5 cm | 5.1 cm | 2.6 |
+| Network after lesson 7 | still | 20 / 20 | 0 | 0 | 7.2 s | 7 cm | 5.4 cm | 3.0 |
+| PID controller | still | 20 / 20 | 0 | 0 | 7.7 s | 33 cm | 2.4 cm | 3.1 |
+| Network after lesson 4 | 4 m/s wind | 19 / 20 | 1 | 0 | 9.9 s | hit something | 11.7 cm | 2.4 |
+| Network after lesson 5 | 4 m/s wind | 20 / 20 | 0 | 0 | 10.5 s | 10 cm | 11.4 cm | 2.4 |
+| Network after lesson 6 | 4 m/s wind | 20 / 20 | 0 | 0 | 11.0 s | 9 cm | 10.6 cm | 2.5 |
+| Network after lesson 7 | 4 m/s wind | 20 / 20 | 0 | 0 | 9.1 s | 10 cm | 12.6 cm | 2.5 |
+| PID controller | 4 m/s wind | 20 / 20 | 0 | 0 | 11.2 s | 6 cm | 13.1 cm | 2.5 |
 
 This is the whole project working together: a neural network turning sensor
 readings into four throttles, a map it builds from its own camera, and a
@@ -1671,12 +1680,12 @@ Exploring:
 
 | Courses | Lesson 4 | Lesson 5 | Lesson 6 | Lesson 7 | PID |
 | --- | --- | --- | --- | --- | --- |
-| 80 of any kind | 79, one crash | 80, 14 cm | 80, 15 cm | 80, 17 cm | 80, 29 cm |
-| 25 walls | 25, 11 cm | 25, 17 cm | 25, 12 cm | 25, 14 cm | 25, 29 cm |
-| 25 mixed | 25, 19 cm | 25, 22 cm | 25, 10 cm | 25, 25 cm | 25, 28 cm |
-| 25 pillars | 25, 7 cm | 25, 12 cm | 25, 8 cm | 25, 6 cm | 25, 32 cm |
-| 25 hills | 25, 38 cm | 25, 32 cm | 25, 28 cm | 25, 25 cm | 25, 32 cm |
-| 25 scatter | 25, 15 cm | 25, 10 cm | 25, 10 cm | 25, 10 cm | 25, 37 cm |
+| 80 of any kind | 79, one crash | 79, 10 cm (gave up on one) | 80, 14 cm | 80, 8 cm | 80, 22 cm |
+| 25 walls | 25, 15 cm | 25, 14 cm | 25, 11 cm | 25, 22 cm | 25, 29 cm |
+| 25 mixed | 25, 19 cm | 25, 18 cm | 25, 15 cm | 25, 16 cm | 25, 28 cm |
+| 25 pillars | 25, 7 cm | 25, 16 cm | 25, 19 cm | 25, 19 cm | 25, 33 cm |
+| 25 hills | 25, 39 cm | 25, 31 cm | 25, 33 cm | 25, 34 cm | 24, 29 cm (gave up on one) |
+| 25 scatter | 25, 16 cm | 25, 12 cm | 25, 17 cm | 25, 15 cm | 25, 38 cm |
 
 With the map known:
 
@@ -1691,34 +1700,37 @@ With the map known:
 
 After lesson 5, and again after lessons 6 and 7, the network made all 410
 flights without a crash: 205 courses explored, and the same 205 with the map
-known. Lesson 4's crashed once, exploring among pillars. Exploring, the
-lesson-7 network takes 6.3 to 7.9 s a course where the PID takes 7.1 to
-8.9 s.
+known. Lesson 4's crashed once, exploring among pillars. Two flights ended
+with the drone hovering where it was, having found no way that its camera
+could check first: the lesson-5 network on a course of pillars (113), and the
+PID on a course of hills (308). Exploring, the lesson-7 network takes
+6.4 to 8.3 s a course where the PID takes 7.3 to
+9.0 s.
 
 No network keeps its distance the way the PID does. The PID is never closer
-than 24 cm to anything. The lesson-5 network came within 3 cm, the lesson-6
+than 22 cm to anything. The lesson-5 network came within 3 cm, the lesson-6
 network within 6 cm and the lesson-7 network within 5 cm. They come closest
 with the map known, when they fly faster (1.3 to 1.5 m/s against 1.0 m/s). The planner leaves 25 cm of
 clear air round the drone, and the networks stray from the planned line by up
 to 34 cm (lesson 5) and 40 cm (lesson 4), measured on seven of the courses.
 
 **Exploring in wind is not safe yet.** On the full 205 courses in a 4 m/s
-wind, the PID arrived on 204 and crashed once (among hills), and its closest
-calls were 2 cm and 8 cm, both on courses of walls. The lesson-5 network also
-arrived on 204. It did not crash. The one it missed is the same course as on
-the known path: it reached the goal and the wind kept it roughly 25 to 50 cm away.
-On three others it passed within 1, 2 and 3 cm of something. The lesson-6
-network arrived on 203. It crashed once, on the course of walls where lesson
-5's had passed 1 cm clear, and one course of hills it did not finish in time.
-Its next closest call was 6 cm. The lesson-7 network arrived on 204. It
-passed that course of walls 3 cm clear and crashed on a mixed course instead;
-its next closest call was 7 cm. Twenty courses were not enough to show any of
-that. The explorer's rules keep it out of space it has not looked at. They
-leave no extra room for being blown about.
+wind, the PID arrived on 204 and crashed once (among hills). On a course of
+walls it passed 1 cm from something; nothing else came closer than 16 cm.
+The lesson-5 network arrived on 203. It did not crash: two courses, one of
+hills and one mixed, it did not finish in time, and on three others it
+passed within 3, 3 and 4 cm of something. The lesson-6 network arrived on
+204. It crashed once, on a course of walls, and passed within 1 cm and 3 cm
+of something on two others. The lesson-7 network arrived on all 205. It
+did not crash, but on a mixed course it passed less than half a centimetre
+from something, and on a course of walls 2 cm. On the twenty courses of
+the table above, the lesson-4 network crashed once and the PID passed 6 cm
+from a wall. The explorer's rules keep it out of space it has not looked
+at. They leave no extra room for being blown about.
 
-All three networks did better exploring in wind (no crash, one and one) than
+All three networks did better exploring in wind (no crash, one and none) than
 on a known path in the same wind (three, four and three). Exploring, they fly at 0.6 to
-0.9 m/s. On a known path they fly at 0.9 to 1.1 m/s. (The lesson-4 network has
+0.8 m/s. On a known path they fly at 0.9 to 1.1 m/s. (The lesson-4 network has
 only flown the 20-course set in wind.)
 
 How the explorer got to where it is, on the same 180 to 205 courses in still
@@ -1731,6 +1743,7 @@ air:
 | 3. Map surfaces where they were measured, not by whole cubes | 0 of 205 | 0 | 1 cm |
 | 4. Mind your head: stay below space nobody has looked at | 0 of 205 | 0 | 22 cm |
 | The same, with today's flight controller (it feels the wind) and navigator | 0 of 205 | 0 | 28 cm |
+| 5. Never climb past space beside the drone that nobody has looked at | 0 of 205 | 1 | 22 cm |
 
 Version 1 also had a bug in its own scoring: a drone that was stuck in front
 of a wall counted as "arrived". Version 2 stopped the crashes but lost its way
@@ -1738,6 +1751,17 @@ of a wall counted as "arrived". Version 2 stopped the crashes but lost its way
 25 cm fatter than it was, which closed real gaps. Version 3 fixed the map and
 found every way through, and then showed one more blind spot: it once passed
 1 cm under the top of a doorway that had been just above the camera's view.
+Version 5 was added after the first audit. The drone is wider than one cube
+of the map, and rising, it looks ahead and down, never at what it is rising
+past. So it may only climb where every cube round it has been looked at.
+That rule costs one course in 205: on a course of hills (308) the drone
+stops in a hollow where it has to climb, one cube of air beside it has never
+been looked at, and it cannot look at that cube without going somewhere
+else. It hovers there. Versions 1 to 4 crossed that course. (The lesson-5
+network stops the same way on one course of pillars, 113. With the rule
+switched off, both cross their course again, and the lesson-7 network
+crashes again on the big-room course that the rule now gets it across.)
+Going somewhere else for a look, before giving up, would be the next rule.
 
 Some hand-built rooms, to see what it does when it gets hard (PID controller):
 
@@ -1760,9 +1784,10 @@ Some hand-built rooms, to see what it does when it gets hard (PID controller):
 - In strong wind it can be blown into something (see above).
 - The networks pass much closer to obstacles than the PID does. In still
   air, lesson 4's crashed once in 205 unknown courses. Lesson 5's, 6's and
-  7's did not, and their closest calls while exploring were 10 cm, 8 cm and
-  6 cm. In a 4 m/s wind lesson 5's passed 1 cm from a wall, lesson 6's hit
-  it, and lesson 7's passed it 3 cm clear and hit something on another course.
+  7's did not, and their closest calls while exploring were 10 cm, 11 cm and
+  8 cm (on the twenty courses of the first table, 22 cm, 5 cm and 7 cm). In a 4 m/s wind lesson 5's passed 3 cm from something
+  twice, lesson 6's hit a wall, and lesson 7's passed less than half a
+  centimetre from something without touching it.
 
 ### Fully aware, or its own map
 
@@ -1859,26 +1884,28 @@ trip to the station about once a minute. Five days, on courses 7 to 11:
 
 | Pilot | Air | Days that ended in a crash | Places visited | Trips to the station that ended with a full battery | Landings given up and begun again | Lowest the battery got | A stop takes | Touchdown | Off the middle of the station |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| Network after lesson 6 | still | 0 of 5 | 147 | 4 of 6 | 57 | 13% | 130 s | 0.15 m/s | 5.9 cm |
-| Network after lesson 7 | still | 0 of 5 | 386 | 20 of 20 | 0 | 22% | 9.0 s | 0.14 m/s | 6.1 cm |
+| Network after lesson 6 | still | 1 of 5: the battery ran flat | 148 | 4 of 6 | 45 | 0% | 130 s | 0.59 m/s | 5.8 cm |
+| Network after lesson 7 | still | 0 of 5 | 384 | 20 of 20 | 0 | 22% | 9.2 s | 0.14 m/s | 6.3 cm |
 | PID controller | still | 0 of 5 | 365 | 20 of 20 | 0 | 21% | 9.2 s | 0.56 m/s | 8.7 cm |
-| Network after lesson 6 | 4 m/s wind | 5 of 5: the battery ran flat | 68 | 0 of 5 | 4 | 0% | | | |
-| Network after lesson 7 | 4 m/s wind | 2 of 5 | 234 | 12 of 13 | 0 | 14% | 10.5 s | 0.15 m/s | 11.7 cm |
-| PID controller | 4 m/s wind | 1 of 5 | 275 | 17 of 17 | 0 | 18% | 10.5 s | 0.58 m/s | 8.0 cm |
+| Network after lesson 6 | 4 m/s wind | 5 of 5: the battery ran flat | 67 | 0 of 5 | 4 | 0% | | | |
+| Network after lesson 7 | 4 m/s wind | 2 of 5 | 231 | 12 of 13 | 0 | 14% | 9.9 s | 0.14 m/s | 10.4 cm |
+| PID controller | 4 m/s wind | 1 of 5 | 273 | 17 of 17 | 0 | 18% | 10.7 s | 0.57 m/s | 8.1 cm |
 
 In still air the network keeps itself going for as long as it is left to:
 twenty trips to the station, twenty full batteries, never below 22%, and a
 stop costs it nine seconds, five of them charging. It gets round more places
-than the PID in the same time (386 against 365), because it flies a path
+than the PID in the same time (384 against 365), because it flies a path
 faster, and for the same reason it passes closer to things (10 cm at the
 nearest, against the PID's 23 cm).
 
 Lesson 6's network shows what the lesson was for. It gets to the station,
 and then scrapes about on it: a landing is given up after 15 s without a
-charge and begun again, 57 times in five days. Four of its six trips did end
-with a full battery, when its feet happened to stay down for long enough; a
-stop took over two minutes on average, so it visited 147 places where
-lesson 7's visited 386. In a wind it never charged at all, and every day
+charge and begun again, 45 times in five days. Four of its six trips did end
+with a full battery, when its feet happened to stay down for long enough. On
+one day they never did: the battery went flat after a minute and a half, and
+the drone fell (the 0.59 m/s in the table is mostly that fall). A stop took
+over two minutes on average, so it visited 148 places where lesson 7's
+visited 384. In a wind it never charged at all, and every day
 ended with a flat battery and a fall, after a minute and a half.
 
 **In a 4 m/s wind the network is not safe on a working day**, for the reason
@@ -2516,6 +2543,25 @@ from a player:
   the room used to be looked at, a few hundred times for each new pad. In
   a room built as full as it can be, with over four hundred boxes, the game
   stood still at every delivery: 0.44 s on this laptop, and now 0.11 s.)
+- The tables under [Results](#results) were measured again, on the finished
+  code, for the supplied network and the PID. Most came out as printed, to
+  the last figure: hovering (in still air, in wind, thrown in hard, on a
+  battery 60% full, with perfect sensors), knocks, turns, the path
+  missions in both rooms and in wind, the PID on the 205 courses with the
+  map known, the landing test, the PID's working days in still air, the
+  hand-built rooms and the three sensors-only trials. Not measured again:
+  the earlier lessons' networks outside the exploring tables and the
+  landing test, the networks on the 205 courses with the map known, the
+  other battery levels, the whole-battery flight, and the `--blind` and
+  5%-battery rows. Two things had moved, and are now as measured. The
+  tables under [Exploring](#exploring) had not been measured since the
+  first audit made the explorer more careful about climbing: that rule
+  costs the PID one course of hills in 205 and the lesson-5 network one
+  course of pillars (each stops and hovers), and it saves the network a
+  crash in the big room. And the working days had moved a little when the
+  drone's legs were taught to stand on the tops of things: the supplied
+  network visits 384 places in five days, not 386, and lesson 6's network,
+  which cannot land, now loses one of its five days to a flat battery.
 
 Each of this round's fixes was then taken out again, one at a time, 31
 times in all, to see that a check fails without it. Two checks did not,
@@ -2641,10 +2687,11 @@ What could come next (there is no fixed schedule):
    working days in that wind. The lessons practise hovering in wind, never
    following a path in it.
 4. **Exploring in wind.** The PID controller crashed once in 205 unknown
-   courses in a 4 m/s wind. The lesson-5 network did not crash, but it passed
-   within 1 to 3 cm of something three times, and the lesson-6 network hit
-   one of those three. The explorer's rules keep it out of space it has not
-   looked at; they do not yet leave room for being blown about.
+   courses in a 4 m/s wind. The lesson-5 and lesson-7 networks did not crash,
+   but each passed within 3 cm of something, lesson 7's within half a
+   centimetre, and the lesson-6 network hit a wall. The explorer's rules keep
+   it out of space it has not looked at; they do not yet leave room for
+   being blown about.
 5. **The last half-centimetre.** Lesson 3, which never had to turn, hovered
    0.9 cm from its target. Lessons 5 to 7 hover 1.4 to 1.6 cm from it, and in
    a few episodes still turn slowly when nobody has asked them to. A cost for
