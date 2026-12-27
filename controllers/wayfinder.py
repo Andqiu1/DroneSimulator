@@ -779,7 +779,10 @@ class Wayfinder:
             sideways = (0.0, 0.0)
         final = False  # the last of it, straight down on to the pad
         over_it = off <= self.ON_TARGET + 0.08 * height
-        level = over_it and (s.below > 0.8 or memory.level_under(here, self.drop + s.below, self.body))
+        # (Level under the whole drone, and never less than one of the sketch's cubes to each side. In a room
+        # made smaller the drone is a third of a cube across: asked about its own width only, the sketch
+        # could not show an edge until the drone was past it, with a foot over the drop.)
+        level = over_it and (s.below > 0.8 or memory.level_under(here, self.drop + s.below, max(self.body, memory.CELL)))
         if not (over_it and not level and s.below < 0.4):
             self._edge_since = None
         # The last hand's breadth is a commitment. Down there the pointer swings a long way for a

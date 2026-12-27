@@ -133,6 +133,18 @@ class Game:
         self.cell = 0.25 * scale  # m: the planner's cubes
         self.margin = 0.5 if scale == 1.0 else 0.375 * scale  # m: how far the planner keeps from everything
         self.easy_speed = EASY_SPEED if scale == 1.0 else FAR_SPEED  # m/s at a held key, flown the EASY way
+        # Where a pad may go. The pad is life size in every room, but the room round it is not: the huge room's
+        # course is four times larger than life, and the autopilots that feel or map their way keep four times
+        # as far from things there. A pad as close to a wall as the small rooms allow would be closer than they
+        # will go (they hung about beside it, or came down on the edge of whatever stood next to it). So these
+        # lengths grow with the room.
+        self.pad_clear = scale * (PAD_RADIUS + 0.45)  # m from a pad's middle to anything on, or low over, its floor
+        self.pad_edge = scale * (PAD_RADIUS + 0.4)  # ...to a wall of the room
+        self.pad_inset = scale * (PAD_RADIUS + 0.1)  # ...to the edge of the roof it is on (the whole pad, and a little)
+        self.pad_apart = scale * (2 * PAD_RADIUS + 0.5)  # ...to the middle of the charging station
+        self.headroom = scale * HEADROOM  # m of clear air a pad needs above it
+        self.low_over = scale * 1.6  # m: something whose underside is lower than this is "low over" the floor
+        self.short_hop = scale * 1.2  # m: the least a new pad is from the old one, in a room too full for better
         self.climb_rate = CLIMB_RATE if scale == 1.0 else FAR_CLIMB  # m/s, up and down
         self.sport_lean = SPORT_LEAN if scale == 1.0 else FAR_LEAN  # rad: the lean at a held key, flown the SPORT way
         if drain is None:  # how many times faster than a real battery this one runs down
@@ -697,22 +709,23 @@ class Game:
 
     def roofs(self) -> list[tuple[float, float, float, float, float]]:
         """The flat tops big enough for a pad: ``(xmin, ymin, xmax, ymax, height)`` of where its middle may go."""
-        inset = PAD_RADIUS + 0.1  # the whole pad on the roof, with a little to spare
-        edge = PAD_RADIUS + 0.4  # ...and as far from the walls of the room as a pad on the floor is
+        inset = self.pad_inset  # the whole pad on the roof, with a little to spare
+        edge = self.pad_edge  # ...and as far from the walls of the room as a pad on the floor is
         width, depth, ceiling = self.env.world.size
         sites = []
         for x0, y0, _, x1, y1, z1 in self.env.world.obstacles.tolist():
             x0, x1 = max(x0 + inset, edge), min(x1 - inset, width - edge)
             y0, y1 = max(y0 + inset, edge), min(y1 - inset, depth - edge)
-            if x0 <= x1 and y0 <= y1 and 0.2 <= z1 <= ceiling - HEADROOM:
+            if x0 <= x1 and y0 <= y1 and 0.2 <= z1 <= ceiling - self.headroom:
                 sites.append((x0, y0, x1, y1, z1))
         return sites
 
-    def _open_above(self, x: float, y: float, top: float, clear: float = PAD_RADIUS + 0.45) -> bool:
+    def _open_above(self, x: float, y: float, top: float, clear: float | None = None) -> bool:
         """Is the air over a pad at this height clear: nothing beside it or over it that stands higher?"""
+        clear = self.pad_clear if clear is None else clear
         for x0, y0, z0, x1, y1, z1 in self.env.world.obstacles.tolist():
             beside = math.hypot(max(x0 - x, 0.0, x - x1), max(y0 - y, 0.0, y - y1)) < clear
-            if beside and z1 > top + 0.02 and z0 < top + HEADROOM:
+            if beside and z1 > top + 0.02 and z0 < top + self.headroom:
                 return False
         return True
 
@@ -720,7 +733,7 @@ class Game:
         """A place for a pad on clear floor, a decent flight away from the drone."""
         world, rng = self.env.world, self.rng
         width, depth, _ = world.size
-        edge = PAD_RADIUS + 0.4
+        edge = self.pad_edge
         spot = (width / 2, depth / 2)
         for attempt in range(600):
             far_enough = self.scale * (2.5 if attempt < 300 else 1.2)  # a crowded room: settle for a shorter hop
@@ -739,7 +752,7 @@ class Game:
             # (Not to where the first drone stood, if that is closer to something than a pad may be.)
             been = [
                 site for site in self._sites
-                if math.hypot(site[0] - self.home[0], site[1] - self.home[1]) >= 1.2
+                if math.hypot(site[0] - self.home[0], site[1] - self.home[1]) >= self.short_hop
                 and self._off_the_charger(*site) and not self._blocked(*site)
             ]  # fmt: skip
             if been and not self._building:
@@ -756,7 +769,7 @@ class Game:
                 for _ in range(200):
                     x, y = rng.uniform(edge, width - edge), rng.uniform(edge, depth - edge)
                     if (
-                        math.hypot(x - self.home[0], y - self.home[1]) >= 1.2
+                        math.hypot(x - self.home[0], y - self.home[1]) >= self.short_hop
                         and (not self._blocked(x, y, tall_only=True) or (anything and not self._holds_a_pad(x, y, False)))
                         and self._off_the_charger(x, y)
                     ):
@@ -774,7 +787,7 @@ class Game:
             # built as full as it can be). The pad goes under somewhere the planner can already get to.
             for x, y in self._within_reach(rng):
                 if (
-                    math.hypot(x - self.home[0], y - self.home[1]) >= 1.2
+                    math.hypot(x - self.home[0], y - self.home[1]) >= self.short_hop
                     and edge <= x <= width - edge and edge <= y <= depth - edge
                     and self._off_the_charger(x, y) and not self._holds_a_pad(x, y, False)
                 ):  # fmt: skip
@@ -793,8 +806,8 @@ class Game:
         world = self.env.world
         rng = np.random.default_rng([int(self.course), 77])
         width, depth, _ = world.size
-        edge = PAD_RADIUS + 0.4
-        apart = 2 * PAD_RADIUS + 0.5  # m between the middle of the station and the middle of a pad
+        edge = self.pad_edge
+        apart = self.pad_apart  # m between the middle of the station and the middle of a pad
 
         def free(x: float, y: float, levelling: bool, anything: bool, with_a_way: bool) -> bool:
             return (
@@ -856,11 +869,12 @@ class Game:
     def _off_the_charger(self, x: float, y: float) -> bool:
         """Is this spot far enough from the charging station for a pad?"""
         spot = self.charger
-        return spot is None or math.hypot(x - spot[0], y - spot[1]) >= 2 * PAD_RADIUS + 0.5
+        return spot is None or math.hypot(x - spot[0], y - spot[1]) >= self.pad_apart
 
     def _level(self, spot: tuple[float, float]) -> None:
         """Clear away whatever stands on, or low over, this bit of floor."""
-        self._put_back([box for box in self.env.world.obstacles.tolist() if not self._over(spot[0], spot[1], box)])
+        clear, low = self.pad_clear, self.low_over
+        self._put_back([box for box in self.env.world.obstacles.tolist() if not self._over(spot[0], spot[1], box, clear, low)])
 
     def _put_back(self, boxes: list) -> None:
         """Make the room's obstacles these ones (the ones that stood before a site was levelled, say)."""
@@ -877,14 +891,18 @@ class Game:
         """
         pads = [(self.home, self.home_height)] + ([(self.pad, self.pad_height)] if next_pad else [])
         for box in self.env.world.obstacles.tolist():
-            if self._over(x, y, box):
+            if self._over(x, y, box, self.pad_clear, self.low_over):
                 for (px, py), height in pads:
                     if height > 0.0 and box[0] <= px <= box[3] and box[1] <= py <= box[4] and abs(box[5] - height) < 0.05:
                         return True
         return False
 
-    def _blocked(self, x: float, y: float, clear: float = PAD_RADIUS + 0.45, tall_only: bool = False) -> bool:
-        """Is there an obstacle on, or low over, this bit of floor? (``tall_only``: ignore low ground.)"""
+    def _blocked(self, x: float, y: float, clear: float | None = None, tall_only: bool = False) -> bool:
+        """Is there an obstacle on, or low over, this bit of floor? (``tall_only``: ignore low ground.)
+
+        ``clear``: how far (m) from the spot counts. Left out: as far as a pad has to keep, in this room.
+        """
+        clear = self.pad_clear if clear is None else clear
         boxes = self.env.world.obstacles
         if len(boxes) == 0:
             return False
@@ -896,14 +914,15 @@ class Game:
             (boxes[:, 0] - x < reach) & (x - boxes[:, 3] < reach) & (boxes[:, 1] - y < reach) & (y - boxes[:, 4] < reach)
         )  # fmt: skip
         for box in boxes[near].tolist():
-            if self._over(x, y, box, clear) and not (tall_only and box[5] <= 0.5 * self.env.world.size[2]):
+            if self._over(x, y, box, clear, self.low_over) and not (tall_only and box[5] <= 0.5 * self.env.world.size[2]):
                 return True
         return False
 
     @staticmethod
-    def _over(x: float, y: float, box, clear: float = PAD_RADIUS + 0.45) -> bool:
+    def _over(x: float, y: float, box, clear: float = PAD_RADIUS + 0.45, low: float = 1.6) -> bool:
+        """Is this box on, or low over, the floor within ``clear`` of a spot? (The lengths are a life-size room's unless given.)"""
         x0, y0, z0, x1, y1, _ = box
-        return math.hypot(max(x0 - x, 0.0, x - x1), max(y0 - y, 0.0, y - y1)) < clear and z0 < 1.6
+        return math.hypot(max(x0 - x, 0.0, x - x1), max(y0 - y, 0.0, y - y1)) < clear and z0 < low
 
 
 def _fraction(value: float) -> float:
@@ -972,7 +991,8 @@ class AutoPilot:
     LOW = 0.3  # go and charge when the battery is below this
     LOW_FEELING = 0.5  # ...and sooner than that when it has to feel its way there: that takes longer
     CRUISE = 0.9  # m: the path ends this high above the middle of the pad
-    CLEAR = 0.25  # m: its feet this far above whatever it took off from, it sets off along the path
+    CLEAR = 0.25  # m: its feet this far above whatever it took off from, it sets off along the path (more in a larger room)
+    ARRIVE = 0.15  # m: this near the end of the path it is over the pad, and comes down (more where it is flown faster)
     REACH = 1.5  # m: carrot this far away (or more) = stick fully forward
     LOOKAHEAD = 1.2  # m: how far ahead of the drone the carrot runs
     # Kept to its sensors it flies more carefully: it has to see things before it reaches them.
@@ -988,6 +1008,7 @@ class AutoPilot:
         self.follower: PathFollower | None = None
         self.navigator: Navigator | None = None  # OWN_MAP: plans on the map the camera has built, and looks after it
         self.landing = False  # over the pad and coming down
+        self._lifting = False  # taking off: straight up until it is clear of what it stood on
         self.to_charger = False  # on its way to the charging station (or standing on it)
         self._minded_for = None  # the flight that was decided on
         self._planned_for = None  # the pad (and room, and knowledge) the present path leads to
@@ -1104,10 +1125,33 @@ class AutoPilot:
         if path is None:
             self.follower = None
         elif self.tight:
-            self.follower = PathFollower(path, lookahead=self.CAREFUL_LOOKAHEAD * game.scale, corner=self.CAREFUL_CORNER * game.scale)
+            self.follower = PathFollower(
+                path, lookahead=self.CAREFUL_LOOKAHEAD * game.scale, corner=self.CAREFUL_CORNER * game.scale, arrive=self.arrive
+            )
         else:
-            self.follower = PathFollower(path, lookahead=self.LOOKAHEAD * game.scale, corner=0.5 * game.scale)
+            self.follower = PathFollower(path, lookahead=self.LOOKAHEAD * game.scale, corner=0.5 * game.scale, arrive=self.arrive)
         return path is not None
+
+    @property
+    def arrive(self) -> float:
+        """How near the end of its path counts as over the pad: 15 cm, and more by as much as the room is flown faster.
+
+        The stick eases off over a longer reach in a larger room, so the same
+        push sideways (wind, or a lean the flight controller has not yet
+        trimmed out) holds the drone further from where it is going. In the
+        huge room a drone hung 25 cm from the end of its path over the
+        charging station, never "there", until its battery was flat.
+        """
+        return self.ARRIVE * self.game.easy_speed / EASY_SPEED
+
+    def _plan_again(self) -> None:
+        """The same place to go, planned from where the drone is now."""
+        if self.aware:
+            self.plan()
+        else:
+            self.navigator.replan()
+            self.follower = self.navigator.follower
+            self._since_plan = 0.0
 
     def _plan_by_camera(self, goal) -> bool:
         """Plan on what the camera has seen of this room so far. In a room it has not flown in: nothing yet."""
@@ -1120,6 +1164,7 @@ class AutoPilot:
                 mapper=Mapper(self._lead, game.cell, game.margin, max_range=5.0 * game.scale),
                 lookahead=self.CAREFUL_LOOKAHEAD * game.scale,
                 corner=self.CAREFUL_CORNER * game.scale,
+                arrive=self.arrive,
             )
             self._mapped = room
         whole = self.navigator.go_to(goal)  # (it looks before it plans)
@@ -1186,8 +1231,25 @@ class AutoPilot:
         if game.state == LANDED and self.to_charger and game.env.on_charger:
             return c  # standing on the charging station: wait for a full battery
         s = game.env.exact_readings() if aware else game.env.readings
-        if game.state == LANDED or (s.below < self.CLEAR and not self.landing):
-            c.up = 1.0  # take off, and get clear of the ground (the floor, or a roof) before going anywhere
+        if game.state == LANDED:
+            self._lifting = True
+        if self._lifting:
+            # Taking off: straight up until it is clear of what it stood on (the floor, or a roof), by as much
+            # more as the room is larger than life. Then the way is planned again, from up there. A way planned
+            # standing on a roof starts inside the planner's margin round that roof, and so with a hop to the
+            # nearest free cube. In the huge room, with its metre cubes, that can be the cube under the roof:
+            # the drone pushed down at the roof it stood on, was sent up again for being too near it, and bobbed
+            # there for two and a half minutes until its battery sent it away.
+            if game.state == LANDED or s.below < self.CLEAR * game.scale:
+                c.up = 1.0
+                return c
+            self._lifting = False
+            self._plan_again()
+            f = self.follower
+            if f is None:
+                return c
+        if s.below < self.CLEAR and not self.landing:
+            c.up = 1.0  # too near the ground (the floor, or a roof) to go anywhere: up first
             return c
 
         yaw = s.euler[2]
@@ -1207,7 +1269,10 @@ class AutoPilot:
             self.landing = False  # blown away from the pad on the way down: fly back first
         if self.landing:
             c.up = -1.0
-            c.forward, c.right = toward(*goal, 0.8)
+            # (Easing off over the last 0.8 m at the small rooms' speed, and over as much more as the room is
+            # flown faster: the pull toward the middle of the pad is the same in every room. At the huge room's
+            # 6 m/s the same 0.8 m swung it over the pad at 2 m/s, leaning 33 degrees.)
+            c.forward, c.right = toward(*goal, 0.8 * game.easy_speed / EASY_SPEED)
             return c
 
         if aware:

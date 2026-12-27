@@ -3,6 +3,7 @@
 import json
 import math
 import os
+import re
 import subprocess
 import sys
 
@@ -716,6 +717,23 @@ def test_a_network_for_the_race_is_asked_for_on_the_command_line():
     )  # fmt: skip
     assert done.returncode == 0, done.stderr
     assert "was never taught to race" in done.stdout and "gates " in done.stdout
+
+
+def test_a_network_asked_for_by_no_name_is_the_one_that_races_best():
+    from race_game import RACING_NETWORK
+
+    assert RACING_NETWORK == "checkpoints/lessons/9_practice.zip"
+    if not os.path.exists(RACING_NETWORK):
+        pytest.skip("no lesson networks in checkpoints/lessons")
+    quiet = {**os.environ, "SDL_VIDEODRIVER": "dummy"}
+    done = subprocess.run(
+        [sys.executable, "play_manual.py", "--race", "--demo", "--seed", "3", "--network", "--max-frames", "900"],
+        capture_output=True, text=True, env=quiet,
+    )  # fmt: skip
+    assert done.returncode == 0, done.stderr
+    assert "was never taught to race" not in done.stdout
+    gates = re.search(r"gates (\d+)", done.stdout)
+    assert gates and int(gates.group(1)) >= 5, done.stdout  # fifteen seconds from the pad: it is well into its first lap
 
 
 def test_the_page_plays_a_race():

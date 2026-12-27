@@ -322,6 +322,41 @@ def look_at(course, low, high):
     course.unseen[a[0] : b[0], a[1] : b[1], a[2] : b[2]] = False
 
 
+def on_a_big_block():
+    """A map drawn by a drone standing on top of a block 2 m high: it has seen the top, and the air over it.
+
+    The top of the block and the margin round it are blocked. What is inside the block, lower down, nobody
+    has seen and nothing has marked: to the map those are free cubes that have not been looked at.
+    """
+    course = unexplored()
+    look_at(course, (0.0, 0.0, 2.0), (8.0, 6.0, 4.0))
+    layer = lambda height: int(round(height / course.cell)) + 1  # noqa: E731
+    course.blocked[1:-1, 1:-1, layer(1.5) : layer(2.75)] = True
+    return course, (4.1, 3.1, 2.06)  # ...and where it is standing: inside the margin
+
+
+def test_a_route_never_begins_with_a_hop_into_space_nobody_has_looked_at():
+    course, start = on_a_big_block()
+    # The nearest free cube is inside the block, underneath: nobody has looked at it.
+    inside = course.nearest_free(start)
+    assert course.centre_of(inside)[2] < 1.5 and course.unseen[inside[0] + 1, inside[1] + 1, inside[2] + 1]
+    # Asked for one that has been looked at, it is the air above: a little further, and really there.
+    above = course.nearest_free(start, looked_at=True)
+    assert course.centre_of(above)[2] > 2.75 and not course.unseen[above[0] + 1, above[1] + 1, above[2] + 1]
+    # A route begins there. (It used to begin with a hop down into the block.)
+    path = course.find_path(start, (6.0, 3.0, 3.2))
+    assert path is not None and path[0] == start and all(point[2] > 2.75 for point in path[1:])
+
+
+def test_with_nothing_looked_at_within_reach_a_route_begins_at_the_nearest_free_cube_as_before():
+    course, start = on_a_big_block()
+    course.unseen[1:-1, 1:-1, 1:-1] = True  # (nothing has been looked at after all)
+    assert course.nearest_free(start, looked_at=True) == course.nearest_free(start)
+    known = Map.of_world(room())  # and on a map that is known in full there is nothing to prefer
+    assert known.unseen is None
+    assert known.nearest_free((4.1, 3.1, 0.08), looked_at=True) == known.nearest_free((4.1, 3.1, 0.08))
+
+
 def assert_the_camera_could_watch(course, path):
     """Wherever a path runs through unseen space, it is level, climbing only gently, or going forwards and down."""
     for n, (a, b) in enumerate(zip(path, path[1:])):

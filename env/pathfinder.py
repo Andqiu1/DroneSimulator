@@ -210,15 +210,27 @@ class Map:
         doubtful = self.unseen[cells] if self.roof is None else self.unseen[cells] | (self.roof[cells] > 0)
         return float(doubtful.mean()) * math.dist(a, b)
 
-    def nearest_free(self, point, reach: float = 2.0) -> tuple[int, int, int] | None:
-        """The free cell closest to a point (the point itself may be inside the safety margin)."""
+    def nearest_free(self, point, reach: float = 2.0, looked_at: bool = False) -> tuple[int, int, int] | None:
+        """The free cell closest to a point (the point itself may be inside the safety margin).
+
+        ``looked_at``: on a map that is still being drawn, the closest free cell that the camera has seen,
+        if there is one within reach. The inside of a big block is never seen and never marked: beside
+        such a block the closest "free" cell can be one inside it. A route may end at a place like that
+        (nothing leads there, and the search says so), but it must not begin with a hop into one.
+        """
         here = self.cell_of(point)
         if not self.blocked[here[0] + 1, here[1] + 1, here[2] + 1]:
             return here
         span = int(math.ceil(reach / self.cell))
         lo = [max(0, c - span) for c in here]
         hi = [min(n - 1, c + span) for c, n in zip(here, self.shape)]
-        free = np.argwhere(~self.blocked[lo[0] + 1 : hi[0] + 2, lo[1] + 1 : hi[1] + 2, lo[2] + 1 : hi[2] + 2])
+        around = (slice(lo[0] + 1, hi[0] + 2), slice(lo[1] + 1, hi[1] + 2), slice(lo[2] + 1, hi[2] + 2))
+        free = ~self.blocked[around]
+        if looked_at and self.unseen is not None:
+            seen = free & ~self.unseen[around]
+            if seen.any():
+                free = seen
+        free = np.argwhere(free)
         if not len(free):
             return None
         free += np.array(lo)
@@ -234,7 +246,7 @@ class Map:
         goal, ``"highest"`` to the highest reachable spot. Either way the
         route then does not end at ``goal``, which is how to tell.
         """
-        first, last = self.nearest_free(start), self.nearest_free(goal)
+        first, last = self.nearest_free(start, looked_at=True), self.nearest_free(goal)
         if first is None or last is None:
             return None
         if any(all(low < c < high for c, low, high in zip(goal, box[:3], box[3:])) for box in self._boxes):

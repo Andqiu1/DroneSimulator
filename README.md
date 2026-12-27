@@ -17,8 +17,11 @@ room it has been told nothing about, using only its camera.
   down to nearly flat. Told to land, it comes down, stands on its legs with
   its rotors idling, and takes off again when it is told to: so it can keep
   its own battery charged. An eighth lesson taught it to **race**: round a
-  course of gates at up to 15 m/s, leaning as far as 55°, nose first, within
-  a second a lap of the pilot that taught it. See [Results](#results).
+  course of gates at up to 15 m/s, leaning as far as 55°, nose first. A
+  ninth, practice with a reminder of everything it could already do, made it
+  3.5% faster: level with the racing pilot that flies the game's own races,
+  and hovering, landing and finding its way as it did before. See
+  [Results](#results).
 - **Obstacle courses grown from a seed number**: pillars, walls with doorways,
   hills. The same number always builds the same course. See
   [Courses from a seed](#courses-from-a-seed).
@@ -319,12 +322,20 @@ screen keeps your best lap and your best race on this course.
 
 `--race --demo` watches the racing pilot fly course after course.
 
-`--race --network checkpoints/lessons/8_fast.zip` gives the `F` key to the
-**neural network** instead (add `--demo` to watch it from the start). It is
-told what the racing pilot is told, a point to fly at and a speed, and what
-it does with the four motors is its own: nothing of the flight controller is
-in between. A network from before the racing lesson can be given the key as
-well. It gets round, in its own time: it was never told how fast to fly.
+`--race --network` gives the `F` key to the **neural network** instead (add
+`--demo` to watch it from the start):
+
+```powershell
+.\.venv\Scripts\python.exe play_manual.py --race --demo --network
+```
+
+It is told what the racing pilot is told, a point to fly at and a speed, and
+what it does with the four motors is its own: nothing of the flight
+controller is in between. `--network` alone is the network that races best,
+`checkpoints/lessons/9_practice.zip`; any other can be named after it
+(`--network checkpoints/lessons/8_fast.zip`). One from before the racing
+lesson can be given the key as well. It gets round, in its own time: it was
+never told how fast to fly.
 
 **The racing line** is a smooth closed curve through the middle of every
 gate, straight through each one, and a speed for every metre of it: as fast
@@ -488,17 +499,66 @@ the other nineteen its battery never fell below 37%. On course 117, a room of
 walls, it had been on its way to one pad for nearly three minutes when the
 game ended; the longest wait that did end in a delivery was 75 seconds.
 
-**In the huge room only the fully aware autopilot is safe so far.** Flying
-on its own map it lost a drone on two of the three courses tried at length
-(104 and 106), and kept to its sensors on two of twelve (104 and 108 of
-courses 100 to 111), each time coming down on a pad that stands close
-beside something taller. The pads are still placed with the clearances of
-the smaller rooms, and in the huge room those two autopilots keep four times
-as far from things as they do there, so a pad can be nearer to a wall or a
-roof's edge than they will go. In the same four minutes the sensors-only
-autopilot makes far fewer deliveries there than in the big room (42 on those
-twelve courses, against 102 on six) for the same reason. Not fixed yet;
-`--room big` has neither fault.
+(Two of the huge room's fixes, below, change how the autopilot plans and takes
+off in every room. Flown again with them, the own-map autopilot made 491
+deliveries on the same twenty courses and the fully aware one 169 on the
+first six, which is its share of 562; nobody lost a drone.)
+
+**In the huge room** the same test, on courses 100 to 111 (twelve
+four-minute games each; the room is five times as long as the big one, so a
+delivery is a longer flight):
+
+| | Deliveries | Fewest in a game | Most | Drones lost |
+| --- | --- | --- | --- | --- |
+| Fully aware | 195 | 10 | 20 | 0 |
+| Own map | 168 | 8 | 17 | 0 |
+| Sensors only | 105 | 2 | 12 | 0 |
+
+It did not start out like that. When the room was first built, only the
+fully aware autopilot was safe in it: on its own map the autopilot lost a
+drone on two of the three courses tried at length, kept to its sensors on
+two of twelve, and the sensors-only autopilot made 42 deliveries on these
+twelve courses where it now makes 105. Six things were wrong, five of them
+lengths that were right for the smaller rooms and had not been made larger
+with this one:
+
+- **Where pads are put.** A pad kept the smaller rooms' distance from walls
+  and from the edge of a roof. In the huge room the two careful autopilots
+  keep three to four times as far from things as they do there, so a pad could stand
+  nearer to a wall than they would go, and they came down on it anyway and
+  hit the wall. Pads now keep four times as far from things in this room.
+- **How near the edge of a roof is too near.** The sensors-only autopilot
+  asked its sketch for level ground as wide as the drone. Shown the room
+  four times smaller, the drone is 6 cm wide and the sketch's cubes are
+  20 cm: it now asks for a cube at least.
+- **How hard it is pulled to the middle of the pad** on the way down. The
+  stick eased off over the last 0.8 m in every room, and in this one it is
+  flown at 6 m/s instead of 2.5: it swung over the pad at 2 m/s, leaning 33°.
+  The pull is now the same in every room.
+- **Where a planned way begins.** A drone standing closer to something than
+  the planner will go is first led to the nearest free cube. That cube could
+  be one the camera had never looked at, inside a block. It is now one that
+  has been looked at, when there is one in reach.
+- **Taking off from a roof.** A way planned while standing on a roof begins
+  inside the planner's margin round that roof, and in this room, with cubes
+  a metre across, the nearest free cube could be the one *under* the roof.
+  On course 111 the drone pushed down at the roof it stood on, was sent up
+  again for being too near it, and bobbed there for two and a half minutes
+  until its battery sent it away: 2 deliveries in four minutes. Taking off,
+  the autopilot now climbs straight up until it is clear of what it stood on
+  (a quarter of a metre in the smaller rooms, a metre here) and plans again
+  from up there: 14 deliveries.
+- **How near is "there".** Over the pad was 15 cm from the end of the path
+  in every room. With the longer reach its stick eases off over here, a
+  small steady push sideways held the drone 25 cm from the end of its path
+  over the charging station, never "there", with its battery running down
+  for as long as the game went on. It is now 36 cm in this room.
+
+The first four made the two careful autopilots safe (own map: 152
+deliveries, none lost), and the last two took the own-map autopilot from 152
+to 168: course 111 from 2 to 14, course 108 from 8 to 14. The courses where
+it still makes few are slow for everyone: on course 110, a room of walls,
+the fully aware autopilot makes 10.
 
 Options: `--view first`, `--mode sport` or `--mode fpv`, `--mouse 0.3` (mouse sensitivity: degrees of turn per pixel, 0 for a mouse that does not steer),
 `--seed 7` (start on course 7), `--terrain hills` (what the courses are made
@@ -1244,7 +1304,7 @@ Three choices matter:
    it was switched off for real flying. Shrinking the jitter late in training
    lets the network re-learn the exact hover throttle.
 
-**Eight lessons.** The network is taught in stages, each carrying on from the
+**Nine lessons.** The network is taught in stages, each carrying on from the
 network the stage before produced. This is called a *curriculum*: learn the
 easy version first, then make it harder.
 
@@ -1258,6 +1318,7 @@ easy version first, then make it harder.
 | 6. `taught` | Everything so far, on any battery from full down to 5%. This lesson is not practice: a teacher shows the network what to do (see below) | `teach.py --student checkpoints/steady_latest.zip --run-name taught` |
 | 7. `land` | Told to land, it comes down, stands on its legs with the rotors idling, and takes off again when it is told to. Taught by a teacher, like lesson 6 | `teach.py --lesson landing --student checkpoints/taught2_latest.zip --run-name land --rounds 6`, and two more runs (see below) |
 | 8. `fast` | Racing: round a course of gates in the huge room at up to 15 m/s, leaning as far as 55°, nose first. Taught by a teacher, like lessons 6 and 7, but this teacher is the racing pilot | `teach.py --lesson fast --student checkpoints/lessons/7_land.zip --run-name fast --rounds 12 --low-battery 0.3` |
+| 9. `practice` | Racing, faster than its teacher: practice again, for the race's reward, with a reminder after each round of how lesson 8's network flew everything else | `train.py --run-name race --resume checkpoints/lessons/8_fast.zip --racing 0.67 --critic-first 1000000 …`, the reminder, and `train.py … --racing 0.67 --remind 2 --remind-of checkpoints/lessons/8_fast.zip …` (see below) |
 
 Within a lesson the difficulty is also turned up gradually: the throws widen
 over the first quarter of the run, and the wind stays at zero for the first
@@ -1381,17 +1442,43 @@ same small samples the earlier lessons held: it hovers 1.2 cm from its target
 twelve, 6 cm from the middle (5 cm), and arrives on twelve missions out of
 twelve.
 
-**Practice on top of lesson 8** is what `train.py --racing` is for: PPO from
-the taught network, with two simulators in three racing for reward (5 a
-metre round the line, 10 a gate, less for being off the line or looking
-somewhere else, −100 for a crash) and the rest going on with the earlier
-lessons. The teacher is a pilot that plays safe, and the reward pays about 8%
-more for flying its line a tenth faster than it does, so there is something
-for practice to find. `--critic-first 500000` lets only the critic learn for
-the first half million steps: the taught network has never been paid for
-racing, and until its critic can tell a good moment from a bad one, the
-actor's changes would be guesses. Whether practice makes it faster without
-costing it what it knows is being measured: see [Results](#results).
+**Lesson 9 is practice on top of lesson 8**: PPO again, from the taught
+network (`train.py --racing`), with two simulators in three racing for
+reward (5 a metre round the line, 10 a gate, less for being off the line or
+looking somewhere else, −100 for a crash) and the rest going on with the
+earlier lessons. The teacher is a pilot that plays safe, and the reward pays
+about 8% more for flying its line a tenth faster than it does, so there was
+something for practice to find. It took three steps:
+
+```powershell
+# 1. Practice. For the first million steps only the critic learns (the taught network has never been paid
+#    for racing: until its critic can tell a good moment from a bad one, the actor's changes would be guesses).
+#    Stopped after 4 million steps; its checkpoint from then is what the next step starts from.
+.\.venv\Scripts\python.exe train.py --run-name race --resume checkpoints/lessons/8_fast.zip --racing 0.67 --critic-first 1000000 --landing 0.5 --turning 0.5 --spawn-radius 1.5 --spawn-speed 2.0 --terrain any --max-wind 4 --low-battery 0.3 --battery-ramp 0 --lr 0.00005 --final-lr 0.00001 --clip 0.1 --timesteps 12000000 --checkpoint-every 1000000
+
+# 2. Ten rounds of the reminder alone, with no practice in between: it flies, and is reminded of lesson 8 on
+#    what the earlier lessons' simulators saw while being held to itself on what the racing ones saw.
+#    (train.Reminder, driven by a few lines of script that are not part of the project. The same reminder runs
+#    after every round of step 3, so starting step 3 from step 1's checkpoint should do as well; that was not tried.)
+
+# 3. Practice again, reminded, from step 2's network (race3_start.zip here; it is not kept in the repository).
+#    Its checkpoint after 1 million steps is lesson 9.
+.\.venv\Scripts\python.exe train.py --run-name race3 --resume checkpoints/race3_start.zip --racing 0.67 --remind 2 --remind-of checkpoints/lessons/8_fast.zip --landing 0.5 --turning 0.5 --spawn-radius 1.5 --spawn-speed 2.0 --terrain any --max-wind 4 --low-battery 0.3 --battery-ramp 0 --lr 0.00004 --final-lr 0.00001 --clip 0.1 --timesteps 5000000 --checkpoint-every 1000000
+```
+
+Step 1 alone made the network faster round a race and less exact at
+everything else: after three million steps of the whole network practising,
+the drone hovered 4 cm from its target instead of 1.2. `--remind` is what
+was built to stop that. A copy of lesson
+8's network is kept. After a round of practice that has moved what the
+network does in the earlier lessons by more than a quarter of a percent of
+full throttle, the network is shown what the simulators saw in that round,
+twice over: where an earlier lesson was being flown it is nudged back to
+what the copy does there, and where a race was being flown it is held to
+what it has itself just learned. The first version only did the first half,
+and wore the racing away instead. Both stories, with their numbers, are
+under [How it learned](#how-it-learned), and what lesson 9's network can do
+is under [Racing](#racing).
 
 The network each lesson ended with is kept in `checkpoints/lessons/`, together
 with the reward statistics `--resume` needs. So any lesson can be run again
@@ -1420,6 +1507,8 @@ Useful options:
 | `--racing 0.67` | two simulators in three race (see lesson 8); the rest go on with the earlier lessons. Needs `--resume` with a network that has been taught to race |
 | `--critic-first 500000` | for this many steps only the critic learns (what a moment is worth); the flying is left alone until then |
 | `--clip 0.1` | how far one round of training may move the network's choices (PPO's clip range; 0.2 unless told otherwise) |
+| `--remind 2` | with `--racing`: after a round of practice that has moved what the network does in the earlier lessons, go twice over what the simulators saw in that round, nudging it back to what it did in the earlier lessons when the run began, and holding what it has just learned to do in a race. Without it, practising the race wears the earlier lessons away |
+| `--remind-of checkpoints/lessons/8_fast.zip` | with `--remind`: be reminded of what this network does instead (to carry a run on from one of its own checkpoints) |
 | `--low-battery 0.05` | practise on a part-used battery: episodes start somewhere between 5% charge and full. Without it every episode starts full. The lowest charge slides down from full over the first half of the run; `--battery-ramp 0` starts on every level at once |
 | `--run-name windy` | names the log folder and the checkpoints |
 
@@ -1435,12 +1524,13 @@ one run of each, on noisy sensors, with the same episodes for every pilot.
 
 The network as it was at the end of each lesson is kept in
 `checkpoints/lessons/` (`1_exact.zip`, `2_brake.zip`, `3_windy.zip`,
-`4_look.zip`, `5_steady.zip`, `6_taught.zip`, `7_land.zip`, `8_fast.zip`),
-so every row below can be flown again: put that file in place of
-`checkpoints/hover_latest.zip` in the command. The supplied network,
+`4_look.zip`, `5_steady.zip`, `6_taught.zip`, `7_land.zip`, `8_fast.zip`,
+`9_practice.zip`), so every row below can be flown again: put that file in
+place of `checkpoints/hover_latest.zip` in the command. The supplied network,
 `checkpoints/hover_latest.zip`, is the one from lesson 7, and every table
 here is about it unless it says otherwise. Lesson 8's network is lesson 7's
-taught to race (see [Racing](#racing)).
+taught to race, and lesson 9's is lesson 8's after practice at it: both are
+under [Racing](#racing), with how they do on everything else.
 
 **In short.** Each lesson added a skill. Lesson 4 paid for its new skill with
 precision, lesson 5 won most of that back, lesson 6 made all of it work on
@@ -2162,31 +2252,101 @@ and the thirteenth was still under way when that day's five minutes ran out.
 ### Racing
 
 Three laps from the pad, in the huge room, on courses nobody was trained on
-(`evaluate.py checkpoints/lessons/8_fast.zip --race --episodes 12 --seed 1`
-flies the racing pilot and the network round the same twelve):
+(`evaluate.py checkpoints/lessons/9_practice.zip --race --episodes 30 --seed 1`
+flies the racing pilot, the network and the PID controller round the same
+thirty):
 
-| | Courses | Finished | Typical lap | Best lap | Top speed |
-| --- | --- | --- | --- | --- | --- |
-| The racing pilot | 60 | 60 | 13.5 s | 12.2 s | 16.3 m/s |
-| The same pilot as lesson 8's teacher, keeping nothing between steps | 60 | 60 | 14.0 s | 12.6 s | 15.3 m/s |
-| **Lesson 8's network** | 12 | 12 | 14.1 s | 12.9 s | 14.7 m/s |
-| Lesson 7's network (never taught to race) | 3 | 0 inside the 150 s a race is given | 69 s | | 3.1 m/s |
+| | Finished, of 30 | A typical race | Typical lap | Best lap | Typical top speed | Furthest off the line | Nearest to a gate's frame |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The game's racing pilot | 30 | 40.6 s | 13.5 s | 12.2 s | 14.3 m/s | 1.1 m | 1.18 m |
+| Lesson 8's network (taught) | 30 | 41.7 s | 13.9 s | 12.5 s | 13.7 m/s | 1.3 m | 0.96 m |
+| **Lesson 9's network** (practised) | 30 | **39.9 s** | 13.3 s | 12.2 s | 13.9 m/s | 1.5 m | 1.14 m |
+| PID controller | 0 inside the 150 s a race is given | | 65.4 s | 57.0 s | 2.4 m/s | 1.0 m | 1.01 m |
 
-Nobody crashed and nobody missed a gate. The network's nose was typically
-12° off the way it was going, and less than 21° for nine tenths of the time
-(the racing pilot's: typically 11°). The nearest it came to a gate's frame
-or anything else was 1.1 m.
+Nobody crashed and nobody missed a gate. The PID controller is not shown
+how fast to fly and flies the line as it flies any path; lesson 7's network,
+never taught to race, does much the same (on three courses: laps of 69 s,
+at 3.1 m/s). Lesson 8's teacher, the racing pilot keeping nothing between
+steps (see [How it learned](#how-it-learned)), laps in 14.0 s over sixty
+courses, and lesson 8's network flies as that teacher does. Flying the
+first twelve of these courses, lesson 9's network had its nose typically 13°
+off the way it was going, and less than 22° for nine tenths of the time
+(lesson 8's: 12° and 21°; the racing pilot's: typically 11°).
 
-So the network flies a race as its teacher does, a tenth of a second a lap
-behind it, and four to five times as fast as it flew before the lesson. It
-is half a second a lap behind the game's racing pilot, which is what the
-teacher gave up to be something a network can copy (see
+**Is lesson 9 really faster?** It was picked from its run's checkpoints by
+its times on courses 1 to 12, which are among those thirty. So the racing
+pilot and the two networks were raced again on thirty courses that had been
+used for nothing, 101 to 130:
+
+| Courses 101 to 130 | Finished | A race, on average | Typical lap | Best lap |
+| --- | --- | --- | --- | --- |
+| The game's racing pilot | 30 | 40.4 s | 13.4 s | 12.0 s |
+| Lesson 8's network | 30 | 41.6 s | 13.8 s | 12.4 s |
+| **Lesson 9's network** | 30 | **40.2 s** | 13.3 s | 12.4 s |
+
+Practice took 1.4 s off a race on average, 3.5%. Not off every race:
+lesson 9's network was faster than lesson 8's on 26 of the 30 courses, by up
+to 2.7 s, and slower on four, by 1.3 s on course 106 and by less than 0.2 s
+on the other three. Against the game's racing pilot, lesson 8's network was
+behind on every one of the thirty, and lesson 9's is level: ahead on 17,
+behind on 13, between 1.6 s ahead and 2.3 s behind, 0.2 s ahead on average.
+What the teacher gave up to be something a network can copy (half a second
+a lap), practice won back.
+
+That is as far as this practice went: a second million steps with the same
+settings made the network slower again (see
 [How it learned](#how-it-learned)).
 
-These are small samples for the network. The earlier lessons were checked on
-twelve episodes each at the same time (hovering 1.2 cm from the target,
-twelve landings on the station out of twelve, twelve missions out of
-twelve), and have not yet been put through the longer tests of this section.
+**And everything else.** A network that has learned to race is only worth
+having if it still does what it did. The networks from lessons 7, 8 and 9
+on the tests of the sections above, all measured again with the code as it
+is today, and the PID controller beside them:
+
+| | Lesson 7 | Lesson 8 | Lesson 9 | PID |
+| --- | --- | --- | --- | --- |
+| Hover, 30 throws: reward | 1726 | 1705 | 1696 | 1876 |
+| the same: error over the last 5 s (worst episode) | 1.6 cm (9.2 cm) | 1.5 cm (8.8 cm) | 1.6 cm (8.1 cm) | 1.1 cm (1.6 cm) |
+| Hover on a battery at 60% / 20% / 5% | 1.3 cm / 1.4 cm / 1.3 cm | 1.5 cm / 1.4 cm / 1.9 cm | 1.3 cm / 1.4 cm / 1.7 cm | 1.1 cm / 1.1 cm / 1.0 cm |
+| Hover in a 4 m/s wind: stays within 15 cm; error | 11 of 20; 12.5 cm | 13 of 20; 10.9 cm | 13 of 20; 11.2 cm | 17 of 20; 7.2 cm |
+| Turning: faced it; heading error | 18 of 20; 4.6° | 19 of 20; 3.4° | 19 of 20; 3.5° | 20 of 20; 0.5° |
+| Knocked: back within 15 cm after (worst) | 0.9 s (1.4 s) | 0.8 s (1.4 s) | 0.8 s (1.4 s) | 1.3 s (1.5 s) |
+| Landing, 30: on the station; off its middle; back-up error | 30 of 30; 6.2 cm; 2.9 cm | 30 of 30; 8.4 cm; 3.2 cm | 30 of 30; 8.6 cm; 3.5 cm | 30 of 30; 2.0 cm; 1.2 cm |
+| Missions, 20: arrived; error at the goal | 20 of 20; 5.5 cm | 20 of 20; 5.8 cm | 20 of 20; 6.4 cm | 20 of 20; 2.5 cm |
+| the same: the nearest it came to anything | 2 cm | 25 cm | 24 cm | 32 cm |
+| Missions in a 4 m/s wind, 20: arrived; nearest | 18 of 20; 2 crashed | 20 of 20; 13 cm | 20 of 20; 13 cm | 20 of 20; 23 cm |
+| Big room, 40 missions from anywhere to anywhere: arrived; nearest | 39 of 40; 1 crashed | 40 of 40; 23 cm | 40 of 40; 23 cm | 40 of 40; 24 cm |
+| Exploring, 20: arrived; nearest to anything | 20 of 20; 7 cm | 20 of 20; 25 cm | 20 of 20; 30 cm | 20 of 20; 33 cm |
+| Five working days: places; charged; days ending in a crash | 384; 20 of 20; 0 | 394; 20 of 20; 0 | 398; 20 of 20; 0 | 365; 20 of 20; 0 |
+| A whole battery: furthest from its target | 4.2 cm | 4.2 cm | 4.6 cm | 3.1 cm |
+| The 205 courses, map known | 205 of 205, nearest 5 cm | 205 of 205, nearest 19 cm | 205 of 205, nearest 19 cm | 205 of 205, nearest 24 cm |
+| The 205 courses, exploring | 205 of 205, nearest 8 cm | 205 of 205, nearest 13 cm | 205 of 205, nearest 17 cm | 205 of 205, nearest 22 cm |
+
+(Each row is the test of that name in the sections above, with the same
+command and the same seeds; only the network's file changes. The 205 courses
+are the eighty of any kind and twenty-five of each of the five kinds. The
+PID controller flew every test three times over, once beside each network,
+and its numbers came out the same each time, as they should.)
+
+Lesson 8 kept what lesson 7 could do, and lesson 9 kept what lesson 8
+could. Where they differ from lesson 7's network it is mostly by the odd
+episode: two more hovers that settle in the wind, one more heading faced.
+Two differences are more than that. They land a little further from the
+middle of the station, about 8.5 cm instead of 6.2 (the station reaches
+50 cm from its middle). And they keep their distance, which nobody had
+asked of them: on the twenty path missions lesson 7's network passes 2 cm
+from something and these two 24 and 25 cm; in a 4 m/s wind it crashes on
+two of the twenty and they on none; in the big room it crashes once in forty
+missions and they never; over the 205 known courses the nearest it comes to
+anything is 5 cm, and for them 19 cm. Racing is the first lesson in which
+the network is shown how to follow a moving point closely along a line, and
+a planned path is flown by following a moving point. That is the likeliest
+reason, and it has not been tested.
+
+The supplied network, `checkpoints/hover_latest.zip`, is still lesson 7's,
+and every other table in this README is about it. On these numbers lesson
+9's could take its place. It has not been flown through everything lesson
+7's was (the 205 courses in wind, landing and the working days in wind, the
+instruments and the blind tests), so it has not been given it.
 
 ### How it learned
 
@@ -2194,8 +2354,10 @@ twelve), and have not yet been put through the longer tests of this section.
 
 The dotted lines mark where each lesson begins. The reward dips at the start
 of a lesson because the task has just been made harder, and because the
-exploration noise has been turned back up. Lessons 6 and 7 are not in the
+exploration noise has been turned back up. Lessons 6, 7 and 8 are not in the
 picture: they were taught, not practised, so they have no reward to plot.
+Lesson 9 was practised, but for the race's reward, which cannot be put on
+the same scale: its story is told in words and tables further down.
 
 Most of the downhill in this picture is the task getting harder, not the
 network getting worse. The reward slides down through lesson 3 because the
@@ -2536,6 +2698,89 @@ A network that remembers nothing can only be taught by a teacher whose
 answers need no memory. Lessons 6 and 7 had that without trying: their
 teacher was the network itself.
 
+**Lesson 9: practice that forgot, and a reminder that took too much back.**
+Lesson 8's network raced as its teacher does. Practice was to make it faster
+than its teacher, and the reward said there was room: it pays about 8% more
+for flying the teacher's line a tenth faster than the teacher flies it. Two
+simulators in three raced for that reward and the third went on with the
+earlier lessons for theirs, so that those would be kept up. Each checkpoint
+was flown round twelve courses (three laps each, from the pad) and through
+twelve hovers, twelve landings and twelve missions:
+
+| Practice so far | Typical lap | Hovers this far from its target | Lands on the station | Missions arrived |
+| --- | --- | --- | --- | --- |
+| None (lesson 8) | 14.06 s | 1.2 cm | 12 of 12 | 12 of 12 |
+| 1 million steps, the critic only | 14.06 s | 1.2 cm | 12 of 12 | 12 of 12 |
+| 1 million more, the whole network | 13.93 s | 1.3 cm | 12 of 12 | 12 of 12 |
+| 2 million | 13.74 s | 4.0 cm | 12 of 12 | 12 of 12 |
+| 3 million | 13.50 s | 4.0 cm | 12 of 12 | 12 of 12 |
+
+(The first row and the second are the same network as far as flying goes:
+while only the critic learns, nothing the drone does changes. That is what
+`--critic-first` is for, and the two rows agree to the last digit.)
+
+So practice did what it was for, 1.7 seconds off a three-lap race, and the
+drone now hovered 4 cm from where it was told to. It had not forgotten how:
+it still landed and still arrived. What had moved was what the network does
+with what it sees. Shown what lesson 8's network sees as it flies, and
+asked what it would do:
+
+| | Earlier lessons: throttles differ from lesson 8's by | In a race |
+| --- | --- | --- |
+| After 1 million steps of practice | 1.3% of full throttle | 1.2% |
+| After 2 million | 2.2% | 1.8% |
+| After 3 million | 2.1% | 2.7% |
+| The same, after ten rounds of the two-sided reminder (below) | 0.4% | 2.7% |
+| Lesson 9 | 0.2% | 4.8% |
+
+The first three rows are practice changing the racing, which it was meant
+to, and everything else by as much, which it was not. Nor was that change
+at random: after three million steps the two rotors on the right were being
+given 1.3% and 2.1% of full throttle more than lesson 8's network gives
+them, and the two on the left a little less, which is a push to one side.
+The third of the simulators that flew the earlier lessons all along, for the
+same reward as ever, had not held them.
+
+The first cure was a reminder (`--remind`): a copy of lesson 8's network is
+kept, and after each round of practice the network is shown what the earlier
+lessons' simulators saw in that round and nudged back to what the copy does
+there. It worked on the earlier lessons at once: by the run's own log, within
+0.2% of lesson 8's throttles after twenty rounds. And the racing went the
+way the hovering had gone before. In the practice races the network had been
+flying through 34 gates a minute; after 700,000 steps of being reminded it
+flew through 31.5, fewer than lesson 8's network did before any practice at
+all (32.8). The reminder moves the whole network just as practice does, and
+it is a much steadier push: practice gropes for what pays, a reminder is
+told the answer.
+
+So the reminder now looks after both. In the same passes the network is
+shown what the racing simulators saw, and held to what it has itself just
+learned to do there. Run on its own, with no practice in between, on the
+network that hovered 4 cm off, ten rounds of that gave the fourth row of the
+table: the earlier lessons back where they were, the racing left where
+practice had put it. Flown: laps of 13.50 s, as before; hovering 1.2 cm from
+its target, as lesson 8's does; twelve landings and twelve missions out of
+twelve.
+
+Practice then went on from there, reminded in this way after every round in
+which the earlier lessons had moved by more than a quarter of a percent
+(about half the rounds). After a million steps: laps of 13.32 s, hovering
+1.2 cm off. After two million: 13.76 s, and 1.1 cm. The earlier lessons
+never moved again, which is what the reminder is for; the racing got better
+and then worse. The wind in practice began to rise between those two
+checkpoints (a run keeps the air still for its first 30%), which may be why
+and has not been tested. The run was stopped there, 2.3 million steps into
+the 5 million it was given. The
+network after the first million steps is the one kept as lesson 9: lesson
+8's network after one million steps for its critic, three million of
+practice, ten rounds of reminding, and one million more of practice with the
+reminder.
+
+Practising something new for reward does not keep up the old things by
+itself, even when a third of the practice is the old things. And putting
+the old things back by showing the answers undoes the new, unless the new is
+held at the same time.
+
 **Speed.** One simulator runs about 2,100 steps per second on one core.
 Training with 12 simulators managed 650 to 900 steps per second overall with
 the laptop to itself; the laptop slows to roughly 60% speed when hot. The five
@@ -2572,7 +2817,7 @@ explores (the mapper and the planner run too). Training draws nothing at all.
 
 ## Tests
 
-`pytest` runs 1376 checks (about thirty-five minutes on a laptop with nothing
+`pytest` runs 1408 checks (about thirty-five minutes on a laptop with nothing
 else to do). Some of what they pin down:
 
 - Free fall matches the textbook; a tumbling drone conserves angular momentum.
@@ -2609,6 +2854,10 @@ else to do). Some of what they pin down:
   really is, and noisy pictures do not make it fatter.
 - An exploring drone never moves the carrot into space it has not looked at.
   Faced with a wall with no way through, it gives up and hovers.
+- A way planned from closer to something than the planner will go begins at
+  a free cube that has been looked at, when one is in reach: never with a
+  hop into a cube nobody has seen. With none in reach it begins at the
+  nearest free cube, as before.
 - Shut in a pen 2 m tall, an exploring drone flies to the far side for a look
   at the air over it and climbs out (without the rule it gives up); in a
   taller pen it does so a flight at a time; with a lid on the pen it looks
@@ -2708,7 +2957,9 @@ else to do). Some of what they pin down:
   again from the other side. With its hand on nothing it lets go. Over the
   edge of a roof with the pad straight down it does not touch down to find
   out. Sent back where it came from, it follows its own trail, which has no
-  loops in it. It never flies into air it has not looked at.
+  loops in it. It never flies into air it has not looked at. A drone smaller
+  than the cubes of its sketch (the huge room, shown to it four times
+  smaller) still keeps a whole cube from the edge of a roof.
 - The rangefinder on the drone's back reads the air up to the ceiling or to
   the underside of a slab, with a beam as wide as the drone.
 - Missions in the big room put the start and the goal anywhere in it, at
@@ -3015,6 +3266,16 @@ FPV flying and the huge room (`tests/test_fpv.py`):
   round, in the window and on the page.
 - The huge room's course is the big room's built four times larger, the game
   is flown faster and planned coarser there, and the autopilot delivers in it.
+- In the huge room a pad keeps four times as far from walls and from the
+  edge of a roof as in the other rooms. Coming down, the autopilot is pulled
+  to the middle of the pad as strongly in every room, and "over the pad" is
+  36 cm from the end of its path there, where it is 15 cm in the others.
+- Taking off, the autopilot goes straight up until it is clear of what it
+  stood on (a quarter of a metre; a metre in the huge room) and plans again
+  from up there, once. On course 111, on its own map, it leaves the roof its
+  second pad stands on and makes its third delivery inside 75 seconds. (Led
+  to the cube under that roof, it used to bob over it for two and a half
+  minutes.)
 
 The race (`tests/test_race.py`):
 
@@ -3049,13 +3310,24 @@ The racing lesson and the practice after it (`tests/test_fast_lesson.py`,
 - In the simulators that fly the earlier lessons the teacher is the network
   as it was, and a lesson with moments that have no answer for the critic
   is still learned from.
-- Lesson 8's network flies the first 25 seconds of a race from the pad
-  without a crash, at over 11 m/s, with its nose typically less than 20°
-  off the way it is going. It still hovers within 4 cm, lands on a charging
-  station and takes off again.
+- Lesson 8's network and lesson 9's each fly the first 25 seconds of a race
+  from the pad without a crash, at over 11 m/s, with their noses typically
+  less than 20° off the way they are going. Each still hovers within 4 cm,
+  lands on a charging station and takes off again.
+- Over three laps of two courses neither was trained on, lesson 8's network
+  takes 84.3 s and lesson 9's at least two seconds less.
 - In racing practice the race simulators come first and the rest go on with
   the earlier lessons; while `--critic-first` lasts only the critic's
   numbers change; the log keeps racing and the earlier lessons apart.
+- Reminded (`--remind`), after a round of practice the network is put back
+  towards what it did in the earlier lessons, on what those simulators saw
+  in that round, and ends a run nearer to where it began than one that was
+  not. What it has just learned to do in the race is held where it is: not
+  shown the racing, the same reminder carries it more than twice as far. Its
+  critic and its exploration noise are not touched. Within the tolerance,
+  with no passes asked for, or while only the critic is learning, nothing is.
+  It can be reminded of another network, but not of one that sees something
+  else.
 
 The page's own script (`tests/test_page.py`; these need Node.js and are
 skipped without it):
@@ -3103,7 +3375,9 @@ skipped without it):
   (landing) and lesson 8 (racing) are taught by imitation: practice alone
   was far too slow at the first, for the second a good teacher was a few
   lines away, and for the third the teacher was already flying the game's
-  races.
+  races. Lesson 9 is PPO again, on top of lesson 8, with a reminder between
+  its rounds that is imitation: of lesson 8's network for everything but
+  racing.
 
 ## Roadmap
 
@@ -3120,7 +3394,11 @@ What could come next (there is no fixed schedule):
    courses. At speed it strays 30 cm and more from the planned line, and
    nothing in its lessons rewards staying on the line. The reward only knows
    the waypoint. Practice at chasing a moving waypoint along a path, with a
-   cost for leaving the path, is the obvious next lesson.
+   cost for leaving the path, is the obvious next lesson. (This is about the
+   supplied network, lesson 7's. The racing lessons turned out to be
+   something like that practice: lesson 9's network passes 19 cm from the
+   nearest thing on the 205 known courses, where lesson 7's passes 5 cm. See
+   the last table under [Racing](#racing).)
 3. **Keeping to a path in wind.** Every network hovers in a 4 m/s wind, and
    none is safe on a path in it: lesson 5's crashed on 3 of 205 known courses,
    lesson 6's on 4 and lesson 7's on 3, and lesson 7's crashed on two of five
@@ -3155,13 +3433,24 @@ What could come next (there is no fixed schedule):
    teacher is the network itself with the picture blacked out. It would have
    to be checked on every other test first: so far only hovering has been
    flown blind.
-8. **Moving obstacles**, and a mapper that can forget.
-9. **An explorer that can look up.** Starting at the bottom of a hollow about
+8. **A faster racer.** Practice took 3.5% off a race and then stopped
+   helping, and what the network flies is the racing pilot's line at about
+   the racing pilot's speed: banked turns, nose first. Two things have room
+   in them. The line is flown with a margin: told to fly it a fifth faster
+   than its speeds say, lesson 8's teacher still got round twenty courses of
+   twenty without a crash, in laps of 12.8 s instead of 14.1, though it then
+   passed 0.36 m from a gate's frame where it had passed 1.13 m. A network
+   taught by that teacher and then practised would start from there. And
+   nothing here flies the way an FPV pilot can when the angle limits are off
+   (key `3` in the game): no flips, no rolls, no dive through a gate from
+   above. That would need a line, a teacher and a reward of its own.
+9. **Moving obstacles**, and a mapper that can forget.
+10. **An explorer that can look up.** Starting at the bottom of a hollow about
    a metre across, the exploring drone gives up, because its camera cannot
    see the air above it (5 of 1,200 courses of hills). The rangefinder on its
    back can. Rising straight up for as long as that rangefinder reads clear
    air, the way the pilot with no map already does, would get it out.
-10. **A graphics card for the window's picture.** In the window every pixel is
+11. **A graphics card for the window's picture.** In the window every pixel is
    worked out by the processor, in Python. That is why each face of the drone
    is one flat colour, why shadows only ever fall straight down, and why the
    window is no bigger. The [browser version](#play-it-in-your-browser)

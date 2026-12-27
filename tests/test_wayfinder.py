@@ -455,6 +455,32 @@ def test_over_the_edge_of_a_roof_with_the_pad_straight_down_it_does_not_touch_do
     assert ghost.closest > BODY + 0.05 and ghost.blind == 0
 
 
+def test_a_drone_smaller_than_the_sketchs_cubes_still_keeps_a_cube_from_the_edge_of_a_roof(monkeypatch):
+    """In a room made smaller for it (the game's huge room) the drone is a third of a cube across.
+
+    Asked only about its own width, the sketch said "level" until the drone was past the edge of a roof,
+    and it put down with a foot over the drop: that is how drones were lost there. It asks about a cube
+    to each side at the least. Here the pad is on the floor, 3 cm past the edge of a block, so the block
+    is what is underneath when the pad is "straight down": wherever it does put down on the block, it is
+    not at the edge. (As it was: 10 cm from the edge. Now: 23 cm.)
+    """
+    block = (3.0, 2.0, 0.0, 4.4, 3.4, 2.0)
+    ghost = Ghost(room(block), (1.5, 2.7), (4.43, 2.7, 0.0))
+    ghost.finder.body = BODY / 4.0
+    asked = []
+    looked = Memory.level_under
+    monkeypatch.setattr(Memory, "level_under", lambda self, at, down, reach: asked.append(reach) or looked(self, at, down, reach))
+    stood, nearest = 0, math.inf
+    while ghost.time < 45.0:
+        ghost.tick()
+        if ghost.standing and ghost.time > 1.5 and ghost.p[2] > 0.5:  # standing on the block
+            stood += 1
+            x, y = ghost.p[0], ghost.p[1]
+            nearest = min(nearest, x - block[0], block[3] - x, y - block[1], block[4] - y)
+    assert asked and min(asked) == pytest.approx(Memory.CELL)  # (a life-size drone asks about its own width: wider than a cube)
+    assert stood > 0 and nearest > Memory.CELL - 0.02
+
+
 # ---------------------------------------------------------------- its own trail, back to where it started
 def test_going_back_where_it_came_from_it_follows_its_own_trail():
     """Out: round a wall it knew nothing about. Back: along the way it came, with no feeling its way at all."""

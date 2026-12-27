@@ -21,10 +21,12 @@
 
     # Racing is taught as well (teach.py --lesson fast), and can then be practised: two simulators in three race,
     # the rest go on with the earlier lessons, and for the first half million steps only the critic learns
-    # (the racing pilot that taught it has no critic, so the network's own has never seen a race).
+    # (the racing pilot that taught it has no critic, so the network's own has never seen a race). --remind 2
+    # holds the earlier lessons where they are meanwhile: without it, practising the race wears them away.
     python train.py --run-name race --resume checkpoints/fast_latest.zip --racing 0.67 --critic-first 500000 \
-                    --landing 0.5 --turning 0.5 --spawn-radius 1.5 --spawn-speed 2.0 --terrain any --max-wind 4 \
-                    --low-battery 0.3 --battery-ramp 0 --lr 0.00003 --final-lr 0.00001 --timesteps 8000000
+                    --remind 2 --landing 0.5 --turning 0.5 --spawn-radius 1.5 --spawn-speed 2.0 --terrain any \
+                    --max-wind 4 --low-battery 0.3 --battery-ramp 0 --lr 0.00003 --final-lr 0.00001 --clip 0.1 \
+                    --timesteps 8000000
 
 Without --run-name the run is called "hover", and overwrites checkpoints/hover_latest.zip, the supplied network
 (a copy of that one is kept as checkpoints/lessons/7_land.zip). A run always replaces an earlier run of the
@@ -47,6 +49,7 @@ steadier; `crash_rate` should fall to zero.
 from __future__ import annotations
 
 import argparse
+import copy
 import pickle
 import math
 from collections import deque
@@ -183,6 +186,134 @@ class CriticFirst(BaseCallback):
     def _on_training_end(self) -> None:
         if self.waiting:  # (a run shorter than the wait: the network is saved able to learn, as ever)
             self._only_the_critic(False)
+
+
+def throttles(policy, observation: dict) -> torch.Tensor:
+    """The four throttle corrections a network gives for a batch of observations, before any exploration noise."""
+    tensors, _ = policy.obs_to_tensor(observation)
+    for_actor, _ = policy.mlp_extractor(policy.extract_features(tensors))
+    return policy.action_net(for_actor)
+
+
+def steady(policy, observation: dict, batch: int = 2048) -> torch.Tensor:
+    """The same for any number of observations, a batch at a time, and only to be read (nothing learns from it)."""
+    count = len(next(iter(observation.values())))
+    with torch.no_grad():
+        parts = [throttles(policy, {key: values[at : at + batch] for key, values in observation.items()}) for at in range(0, count, batch)]
+    return torch.cat(parts)
+
+
+class Reminder(BaseCallback):
+    """After a round of practice, the network is reminded how it flew the earlier lessons before.
+
+    Practising a race changes the whole network, and with it what the network
+    does when it is not racing. Three million steps of it took 1.7 seconds off
+    the race and left the drone hovering 4 cm from its target instead of 1
+    (the README has the numbers): nothing in the practice held the old flying
+    where it was. This does. A copy of the network is kept as it was when the
+    run began. After a round of learning, the network is shown what the
+    earlier lessons' simulators saw in that round, and nudged back towards
+    what the copy does there, ``passes`` times through all of it.
+
+    That nudge moves the whole network too, the racing with it, and it is a
+    much steadier push than practice is: left at that, the racing was worn
+    away instead (down from 34 gates a minute to under 32 in half a million
+    steps). So in the same passes the network is shown what the racing
+    simulators saw, and held to what it has itself just learned to do there.
+    What practice made of the race stays; what it did to the rest is undone.
+
+    ``where``: the simulators that go on with the earlier lessons (None: all
+    of them, and then there is no racing to hold). ``before``: a network to
+    be reminded of instead of the one the run began with. ``tolerance``: as
+    long as the network is no further than this from the copy (the typical
+    difference in throttle, as a percentage of full throttle), it is left
+    alone. ``wobble``: a throttle that is off by this much counts as 1
+    (teach.py's NOISE; it only sets how big a nudge is).
+    """
+
+    BATCH = 512
+
+    def __init__(self, passes: int, where=None, before=None, tolerance: float = 0.25, wobble: float = 0.05):
+        super().__init__()
+        self.passes = passes
+        self.where = None if where is None else list(where)
+        self.before = before
+        self.tolerance = tolerance
+        self.wobble = wobble
+        self.seen = None  # what the earlier lessons' simulators saw in the round just flown
+        self.raced = None  # ...and what the racing ones did
+        self._optimiser = None
+        self._rng = np.random.default_rng(0)
+
+    def _on_training_start(self) -> None:
+        if self.passes <= 0:
+            return
+        policy = self.model.policy
+        if self.before is None:
+            self.before = copy.deepcopy(policy)
+        self.before.set_training_mode(False)
+        for parameter in self.before.parameters():  # (the copy never learns)
+            parameter.requires_grad_(False)
+        # What the network does: everything but the critic's own layers and the size of its exploration noise.
+        does = [p for name, p in policy.named_parameters() if name != "log_std" and not name.startswith(("mlp_extractor.value_net", "value_net"))]
+        self._optimiser = torch.optim.Adam(does, lr=1e-4)
+
+    def _on_step(self) -> bool:
+        return True
+
+    def _on_rollout_end(self) -> None:
+        if self.passes <= 0:
+            return
+        seen = self.model.rollout_buffer.observations  # (steps, simulators, ...) until the learning that follows flattens it
+
+        def rows(simulators) -> dict:
+            return {key: values[:, simulators].reshape(-1, *values.shape[2:]).copy() for key, values in seen.items()}
+
+        simulators = next(iter(seen.values())).shape[1]
+        earlier = list(range(simulators)) if self.where is None else self.where
+        racing = [k for k in range(simulators) if k not in earlier]
+        self.seen = rows(earlier)
+        self.raced = rows(racing) if racing else None
+
+    @staticmethod
+    def apart(said: torch.Tensor, wanted: torch.Tensor) -> float:
+        """How far two sets of throttles are apart: typically, as a percentage of full throttle."""
+        return 100.0 * 0.5 * float(((said - wanted) ** 2).mean()) ** 0.5
+
+    def _on_rollout_start(self) -> None:  # (the learning from the round before has just been done)
+        if self.passes <= 0 or self.seen is None:
+            return
+        policy = self.model.policy
+        wanted = steady(self.before, self.seen)
+        away = self.apart(steady(policy, self.seen), wanted)
+        self.logger.record("remind/away_before", away)
+        learning = any(p.requires_grad for group in self._optimiser.param_groups for p in group["params"])
+        if away > self.tolerance and learning:  # (while only the critic learns, CriticFirst, there is nothing to put back)
+            shown, answers = self.seen, wanted
+            if self.raced is not None:
+                held = steady(policy, self.raced)  # what practice has just made of the race: that is to stay
+                shown = {key: np.concatenate([values, self.raced[key]]) for key, values in self.seen.items()}
+                answers = torch.cat([wanted, held])
+            for group in self._optimiser.param_groups:  # as careful as the practice is, at this point in the run
+                group["lr"] = float(self.model.lr_schedule(self.model._current_progress_remaining))
+            count = len(answers)
+            policy.set_training_mode(True)
+            for _ in range(self.passes):
+                order = self._rng.permutation(count)
+                for start in range(0, count, self.BATCH):
+                    rows = np.sort(order[start : start + self.BATCH])
+                    said = throttles(policy, {key: values[rows] for key, values in shown.items()})
+                    loss = (((said - answers[rows]) / self.wobble) ** 2).mean()
+                    self._optimiser.zero_grad()
+                    loss.backward()
+                    torch.nn.utils.clip_grad_norm_(policy.parameters(), 0.5)
+                    self._optimiser.step()
+            policy.set_training_mode(False)
+            if self.raced is not None:
+                self.logger.record("remind/race_moved", self.apart(steady(policy, self.raced), held))
+            away = self.apart(steady(policy, self.seen), wanted)
+        self.logger.record("remind/away_after", away)
+        self.seen = self.raced = None
 
 
 class CalmDown(BaseCallback):
@@ -472,12 +603,28 @@ def main() -> None:
         "--clip", type=number(above=0.0, most=1.0), default=None,
         help="how far one round of learning may move the network's answers (PPO's clip range; as it comes: 0.2)",
     )  # fmt: skip
+    parser.add_argument(
+        "--remind", type=whole(0), default=0, metavar="PASSES",
+        help="with --racing: after a round of practice that has moved what the network does in the earlier lessons, "
+        "go this many times over what the simulators saw in that round, nudging it back to what it did in the earlier "
+        "lessons when the run began, and holding what it has just learned to do in a race. So that practising the "
+        "race does not wear away the earlier lessons (0, as it comes: not at all)",
+    )  # fmt: skip
+    parser.add_argument(
+        "--remind-of", type=saved_network, default=None, metavar="ZIP",
+        help="with --remind: be reminded of what this network does, instead of the one the run began with "
+        "(to carry on a run from one of its own checkpoints)",
+    )  # fmt: skip
     parser.add_argument("--final-noise", type=number(above=0.0), default=0.03, help="exploration noise left at the end of training")
     parser.add_argument("--checkpoint-every", type=whole(1), default=250_000, help="timesteps between checkpoints")
     parser.add_argument("--resume", type=saved_network, default=None, help="continue training from this .zip")
     args = parser.parse_args()
     if args.racing > 0.0 and not args.resume:
         parser.error("--racing is practice for a network that has been taught to race: --resume one (teach.py --lesson fast)")
+    if args.remind > 0 and args.racing <= 0.0:
+        parser.error("--remind holds the earlier lessons where they are while a race is practised: it goes with --racing")
+    if args.remind_of and args.remind <= 0:
+        parser.error("--remind-of says what to be reminded of: it goes with --remind")
 
     CHECKPOINTS.mkdir(exist_ok=True)
     if (CHECKPOINTS / f"{args.run_name}_latest.zip").exists():
@@ -550,10 +697,18 @@ def main() -> None:
     calm = (0.0, 0.6) if polishing else (0.4, 0.9)
     widen = (0.0, 0.25) if args.resume else (0.2, 0.6)
 
+    reminded_of = None
+    if args.remind_of:
+        reminded_of = PPO.load(args.remind_of, device="cpu").policy
+        if reminded_of.observation_space != model.policy.observation_space:
+            venv.close()
+            parser.error(f"--remind-of: {args.remind_of} does not see what the network being practised sees")
+
     callbacks = CallbackList(
         [
             EpisodeStats(),
             CriticFirst(args.critic_first),
+            Reminder(args.remind, where=earlier, before=reminded_of),
             SpawnCurriculum(args.spawn_radius, args.spawn_speed, args.timesteps, *widen, where=earlier),
             WindCurriculum(args.max_wind, args.timesteps, where=earlier),
             BatteryCurriculum(args.low_battery, args.timesteps, end=args.battery_ramp),

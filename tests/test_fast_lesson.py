@@ -20,6 +20,11 @@ LESSON_7 = "checkpoints/lessons/7_land.zip"  # the network before it was taught 
 needs_lesson_7 = pytest.mark.skipif(not os.path.exists(LESSON_7), reason="no lesson networks in checkpoints/lessons")
 LESSON_8 = "checkpoints/lessons/8_fast.zip"  # ...and the one the racing lesson made of it
 needs_lesson_8 = pytest.mark.skipif(not os.path.exists(LESSON_8), reason="no lesson 8 network in checkpoints/lessons")
+LESSON_9 = "checkpoints/lessons/9_practice.zip"  # ...and what practising the race made of that
+RACERS = [
+    pytest.param(path, id=name, marks=pytest.mark.skipif(not os.path.exists(path), reason=f"no {name} network in checkpoints/lessons"))
+    for name, path in (("lesson 8", LESSON_8), ("lesson 9", LESSON_9))
+]
 INPUTS = len(TELEMETRY_FIELDS)
 
 
@@ -252,12 +257,12 @@ def test_only_the_newest_lessons_are_kept_when_there_are_too_many():
 
 
 # ---------------------------------------------------------------- what the lesson made of the network
-@needs_lesson_8
-def test_lesson_8s_network_races_nose_first():
+@pytest.mark.parametrize("network", RACERS)
+def test_a_network_taught_to_race_races_nose_first(network):
     from evaluate import NetworkPilot, race_room
 
     env = race_room()
-    pilot = NetworkPilot(LESSON_8, env)
+    pilot = NetworkPilot(network, env)
     assert pilot.inputs == INPUTS == 31 and pilot.can_race and pilot.can_land and pilot.can_look
     observation, _ = env.reset(seed=3, options={"start": "pad"})
     pilot.reset()
@@ -278,21 +283,39 @@ def test_lesson_8s_network_races_nose_first():
     env.close()
 
 
-@needs_lesson_8
-def test_lesson_8s_network_still_hovers_and_lands():
+@pytest.mark.parametrize("network", RACERS)
+def test_a_network_taught_to_race_still_hovers_and_lands(network):
     from env import DroneEnv
     from evaluate import NetworkPilot, fly_episode, fly_landing, landing_room
 
     env = DroneEnv()
-    pilot = NetworkPilot(LESSON_8, env)
+    pilot = NetworkPilot(network, env)
     flown = fly_episode(env, pilot, seed=5000)
     assert not flown["crashed"] and flown["error"] < 0.04  # m from the target over the last five seconds
     env.close()
     env = landing_room()
-    landed = fly_landing(env, NetworkPilot(LESSON_8, env), seed=3000)
+    landed = fly_landing(env, NetworkPilot(network, env), seed=3000)
     assert not landed["crashed"] and landed["on_station"] and landed["touchdown"] < 0.5 and landed["off"] < 0.25
     assert landed["back"] is not None and landed["back"] < 0.15  # and it took off again, back to where it was hovering
     env.close()
+
+
+@pytest.mark.skipif(not (os.path.exists(LESSON_8) and os.path.exists(LESSON_9)), reason="no lesson 8 and 9 networks in checkpoints/lessons")
+def test_practice_made_the_network_faster_round_the_same_courses():
+    """Three laps of two courses neither was trained on: what practice made of lesson 8's network gets round sooner."""
+    from evaluate import NetworkPilot, fly_race, race_room
+
+    env = race_room()
+    times = {}
+    for network in (LESSON_8, LESSON_9):
+        races = [fly_race(env, NetworkPilot(network, env), course) for course in (1, 4)]
+        assert all(race["finished"] and not race["crashed"] and race["missed"] == 0 for race in races), network
+        times[network] = sum(race["time"] for race in races)
+    env.close()
+    # Over the two races lesson 8's network takes 84.3 s. Practice took more than four seconds off that. (Not as much
+    # everywhere: on thirty courses it was not chosen on, 101 to 130, it is 1.4 s a race faster on average, faster on
+    # twenty-six of them and slower on four, by 1.3 s on course 106.)
+    assert times[LESSON_8] == pytest.approx(84.3, abs=1.0) and times[LESSON_9] < times[LESSON_8] - 2.0
 
 
 # ---------------------------------------------------------------- the lesson from the command line

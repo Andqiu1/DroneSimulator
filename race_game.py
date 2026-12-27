@@ -2,7 +2,7 @@
 
     python play_manual.py --race                 # fly it yourself
     python play_manual.py --race --demo          # watch the racing pilot fly it
-    python play_manual.py --race --demo --network checkpoints/hover_latest.zip    # watch the neural network fly it
+    python play_manual.py --race --demo --network    # watch the neural network fly it (checkpoints/lessons/9_practice.zip)
 
 It is the delivery game's drone and the delivery game's keys (game.py), in the
 huge room, with a course of gates instead of pads to land on (env/race.py).
@@ -36,6 +36,7 @@ from env.race import LAPS
 from game import ACRO, AWARE, CRASH_REASONS, CRASHED, HOME_PAD, LANDED, PAD_RADIUS, RED, AutoPilot, Controls, Game
 
 RACER = "RACER"  # how the drone is being flown while the racing pilot has it
+RACING_NETWORK = "checkpoints/lessons/9_practice.zip"  # the trained network that races best: what --network alone means
 NEXT_GATE, GATE_AFTER = TARGET, (235, 200, 70)  # the colours the next gate, and the one after it, are lit in
 RACE_DRAIN = 1.0  # the battery runs down as a real one does
 FLASH = 1.5  # s: how long "GATE 3" or a lap time stays on the screen

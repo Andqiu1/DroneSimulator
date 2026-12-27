@@ -19,7 +19,7 @@ from env.sensors import SensorNoise
 from env.world import World
 from game import (
     ACRO, ACRO_IDLE, ACRO_LOOK_UP, ACRO_RATE, AWARE, CRASHED, DRAIN, EASY, FAR_CLIMB, FAR_DRAIN, FAR_SPEED, FLYING,
-    GAME_OVER, MODE_NOTES, MOUSE_PITCH, SENSORS, SPORT, Controls, Game,
+    GAME_OVER, LANDED, MODE_NOTES, MOUSE_PITCH, OWN_MAP, SENSORS, SPORT, Controls, Game,
 )  # fmt: skip
 
 HUGE = ROOMS["huge"]
@@ -464,6 +464,134 @@ def test_the_autopilot_delivers_in_the_huge_room(seed):
         if game.deliveries or game.state in (CRASHED, GAME_OVER):
             break
     assert game.deliveries == 1 and game.state not in (CRASHED, GAME_OVER)
+
+
+def test_a_pad_keeps_four_times_as_far_from_things_in_the_huge_room():
+    from game import HEADROOM, PAD_RADIUS
+
+    small, huge = Game(seed=1), Game(seed=1, room="huge")
+    assert (small.pad_clear, small.pad_edge, small.pad_inset) == pytest.approx((PAD_RADIUS + 0.45, PAD_RADIUS + 0.4, PAD_RADIUS + 0.1))
+    assert (small.pad_apart, small.headroom, small.low_over, small.short_hop) == pytest.approx((2 * PAD_RADIUS + 0.5, HEADROOM, 1.6, 1.2))
+    for name in ("pad_clear", "pad_edge", "pad_inset", "pad_apart", "headroom", "low_over", "short_hop"):
+        assert getattr(huge, name) == pytest.approx(4.0 * getattr(small, name)), name
+    width, depth, _ = HUGE
+    too_close = on_roofs = 0
+    for seed in (100, 101, 104, 107, 109, 111):  # hills, pillars, a city, platforms...
+        game = Game(seed=seed, room="huge", kinds=terrain.ALL_STYLES, terrain="any")
+        station = game.charger
+        assert station is not None and not game._blocked(*station)
+        assert huge.pad_edge <= station[0] <= width - huge.pad_edge and huge.pad_edge <= station[1] <= depth - huge.pad_edge
+        for _ in range(8):  # the first pad, and the next few
+            x, y = game.pad
+            assert huge.pad_edge - 1e-9 <= x <= width - huge.pad_edge + 1e-9 and huge.pad_edge - 1e-9 <= y <= depth - huge.pad_edge + 1e-9
+            assert math.hypot(x - station[0], y - station[1]) >= huge.pad_apart
+            on_roofs += game.pad_height > 0.0
+            if game.pad_height > 0.0:  # up on a roof: the whole pad well inside its edges, and nothing higher beside it
+                assert any(
+                    x0 <= x <= x1 and y0 <= y <= y1 and top == game.pad_height for x0, y0, x1, y1, top in game.roofs()
+                ) and game._open_above(x, y, game.pad_height)
+                roof = [box for box in game.env.world.obstacles.tolist() if box[0] <= x <= box[3] and box[1] <= y <= box[4] and box[5] == game.pad_height]
+                assert any(min(x - b[0], b[3] - x, y - b[1], b[4] - y) >= huge.pad_inset - 1e-9 for b in roof)
+            else:
+                assert not game._blocked(x, y)
+                # (As far as the small rooms ask, 0.95 m, would not do here: many of these pads would be nearer
+                # than that to something if the lengths had not grown with the room.)
+            too_close += game.pad_height == 0.0 and game._blocked(x, y, clear=4.0 * small.pad_clear + 0.01)
+            game.home, game.home_height = game.pad, game.pad_height
+            game._choose_pad()
+    assert too_close == 0 and on_roofs >= 3  # (and pads still go up on roofs, where a roof is big enough)
+
+
+def test_the_autopilot_is_drawn_to_the_middle_of_the_pad_as_strongly_in_every_room():
+    """Coming down, the stick eases off over the last 0.8 m at the small rooms' speed, and over more where it is flown faster."""
+    from game import EASY_SPEED
+
+    pulls = {}
+    for room in ("small", "huge"):
+        game = Game(seed=3, obstacles=0, room=room, noise=False)
+        pilot = game.autopilot
+        seen = []
+        for _ in range(60 * 60):
+            c = pilot.controls()
+            if pilot.landing and game.state == FLYING:
+                x, y, _ = game.position(True)
+                off = math.hypot(pilot.goal[0] - x, pilot.goal[1] - y)
+                if off > 0.05:
+                    seen.append(math.hypot(c.forward, c.right) * game.easy_speed / off)  # (m/s asked for) per m off the pad
+            game.update(c)
+            if game.deliveries:
+                break
+        assert game.deliveries == 1 and len(seen) > 10, room
+        pulls[room] = float(np.median(seen))
+    assert pulls["small"] == pytest.approx(EASY_SPEED / 0.8, rel=0.02)
+    assert pulls["huge"] == pytest.approx(pulls["small"], rel=0.02)  # (it was 2.4 times that: 6 m/s over the same 0.8 m)
+
+
+@pytest.mark.parametrize("knows", [AWARE, OWN_MAP])
+@pytest.mark.parametrize("room, clear", [("small", 0.25), ("huge", 1.0)])
+def test_taking_off_the_autopilot_climbs_clear_of_what_it_stood_on_and_plans_again_from_there(room, clear, knows):
+    """A quarter of a metre in the small rooms, four times that in the room built four times larger: and then a fresh plan.
+
+    (A way planned standing on a roof begins with a hop to the nearest free cube. In the huge room that can be
+    the cube under the roof, and a drone that was led there bobbed over its roof until the battery sent it off.)
+    """
+    game = Game(seed=3, room=room, knows=knows, noise=False)
+    pilot = game.autopilot
+    assert game.state == LANDED
+    stood_at = game.position(True)[2]
+    again, plan_again = [], pilot._plan_again
+
+    def watched():
+        again.append((game.env.exact_readings().below, game.position(True)[2]))
+        plan_again()
+
+    pilot._plan_again = watched
+    for _ in range(60 * 10):
+        c = pilot.controls()
+        if not again:  # still taking off: straight up, and nothing else
+            assert (c.up, c.forward, c.right, c.turn) == (1.0, 0.0, 0.0, 0.0)
+        game.update(c)
+        if again:
+            break
+    assert len(again) == 1 and not pilot._lifting
+    below, height = again[0]
+    assert clear <= below < clear + 0.25 * game.scale  # it planned again as soon as it was that far clear, and not before
+    assert pilot.follower is not None and pilot.path[0][2] == pytest.approx(height, abs=0.02)  # ...from up there
+    assert pilot.path[0][2] > stood_at + clear - 0.05
+    # It does not plan again for having taken off once: only the next time it has stood on something.
+    for _ in range(30):
+        game.update(pilot.controls())
+    assert len(again) == 1
+
+
+def test_on_its_own_map_the_autopilot_leaves_a_roof_in_the_huge_room():
+    """Course 111: the second pad stands on a roof 11 m up, and the third is across the room on the floor.
+
+    Planning the way there while it stood on the roof, it was led to the free cube under the roof it stood on.
+    It bobbed over that roof from 44 s to 200 s, when its battery sent it to charge: two deliveries in four minutes.
+    Planning again once it is a metre clear, it makes the third at 64 s (and fourteen in the four minutes).
+    """
+    game = Game(seed=111, room="huge", knows=OWN_MAP, kinds=terrain.ALL_STYLES, terrain="any")
+    for _ in range(60 * 75):
+        game.update(game.autopilot.controls())
+        if game.deliveries >= 3 or game.state in (CRASHED, GAME_OVER):
+            break
+    assert game.deliveries >= 3 and game.state not in (CRASHED, GAME_OVER)
+
+
+@pytest.mark.parametrize("room, near", [("small", 0.15), ("big", 0.15), ("huge", 0.36)])
+def test_over_the_pad_is_a_wider_place_where_the_room_is_flown_faster(room, near):
+    """15 cm from the end of its path counts as there in the small rooms; in the huge one, flown 2.4 times faster, 36 cm."""
+    for knows in (AWARE, OWN_MAP):
+        game = Game(seed=3, room=room, knows=knows, noise=False)
+        pilot = game.autopilot
+        pilot.controls()  # (it plans)
+        assert pilot.arrive == pytest.approx(near)
+        assert pilot.follower is not None and pilot.follower.arrive == pytest.approx(near)
+        if knows == OWN_MAP:  # ...and every path its navigator plans from now on is flown to the same nearness
+            assert pilot.navigator.follow["arrive"] == pytest.approx(near)
+            pilot.navigator.replan()
+            assert pilot.navigator.follower.arrive == pytest.approx(near)
 
 
 def test_senses_can_be_shown_a_room_made_smaller():

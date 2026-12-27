@@ -101,7 +101,7 @@ from game import (  # noqa: F401  (the rules; the tests reach some of these thro
 )
 from env.race import LAPS
 from options import SCALE, number, picture, saved_network, whole
-from race_game import RaceGame
+from race_game import RACING_NETWORK, RaceGame
 
 MODE_KEYS = {pygame.K_1: EASY, pygame.K_2: SPORT, pygame.K_3: ACRO}  # manual is deliberately not on a key: see above
 MODE_WORDS = {"easy": EASY, "sport": SPORT, "fpv": ACRO, "manual": MANUAL}  # what --mode calls them
@@ -374,9 +374,9 @@ def main() -> None:
     )  # fmt: skip
     parser.add_argument("--laps", type=whole(1, 99), default=None, help="--race: how many laps a race is (as it comes: 3)")
     parser.add_argument(
-        "--network", type=saved_network, default=None, metavar="ZIP",
-        help="--race: F (and --demo) hands the drone to this trained network instead of the racing pilot "
-        "(checkpoints/hover_latest.zip is the supplied one)",
+        "--network", type=saved_network, nargs="?", const=RACING_NETWORK, default=None, metavar="ZIP",
+        help="--race: F (and --demo) hands the drone to a trained network instead of the racing pilot. "
+        f"--network alone: the one that races best ({RACING_NETWORK}); or name another",
     )  # fmt: skip
     parser.add_argument(
         "--knows", choices=sorted(KNOWS_WORDS), default="everything",
