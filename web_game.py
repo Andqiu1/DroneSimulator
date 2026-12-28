@@ -43,14 +43,14 @@ FLIGHT_KEYS = (
     "KeyW", "KeyS", "KeyA", "KeyD", "Space", "ShiftLeft", "ShiftRight", "KeyQ", "KeyE", "ArrowLeft", "ArrowRight",
 )  # fmt: skip
 HELP = (
-    "MOUSE turn   W/S forward/back   A/D left/right   SPACE up   SHIFT down   Q/E turn   M free the mouse",
-    "V first/third person   B room view ([ ] walk round)   1 easy  2 sport  3 FPV   R to pad   N next course   K knock",
+    "MOUSE turn   W/S forward/back   A/D left/right   SPACE up   SHIFT down   Q/E turn   K knock   M free the mouse",
+    "V first/third person   B room view ([ ] walk round)   1 easy  2 sport  3 FPV   T faster mode   R to pad",
     "F autopilot   I what it knows (everything / own map / sensors only)   P show the path   H hide these lines",
-    f"C what the camera sees   X the camera's own 32 x 32 picture   yellow pad: recharge in {CHARGE_SECONDS:.0f} s",
+    f"N next course   C what the camera sees   X the camera's own 32 x 32 picture   yellow pad: recharge in {CHARGE_SECONDS:.0f} s",
 )
 RACE_HELP = (
     "MOUSE turn (FPV: and nose up/down)   W/S nose down/up   A/D roll   SPACE more power   SHIFT less   Q/E turn",
-    "1 easy  2 sport  3 FPV (1 or 2 rights it from any angle)   R start again   N next course   M free the mouse",
+    "1 easy  2 sport  3 FPV   T faster mode   R start again   N next course   M free the mouse",
     "V first/third person   B room view ([ ] walk round)   F the racing pilot flies   P show the racing line   H hide",
     "through the green gate, then the yellow one: three laps. The clock starts at the first gate",
 )
@@ -84,11 +84,14 @@ class WebGame:
         mouse_turn: float = MOUSE_TURN,
         race: bool = False,
         laps: int | None = None,
+        faster: bool = False,
     ):
         """``race``: the race (race_game.py) and not the delivery game. It starts in FPV mode unless ``mode`` says otherwise.
 
         ``room``, ``knows`` and ``terrain_kind`` belong to the delivery game (left out: the huge room, an
         autopilot that knows everything, any kind of course), and ``laps`` to the race (left out: three).
+        ``faster``: the game starts in the faster mode (the T key). The EASY keys are twice as fast; the delivery
+        game's autopilot hurries along its path, and in a race the racing pilot at the F key is the one in a hurry.
         """
         if view not in VIEW_WORDS:
             raise ValueError(f"view must be one of {sorted(VIEW_WORDS)}, not {view!r}")
@@ -101,7 +104,7 @@ class WebGame:
                     raise ValueError(f"{name} is for the delivery game, not for a race")
             if laps is not None and not 1 <= int(laps) <= 99:
                 raise ValueError(f"laps must be from 1 to 99, not {laps!r}")
-            self.game = RaceGame(seed, noise, MODE_WORDS[(mode or "fpv").lower()], LAPS if laps is None else int(laps), drain)
+            self.game = RaceGame(seed, noise, MODE_WORDS[(mode or "fpv").lower()], LAPS if laps is None else int(laps), drain, faster)
         else:
             room = "huge" if room is None else room
             knows = "everything" if knows is None else knows
@@ -116,7 +119,7 @@ class WebGame:
                 raise ValueError(f"terrain must be any or one of {terrain.ALL_STYLES}, not {terrain_kind!r}")
             self.game = Game(
                 seed, obstacles, noise, MODE_WORDS[(mode or "easy").lower()], drones, terrain_kind, drain,
-                knows=KNOWS_WORDS[knows], room=room, kinds=terrain.ALL_STYLES,
+                knows=KNOWS_WORDS[knows], room=room, kinds=terrain.ALL_STYLES, faster=faster,
             )  # fmt: skip
         self.demo = demo  # the computer flies, and cannot be interrupted
         self.auto = demo  # the autopilot is flying (F)
@@ -151,6 +154,8 @@ class WebGame:
         game = self.game
         if code in MODE_KEYS:
             game.set_mode(MODE_KEYS[code])
+        elif code == "KeyT":
+            game.set_faster(not game.faster)
         elif code == "KeyV":
             self.view = CHASE if self.view == FPV else FPV
         elif code == "KeyB":
@@ -292,6 +297,8 @@ class WebGame:
             hud.append("AUTOPILOT" + ("" if self.demo else " (any flight key takes over)"))
         elif not self.demo:
             hud.append("mouse steers (M frees it)" if self.mouse_look else "click to steer with the mouse")
+        if game.faster_note:
+            hud.append(game.faster_note)
         if (self.auto or self.show_path or self.told > 0.0) and not self.race:
             hud.append(KNOWS_NOTES[game.knows] + ("" if self.demo else "  (I)"))
         if self.auto or self.show_path:

@@ -1071,7 +1071,7 @@ function catchMouse(on) {
 const GAME_KEYS = new Set([
   "KeyW", "KeyA", "KeyS", "KeyD", "KeyQ", "KeyE", "Space", "ShiftLeft", "ShiftRight", "ArrowLeft", "ArrowRight",
   "ArrowUp", "ArrowDown", "Digit1", "Digit2", "Digit3", "KeyV", "KeyB", "KeyR", "KeyN", "KeyK", "KeyF", "KeyI", "KeyP",
-  "KeyC", "KeyX", "KeyH", "KeyM", "BracketLeft", "BracketRight",
+  "KeyC", "KeyX", "KeyH", "KeyM", "KeyT", "BracketLeft", "BracketRight",
 ]);
 
 /** What the page does when something happens (a key, the mouse). Python runs in here too (N builds a room), so

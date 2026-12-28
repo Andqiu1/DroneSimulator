@@ -21,9 +21,10 @@ needs_lesson_7 = pytest.mark.skipif(not os.path.exists(LESSON_7), reason="no les
 LESSON_8 = "checkpoints/lessons/8_fast.zip"  # ...and the one the racing lesson made of it
 needs_lesson_8 = pytest.mark.skipif(not os.path.exists(LESSON_8), reason="no lesson 8 network in checkpoints/lessons")
 LESSON_9 = "checkpoints/lessons/9_practice.zip"  # ...and what practising the race made of that
+LESSON_10 = "checkpoints/lessons/10_faster.zip"  # ...and that one taught again, by the racing pilot in a hurry
 RACERS = [
     pytest.param(path, id=name, marks=pytest.mark.skipif(not os.path.exists(path), reason=f"no {name} network in checkpoints/lessons"))
-    for name, path in (("lesson 8", LESSON_8), ("lesson 9", LESSON_9))
+    for name, path in (("lesson 8", LESSON_8), ("lesson 9", LESSON_9), ("lesson 10", LESSON_10))
 ]
 INPUTS = len(TELEMETRY_FIELDS)
 
@@ -276,7 +277,8 @@ def test_a_network_taught_to_race_races_nose_first(network):
             nose.append(abs(math.atan2(math.sin(env.heading - dyn.euler[2]), math.cos(env.heading - dyn.euler[2]))))
             fastest = max(fastest, math.sqrt(dyn.vx**2 + dyn.vy**2 + dyn.vz**2))
     race = env.race
-    assert race.passed >= 12 and race.lap >= 1 and 11.0 < race.lap_times[0] < 17.0  # (the racing pilot: about 13.5 s a lap)
+    # (The racing pilot: about 13.5 s a lap. In a hurry, which is what lesson 10 was shown: about 11 s.)
+    assert race.passed >= 12 and race.lap >= 1 and 9.0 < race.lap_times[0] < 17.0
     assert fastest > 11.0  # m/s: before the lesson it flew these courses at 3
     # Its nose is where it is going. (After the first, flawed lesson it was typically 108 degrees off.)
     assert math.degrees(np.median(nose)) < 20.0 and math.degrees(np.quantile(nose, 0.9)) < 35.0

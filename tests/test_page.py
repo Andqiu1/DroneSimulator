@@ -213,6 +213,11 @@ def test_the_address_can_ask_for_a_race_and_for_fpv(tmp_path):
         "?race=1&mode=sport&view=first": dict(race=True, mode="sport", view="first"),
         "?race=1&laps=1": dict(race=True, laps=1),
         "?race=1&laps=99": dict(race=True, laps=99),
+        "?race=1&demo=1&faster=1": dict(race=True, demo=True, faster=True),
+        "?race=1&Faster": dict(race=True, faster=True),
+        "?race=1&faster=no": dict(race=True),
+        "?faster=1": dict(faster=True),  # (the delivery game has a faster mode too)
+        "?demo=1&faster=yes&seed=7": dict(demo=True, faster=True, seed=7),
         "?race=0": {},
         "?race=off&seed=4": dict(seed=4),
         "?mode=fpv": dict(mode="fpv"),
@@ -222,6 +227,7 @@ def test_the_address_can_ask_for_a_race_and_for_fpv(tmp_path):
     bad = {
         "?race=maybe": "race", "?race=2": "race", "?race=1&laps=0": "laps", "?race=1&laps=100": "laps",
         "?race=1&laps=two": "laps", "?race=1&laps=": "laps", "?race=1&laps=-3": "laps", "?race=1&laps=2.5": "laps",
+        "?race=1&faster=very": "faster", "?faster=2": "faster",
     }  # fmt: skip
     told = run_page(tmp_path, {"addresses": [*good, *bad], "asks": []})
     answers = dict(zip([*good, *bad], told["addresses"]))
@@ -237,6 +243,12 @@ def test_the_address_can_ask_for_a_race_and_for_fpv(tmp_path):
     assert not flown.race and flown.game.mode == ACRO and json.loads(flown.room())["size"] == [80.0, 60.0, 20.0]
     with pytest.raises(ValueError, match="laps is for a race"):
         WebGame(**answers["?laps=5"]["options"])
+    hurried = WebGame(**answers["?race=1&demo=1&faster=1"]["options"])
+    assert hurried.race and hurried.game.faster and hurried.game.racer.hurry and hurried.auto
+    assert not WebGame(**answers["?race=1&faster=no"]["options"]).game.faster
+    delivering = WebGame(**answers["?demo=1&faster=yes&seed=7"]["options"])
+    assert not delivering.race and delivering.game.faster and delivering.auto
+    assert WebGame(**answers["?faster=1"]["options"]).game.faster and not WebGame(seed=7).game.faster
 
 
 # ---------------------------------------------------------------- the page's clock

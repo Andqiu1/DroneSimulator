@@ -17,7 +17,7 @@ from env.drone_env import FAST_SCALE, ROOMS
 from env.factory import hover_throttle, make_race_env, to_action, to_throttle
 from env.rotations import rotate_inverse
 from game import ACRO, CRASHED, EASY, FLYING, LANDED, SPORT, Controls
-from race_game import GATE_AFTER, NEXT_GATE, RaceAutoPilot, RaceGame, clock
+from race_game import GATE_AFTER, NEXT_GATE, RACER, RaceAutoPilot, RaceGame, clock
 
 HUGE = ROOMS["huge"]
 PACE = TELEMETRY_FIELDS.index("pace")
@@ -518,6 +518,74 @@ def test_the_racing_pilot_wins_the_game_and_the_screen_says_so():
     assert game.course == 4 and game.best_lap is None and game.best_race is None and game.state == LANDED
 
 
+def test_the_racing_pilot_at_the_f_key_can_be_in_a_hurry():
+    """The faster mode in a race (T; --race --faster; ?race=1&faster=1 on the page): the same game, with the other racing pilot."""
+    times = {}
+    for hurry in (False, True):
+        game = RaceGame(seed=3, faster=hurry)
+        assert game.faster is hurry and game.racer.hurry is hurry
+        assert game.faster_note == ("FASTER MODE (T): the easy keys and the racing pilot" if hurry else None)
+        assert game.auto_note == ("AUTOPILOT: the racing pilot, in a hurry" if hurry else "AUTOPILOT: the racing pilot")
+        pilot = game.autopilot
+        for _ in range(60 * 70):
+            game.update(pilot.controls())
+            if game.race.finished is not None or game.state == CRASHED:
+                break
+        assert game.state == FLYING and game.race.finished is not None and game.race.lap == 3, hurry
+        times[hurry] = game.race.finished
+        if hurry:  # R and N keep the mode: it is the game's, not the race's
+            game.respawn()
+            assert game.faster and game.racer.hurry
+            game.new_game()
+            assert game.faster and game.racer.hurry and game.course == 4
+    assert times[True] < 0.87 * times[False]  # 31 s where the racing pilot takes 40
+    assert not RaceGame(seed=3).faster  # (as it comes: the racing pilot as it is)
+    # A network at the F key is named as itself, and flies as it was taught to, whatever the mode.
+    game = RaceGame(seed=3, faster=True)
+    game.fly_with(Stand_in(game.env.dyn))
+    assert game.auto_note == "AUTOPILOT: the neural network"
+    assert game.faster_note == "FASTER MODE (T): the easy keys, not the neural network"
+
+
+def test_t_switches_the_racing_pilot_in_the_middle_of_a_race():
+    """The faster mode switched on and off as the racing pilot flies: the other pilot takes over where the drone is."""
+    from evaluate import clearance
+
+    game = RaceGame(seed=3)
+    game.env.use_camera(False)
+    pilot, usual = game.autopilot, game.racer
+    rng = np.random.default_rng(3)
+    switch_at, switches, closest, top = 2.0, 0, math.inf, {False: 0.0, True: 0.0}
+    for tick in range(60 * 70):
+        if tick / 60 >= switch_at:
+            game.set_faster(not game.faster)
+            assert game.racer.hurry is game.faster and game._flying_as is None  # (a pilot with nothing in its head)
+            switches += 1
+            switch_at += rng.uniform(0.5, 5.0)
+        game.update(pilot.controls())
+        assert game.state != CRASHED, (tick / 60, switches)
+        if game.race.clock is not None:
+            top[game.faster] = max(top[game.faster], float(np.linalg.norm(game.env.dyn.velocity)))
+            closest = min(closest, clearance(game.env))
+        if game.race.finished is not None:
+            break
+    assert game.race.finished is not None and game.race.lap == 3 and switches >= 8
+    assert 30.5 < game.race.finished < 41.0  # (between the two pilots' races: 31 s and 40 s)
+    assert closest > 0.9  # m: as far from the frames as either pilot keeps by itself
+    assert top[True] > top[False] + 1.0
+    # Switched to what it already is, nothing happens: the pilot is the same one, with what it has in its head.
+    game.set_faster(game.faster)
+    kept = game.racer
+    game.update(pilot.controls())
+    game.set_faster(game.faster)
+    assert game.racer is kept and game._flying_as == RACER and usual is not kept
+    # With the pilot's own hands on the keys, T does not take the drone off them.
+    game.update(Controls())
+    flown = game._flying_as
+    game.set_faster(not game.faster)
+    assert game._flying_as == flown != RACER
+
+
 def test_the_racing_line_is_what_p_shows_in_a_race():
     game = RaceGame(seed=3)
     path = game.autopilot.path
@@ -623,6 +691,18 @@ def test_the_window_refuses_what_a_race_is_not():
     assert done.returncode == 2 and "--laps is for --race" in done.stderr
 
 
+def test_the_window_runs_a_race_with_the_pilot_in_a_hurry():
+    gates = {}
+    for words in ([], ["--faster"]):
+        done = subprocess.run(
+            [sys.executable, "play_manual.py", "--race", "--demo", "--seed", "3", "--max-frames", "900", *words],
+            capture_output=True, text=True, env={**os.environ, "SDL_VIDEODRIVER": "dummy"},
+        )  # fmt: skip
+        assert done.returncode == 0, done.stderr
+        gates[bool(words)] = int(re.search(r"gates (\d+)", done.stdout).group(1))
+    assert gates[True] > gates[False] >= 5  # fifteen seconds from the pad: further round, in a hurry
+
+
 def test_the_window_runs_a_race_from_the_command_line():
     done = subprocess.run(
         [sys.executable, "play_manual.py", "--race", "--demo", "--seed", "3", "--laps", "1", "--max-frames", "400"],
@@ -722,7 +802,7 @@ def test_a_network_for_the_race_is_asked_for_on_the_command_line():
 def test_a_network_asked_for_by_no_name_is_the_one_that_races_best():
     from race_game import RACING_NETWORK
 
-    assert RACING_NETWORK == "checkpoints/lessons/9_practice.zip"
+    assert RACING_NETWORK == "checkpoints/lessons/10_faster.zip"  # (lesson 10: three laps in 33 s, where lesson 9's takes 40)
     if not os.path.exists(RACING_NETWORK):
         pytest.skip("no lesson networks in checkpoints/lessons")
     quiet = {**os.environ, "SDL_VIDEODRIVER": "dummy"}
@@ -733,7 +813,7 @@ def test_a_network_asked_for_by_no_name_is_the_one_that_races_best():
     assert done.returncode == 0, done.stderr
     assert "was never taught to race" not in done.stdout
     gates = re.search(r"gates (\d+)", done.stdout)
-    assert gates and int(gates.group(1)) >= 5, done.stdout  # fifteen seconds from the pad: it is well into its first lap
+    assert gates and int(gates.group(1)) >= 6, done.stdout  # fifteen seconds from the pad: it is well into its first lap
 
 
 def test_the_page_plays_a_race():
@@ -764,6 +844,18 @@ def test_the_page_plays_a_race():
             WebGame(seed=3, race=True, **wrong)
     with pytest.raises(ValueError, match="laps is for a race"):
         WebGame(seed=3, laps=3)
+    # ?race=1&demo=1&faster=1: the racing pilot in a hurry. And T, which switches it as the race is flown.
+    page = WebGame(seed=3, race=True, demo=True, faster=True)
+    for _ in range(240):
+        state = json.loads(page.frame(1))
+    assert page.game.faster and page.game.racer.hurry and state["hud"][0] == "AUTOPILOT: the racing pilot, in a hurry"
+    assert "FASTER MODE (T): the easy keys and the racing pilot" in state["hud"]
+    page.key("KeyT", True)
+    page.key("KeyT", False)
+    state = json.loads(page.frame(1))
+    assert not page.game.faster and not page.game.racer.hurry and state["hud"][0] == "AUTOPILOT: the racing pilot"
+    assert not any("FASTER" in line for line in state["hud"])
+    assert not WebGame(seed=3, race=True).game.faster
 
 
 def test_a_demonstration_race_goes_on_to_the_next_course_by_itself():

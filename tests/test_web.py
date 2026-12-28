@@ -37,7 +37,7 @@ KEYS = {
     "ArrowLeft": pygame.K_LEFT, "ArrowRight": pygame.K_RIGHT, "ArrowUp": pygame.K_UP, "ArrowDown": pygame.K_DOWN,
     "Digit1": pygame.K_1, "Digit2": pygame.K_2, "Digit3": pygame.K_3, "KeyV": pygame.K_v, "KeyB": pygame.K_b, "KeyR": pygame.K_r,
     "KeyN": pygame.K_n, "KeyK": pygame.K_k, "KeyF": pygame.K_f, "KeyI": pygame.K_i, "KeyP": pygame.K_p,
-    "KeyC": pygame.K_c, "KeyX": pygame.K_x, "KeyH": pygame.K_h,
+    "KeyC": pygame.K_c, "KeyX": pygame.K_x, "KeyH": pygame.K_h, "KeyT": pygame.K_t,
     "BracketLeft": pygame.K_LEFTBRACKET, "BracketRight": pygame.K_RIGHTBRACKET,
 }  # fmt: skip
 

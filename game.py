@@ -74,6 +74,20 @@ ACRO_ACCEL = math.radians(3000.0)  # rad/s^2: how quickly a key's spin builds up
 ACRO_THROTTLE = 6.0  # per second: how quickly SPACE and SHIFT take hold, and let go
 ACRO_IDLE = 0.08  # the least the rotors push, as a share of the drone's weight (SHIFT held, or upside down)
 ACRO_LOOK_UP = math.radians(25.0)  # FPV: first person looks this far up from the nose (a racing drone's camera is tilted so)
+# The faster mode (T). Flown the EASY way, by the pilot or by the autopilot, the drone may go this many times as fast...
+FASTER = 2.0
+FASTER_LEAN = math.radians(55.0)  # ...leaning this far for it (as far as the racing pilot leans) and not the usual 30 degrees...
+FASTER_SPARE = 1.1  # ...but no further than its battery can hold it up at, with this much thrust in hand
+FASTER_BRAKE = 4.0  # m/s^2: the autopilot is back at its usual speed for every corner of its path, braking this hard at most
+FASTER_LAG = 0.5  # s: ...reckoned from where it will be this much later (its speed runs that far behind what is asked)
+FASTER_ON_PATH = 0.25  # m (in a room built life size): the autopilot only hurries while it is this near its path...
+FASTER_STRAYED = 0.6  # m: ...and in no room further off than this (0.8 m off, it plans again from where it is)...
+FASTER_SLOWED = 1.12  # ...which it does not do in a hurry: only once it is back at this much of its usual cruising speed
+FASTER_ACROSS = 0.25  # ...and moving across it no faster than this much of its usual cruising speed...
+FASTER_NOSE = math.radians(20.0)  # ...and with its nose no further than this from the way the path goes
+FASTER_AHEAD = 1.0  # s: in a hurry it flies at a point this far ahead on its path (at least as far as the carrot is)
+FASTER_GAIN = 1.5  # m/s: ...and asks for no more than this much above the speed it has: it gathers speed, it does not lurch
+FASTER_CLIMB = 0.8  # up and down it goes as it always does: it flies no faster than lets it keep up with its path at this much of that
 MOUSE_PITCH = 0.15  # degrees of pitch per pixel the mouse moves forward or back (FPV only)
 
 PAD_RADIUS = 0.5  # m
@@ -107,6 +121,7 @@ class Controls:
     turn_by: float = 0.0  # an extra turn this tick, in radians (+ = left). This is what moving the mouse gives
     pitch_by: float = 0.0  # FPV only: an extra pitch this tick, in radians (+ = nose down). The mouse, pushed forward
     auto: bool = False  # these come from the autopilot: fly them the EASY way, whatever mode the pilot has chosen
+    speed: float | None = None  # the autopilot in a hurry: fly this fast (m/s) the way the sticks point, however far they are pushed
 
 
 class Game:
@@ -124,7 +139,9 @@ class Game:
         knows: str = AWARE,
         room: str = "small",
         kinds: tuple[str, ...] = STYLES,
+        faster: bool = False,
     ):
+        self.faster = bool(faster)  # the faster mode (T, set_faster): the EASY way flies twice as fast, leaning further
         # A room whose course is built larger than life (the huge one: four times) is flown faster, and
         # planned in bigger cubes that keep further from everything: there is the room for it, and at
         # that speed the need. The camera sees that much further too. Everything else is life size:
@@ -164,6 +181,7 @@ class Game:
         )
         self.env = self._simulator(config)
         self.controller = FlightController.for_drone(self.env.dyn)
+        self._usual_lean = self.controller.gains.max_tilt  # rad: how far the EASY way leans when it is not in a hurry
         self._forget()
         self.mode = mode  # how the pilot has chosen to fly
         self.knows = knows  # what the autopilot is allowed to know: AWARE, OWN_MAP or SENSORS
@@ -226,7 +244,22 @@ class Game:
         """Openings to light up: ``(x, y, z, facing, width, height, colour)`` each. Only a race has any."""
         return []
 
-    auto_note = "AUTOPILOT: flies the easy way"  # the screen's first line while the autopilot has the controls
+    @property
+    def auto_note(self) -> str:
+        """The screen's first line while the autopilot has the controls."""
+        if self.faster and self.knows == AWARE:
+            return "AUTOPILOT: flies the easy way, in a hurry"
+        return "AUTOPILOT: flies the easy way"
+
+    @property
+    def faster_note(self) -> str | None:
+        """A line for the screen while the faster mode is on. None: it is off."""
+        if not self.faster:
+            return None
+        if self.knows != AWARE:
+            return "FASTER MODE (T): the easy keys, not this autopilot"  # (it hurries only when it knows the whole room)
+        return "FASTER MODE (T): the easy keys and the autopilot"
+
     wants_pictures = False  # does whoever flies at the F key look through the camera, whatever it knows? (race_game.py)
 
     # ------------------------------------------------------------------ starting and restarting
@@ -291,6 +324,32 @@ class Game:
         if not self._auto:
             self._fly_as(mode)
 
+    def set_faster(self, on: bool) -> None:
+        """The faster mode, on or off (the T key).
+
+        Flown the EASY way, a held key is then twice the usual speed, and the drone may lean as far as the
+        racing pilot does to get there and to stop again (``lean_in_a_hurry``). The autopilot, which flies
+        the EASY way, hurries along the straight stretches of its path and is back at its usual speed for
+        every corner and for the end (``AutoPilot.hurried``): only when it knows the whole room. Flown the
+        SPORT or the FPV way nothing changes: those are already as fast as they are leant.
+        """
+        self.faster = bool(on)
+
+    def lean_in_a_hurry(self, volts: float) -> float:
+        """How far the EASY way may lean in the faster mode (rad), on a battery at ``volts``.
+
+        As far as the racing pilot leans, 55 degrees, on a battery that can hold the drone up at that lean
+        with a tenth of its thrust in hand. Leaning 55 degrees takes 1.74 times the drone's weight to hold
+        its height, and a battery that is running down cannot push that hard for long (working hard, the
+        rotors push 2.3 times the drone's weight on a full battery and 1.6 times on one a fifth full):
+        leant further than its thrust allows, the drone sinks. So the lean comes down with the voltage,
+        to 47 degrees on a battery a fifth full, and never below the usual 30 degrees.
+        """
+        c = self.controller
+        thrust = 4.0 * c.max_thrust * (volts / c.full_voltage) ** 2
+        holds = math.acos(min(1.0, FASTER_SPARE * c.mass * c.gravity / max(1e-9, thrust)))
+        return min(FASTER_LEAN, max(self._usual_lean, holds))
+
     def _fly_as(self, mode: str) -> None:
         """Change the way the drone is being flown, in mid-air if need be: nothing is carried over from the old way."""
         self._flying_as = mode
@@ -304,6 +363,7 @@ class Game:
         self._key_turn = 0.0  # rad/s: the turn the keys are asking for, after smoothing
         self._spin = [0.0, 0.0, 0.0]  # rad/s: FPV: the roll, pitch and turn the keys are asking for, after smoothing
         self._lift = 0.0  # FPV: how far SPACE (+) or SHIFT (-) has taken hold, -1 to 1
+        self._hurried = False  # the faster mode: the autopilot has hurried, and is not back at a usual speed yet
         self._stay_xy: tuple[float, float] | None = None  # the spot on the map to stay over, once stopped
         self._stay_z: float | None = None  # the height to stay at, once stopped
         self._free_xy = self._free_z = 0.0  # s: how long ago the keys were let go
@@ -444,6 +504,8 @@ class Game:
         if fix != self._fix:  # the two do not agree about where "here" is: let go of the place being held
             self._fix, self._stay_xy, self._stay_z, self._seen_p = fix, None, None, None
         turn = self._turn_rate(c, s.euler[2], dt)
+        if mode != EASY:  # (the faster mode's further lean is the EASY way's alone: nothing of it is left behind)
+            self.controller.gains.max_tilt, self._hurried = self._usual_lean, False
         if mode == MANUAL:
             # No flight controller at all. SPACE and SHIFT move the throttle
             # (it stays where you leave it); the other keys speed up some motors
@@ -465,8 +527,31 @@ class Game:
 
         # EASY: the keys ask for a speed, measured from where the nose points.
         push = max(1.0, math.hypot(c.forward, c.right))  # two keys at once must not be faster than one
-        ahead, leftward = self.easy_speed * c.forward / push, -self.easy_speed * c.right / push
+        # The faster mode: a held key is twice the speed, and the drone may lean further for it. The autopilot
+        # says for itself how fast it wants to go (``speed``: only on the straight stretches of its path).
+        # Once it has hurried, the autopilot keeps the further lean until it is back at a speed the usual way
+        # flies at: it is what it brakes with, when the hurry ends with the drone still going fast.
+        if c.auto:
+            hurrying = self.faster and c.speed is not None
+            self._hurried = hurrying or (self._hurried and math.hypot(s.velocity[0], s.velocity[1]) > self.easy_speed)
+        else:
+            hurrying, self._hurried = False, False
+        leans_far = self._hurried if c.auto else self.faster
+        self.controller.gains.max_tilt = self.lean_in_a_hurry(s.voltage) if leans_far else self._usual_lean
+        top = self.easy_speed * (FASTER if self.faster and not c.auto else 1.0)
+        ahead, leftward = top * c.forward / push, -top * c.right / push
+        if hurrying:
+            pointing = math.hypot(c.forward, c.right)
+            if pointing > 1e-6:
+                ahead, leftward = c.speed * c.forward / pointing, -c.speed * c.right / pointing
         yaw = s.euler[2]
+        if self.faster and not c.auto:
+            # "Forward" is the way the nose points on the map. Leaning forward and to one side at once, a
+            # nose swings round on the map without the drone having turned at all: by 8 degrees at the
+            # usual 30, and by 27 at the 55 this mode leans. Steered by that, a drone held on a diagonal at
+            # 10 m/s flew a wavy line with its nose swinging 25 degrees each way. So here "forward" is the
+            # heading the flight controller is holding, which a lean does not move.
+            yaw = _heading(s.quat, yaw)
         cos_yaw, sin_yaw = math.cos(yaw), math.sin(yaw)
 
         # Where the drone is and how fast it is going, by its own sensors. Both
@@ -925,6 +1010,22 @@ class Game:
         return math.hypot(max(x0 - x, 0.0, x - x1), max(y0 - y, 0.0, y - y1)) < clear and z0 < low
 
 
+def _heading(quat, otherwise: float) -> float:
+    """The heading (rad) the drone has, whatever its lean: the one its flight controller would call its heading.
+
+    The flight controller leans the drone by pointing its "up" where the push is wanted, and keeps the nose
+    as near the wanted heading as that allows (``fly_velocity``). So the heading is the level direction that
+    the nose lies under, in the upright plane through "up". Level, that is where the nose points. Leaning
+    forward and sideways at once, the nose is somewhere else on the map and the heading has not moved.
+    ``otherwise``: what to say when the drone is nearly on its side or over, where there is no such thing.
+    """
+    nose, up = rotate(quat, (1.0, 0.0, 0.0)), rotate(quat, (0.0, 0.0, 1.0))
+    if up[2] < 0.25:
+        return otherwise
+    back = nose[2] / up[2]
+    return math.atan2(nose[1] - back * up[1], nose[0] - back * up[0])
+
+
 def _fraction(value: float) -> float:
     return min(1.0, max(0.0, value))
 
@@ -1019,6 +1120,8 @@ class AutoPilot:
         self._lost_for = 0.0  # s: how long it has been hovering with no way to go, since it last looked for one
         self._stuck_for = 0.0  # s: ...and since it last had one
         self.tight = False  # the path it has keeps less than half a metre from things: there was no other
+        self.slowing = False  # the faster mode: it wants another path, and is getting back to a usual speed first
+        self.unhurried: str | None = None  # the faster mode: why it is not hurrying just now (None: it is)
         self.finder: Wayfinder | None = None  # SENSORS: feels its way, with no path at all
         self._finder_for = None  # the flight and the goal that Wayfinder is on
         self._anchor = (0.0, 0.0, 0.0)  # where in the room its dead reckoning starts from (only for drawing it)
@@ -1193,7 +1296,19 @@ class AutoPilot:
         )
         # (Knowing the whole room it asks again on the ground too: it is not waiting to see more, only for a way.)
         self._lost_for = self._lost_for + game.env.dt if self.lost and (self.aware or not landed) else 0.0
-        if self._wanted() != self._planned_for or (landed and not self._on_floor) or self._lost_for > self.TRY_AGAIN:
+        # In a hurry it does not turn onto another path. A path is planned from where the drone is, and at 10 m/s
+        # the drone is somewhere else by the time it has turned: metres off a path that keeps a metre and a
+        # half from things. So it first gets back to a usual speed, along the path it has (``controls``).
+        dyn = game.env.dyn
+        self.slowing = (
+            flying and self.aware and game.state == FLYING and self.follower is not None
+            and (game.faster or game._hurried)
+            and math.hypot(dyn.vx, dyn.vy) > FASTER_SLOWED * self.cruise(self.follower)
+            and (self._wanted() != self._planned_for or strayed)
+        )  # fmt: skip
+        if self.slowing:
+            pass
+        elif self._wanted() != self._planned_for or (landed and not self._on_floor) or self._lost_for > self.TRY_AGAIN:
             self.plan()
         elif (strayed and self.aware) or (self.tight and self._since_plan > self.TRY_AGAIN):
             self.plan()  # (on a tight path it keeps asking: as soon as there is a way with room to spare, it takes that)
@@ -1216,6 +1331,7 @@ class AutoPilot:
     def controls(self) -> Controls:
         """What the autopilot "presses" this tick."""
         game, c = self.game, Controls(auto=True)
+        self.unhurried = "not on its way"
         if game.state in (CRASHED, GAME_OVER):
             return c
         self.refresh(flying=True)
@@ -1288,12 +1404,102 @@ class AutoPilot:
         c.forward, c.right = toward(cx, cy, self.REACH * game.scale)
         if self.tight:
             c.forward, c.right = self.TIGHT_SPEED * c.forward, self.TIGHT_SPEED * c.right
+        elif game.faster and aware and self.slowing:
+            self.unhurried = "wants another path"
+        elif game.faster and aware:
+            hurry = self.hurried(f, game.easy_speed * min(1.0, math.hypot(c.forward, c.right)), s)
+            if hurry is not None:
+                c.speed, aim = hurry
+                c.forward, c.right = toward(*aim, self.REACH * game.scale)  # (which way: how fast is `speed`)
         c.up = max(-1.0, min(1.0, (cz - z) / 0.5))
         if facing is not None:
             bearing = math.atan2(math.sin(facing - yaw), math.cos(facing - yaw))  # + = to the left
             c.turn = max(-1.0, min(1.0, bearing / 0.5))
         return c
 
+
+    def cruise(self, f: PathFollower) -> float:
+        """The speed the usual way flies a path at (m/s): the carrot is this far ahead, and the stick is pushed by how far."""
+        return self.game.easy_speed * min(1.0, f.lookahead / (self.REACH * self.game.scale))
+
+    def hurried(self, f: PathFollower, usual: float, s) -> tuple[float, tuple[float, float]] | None:
+        """The faster mode: how fast to fly the path just here (m/s), and the point to fly at. None: as usual.
+
+        The usual way to fly a path needs no thought about speed. The carrot runs a fixed way ahead of the
+        drone and stops at every corner until the drone is nearly there, and the stick is pushed by how far
+        off the carrot is: so the drone cruises at one speed (``usual``) and slows for each corner by itself.
+
+        In a hurry it goes faster where there is room to. The room is how much path there is before the
+        carrot will stop at the next corner (or at the end): from there on, the usual way takes over, at
+        the usual cruising speed. So the speed here is the speed that can still be braked off, at
+        ``FASTER_BRAKE``, in the room there is (less what it flies in half a second: its speed runs that
+        far behind what it is asked for); and never more than twice what a held key gives, or than
+        the drone can reach at the lean its battery allows (the air stops it: its top speed goes with the
+        square root of the tangent of the lean). Up and down it goes exactly as it always does, at a
+        held key's rate and no more, so where the path climbs or comes down it flies no faster than
+        needs four fifths of that rate to keep up with it (``FASTER_CLIMB``): on a stretch that rises
+        more than one in two it does not hurry at all. (It was once let climb twice as fast in a
+        hurry. Its path is planned again from where it is whenever it strays, and a drone going up at
+        4.6 m/s when its new path turned out level went 2 m past it, to 0.36 m from an obstacle.)
+
+        Going faster, it has to look further ahead. Flown at 10 m/s at a carrot 4.8 m in front, the drone is
+        steering at a point half a second away, which is about as long as it takes to change its speed: it
+        weaves, and wanders metres off its line. So in a hurry it flies at a point a whole second ahead on
+        the stretch it is on (``FASTER_AHEAD``), which at the usual speed is where the carrot is anyway.
+
+        And it does not hurry until it is flying the stretch it is on: not while it is off its path
+        (``FASTER_ON_PATH``), and not while it is still moving across it (``FASTER_ACROSS``), as it is for
+        a moment after every corner.
+        """
+        self.unhurried = self._unhurried(f, usual, s)
+        if self.unhurried is not None:
+            return None
+        return self._hurry
+
+    def _unhurried(self, f: PathFollower, usual: float, s) -> str | None:
+        """Why it does not hurry just here. None: it does, and ``_hurry`` is how fast and at what point."""
+        game = self.game
+        leg = next((k for k in range(len(f.path) - 1) if f.marks[k + 1] > f.along + 1e-9), None)
+        if leg is None:
+            return "at the end"
+        a, b = f.path[leg], f.path[leg + 1]
+        corner = f.marks[leg + 1]  # (the end of the path is a corner too: the carrot stops there)
+        level, rise = math.hypot(b[0] - a[0], b[1] - a[1]), abs(b[2] - a[2])
+        if level < 1e-6:
+            return "straight up or down"
+        # How far off the stretch it is: to one side on the map, and in height. In height it may be anywhere
+        # between the stretch and its carrot, which is where the usual way flies: on a slope the drone is level
+        # with its carrot, further up the slope (or down it), and so ahead of the path. Behind it, it may not be.
+        x, y, z = game.position(aware=True)
+        ux, uy = (b[0] - a[0]) / level, (b[1] - a[1]) / level
+        near = min(FASTER_ON_PATH * game.scale, FASTER_STRAYED)
+        beside = -uy * (x - a[0]) + ux * (y - a[1])
+        gone = max(0.0, min(1.0, (ux * (x - a[0]) + uy * (y - a[1])) / level))
+        above = z - (a[2] + gone * (b[2] - a[2]))  # (the stretch, straight above or below the drone)
+        lead = f.lookahead * (b[2] - a[2]) / math.hypot(level, rise)
+        if abs(beside) > near or not min(0.0, lead) - near <= above <= max(0.0, lead) + near:
+            return "off its path"
+        along = ux * s.velocity[0] + uy * s.velocity[1]
+        across = -uy * s.velocity[0] + ux * s.velocity[1]
+        cruise = self.cruise(f)
+        yaw = s.euler[2]
+        nose = math.atan2(uy * math.cos(yaw) - ux * math.sin(yaw), ux * math.cos(yaw) + uy * math.sin(yaw))
+        if abs(across) > FASTER_ACROSS * cruise or abs(nose) > FASTER_NOSE:
+            return "coming round"
+        room = corner - f.along - f.lookahead - FASTER_LAG * max(0.0, along)
+        if room <= 0.0:
+            return "a corner"
+        fast = min(FASTER * game.easy_speed, math.sqrt(cruise * cruise + 2.0 * FASTER_BRAKE * room))
+        fast *= math.sqrt(math.tan(game.lean_in_a_hurry(s.voltage)) / math.tan(FASTER_LEAN))
+        if rise > 1e-6:
+            fast = min(fast, FASTER_CLIMB * game.climb_rate * level / rise)
+        fast = min(fast, max(usual, along) + FASTER_GAIN)
+        if fast <= usual:
+            return "no faster"
+        ahead = min(corner - f.along, max(f.lookahead, FASTER_AHEAD * fast))
+        aim = f.point_at(f.along + ahead)
+        self._hurry = (fast, (aim[0], aim[1]))
+        return None
 
     # ------------------------------------------------------------------ SENSORS: no map, no planner
     def _feel_the_way(self, c: Controls) -> Controls:

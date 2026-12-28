@@ -36,6 +36,11 @@ falls.
                                from the nose, as a racing drone's camera does: leaning forward at
                                speed, you look where you are going.
                                (Upside down and falling? 1 or 2 turns it the right way up.)
+    T            the faster mode, on and off. Flown the EASY way, a held key is then twice the speed,
+                 and the drone leans up to 55 degrees (and not 30) to get there and to stop again.
+                 The autopilot (F) hurries along the straight stretches of its path, and is back at
+                 its usual speed for every corner and for the pad: only while it knows the whole
+                 room (I). In a race it is the racing pilot at F that hurries: up to 70 degrees
     F            autopilot: the computer plans a path round the obstacles, flies it and lands.
                  When the battery gets low it goes to the charging station first.
                  It always flies the EASY way, whichever of 1 and 2 you have chosen.
@@ -106,14 +111,14 @@ from race_game import RACING_NETWORK, RaceGame
 MODE_KEYS = {pygame.K_1: EASY, pygame.K_2: SPORT, pygame.K_3: ACRO}  # manual is deliberately not on a key: see above
 MODE_WORDS = {"easy": EASY, "sport": SPORT, "fpv": ACRO, "manual": MANUAL}  # what --mode calls them
 HELP = (
-    "MOUSE turn   W/S forward/back   A/D left/right   SPACE up   SHIFT down   Q/E turn   M free the mouse",
-    "V first/third person   B room view ([ ] walk round)   1 easy  2 sport  3 FPV   R to pad   N next course   K knock",
+    "MOUSE turn   W/S forward/back   A/D left/right   SPACE up   SHIFT down   Q/E turn   K knock   M free the mouse",
+    "V first/third person   B room view ([ ] walk round)   1 easy  2 sport  3 FPV   T faster mode   R to pad",
     "F autopilot   I what it knows (everything / own map / sensors only)   P show the path   H hide these lines",
-    f"C what the camera sees   X the camera's own 32 x 32 picture   yellow pad: recharge in {CHARGE_SECONDS:.0f} s",
+    f"N next course   C what the camera sees   X the camera's own 32 x 32 picture   yellow pad: recharge in {CHARGE_SECONDS:.0f} s",
 )
 RACE_HELP = (
     "MOUSE turn (FPV: and nose up/down)   W/S nose down/up   A/D roll   SPACE more power   SHIFT less   Q/E turn",
-    "1 easy  2 sport  3 FPV (1 or 2 rights it from any angle)   R start again   N next course   M free the mouse",
+    "1 easy  2 sport  3 FPV   T faster mode   R start again   N next course   M free the mouse",
     "V first/third person   B room view ([ ] walk round)   F the racing pilot flies   P show the racing line   H hide",
     "through the green gate, then the yellow one: three laps. The clock starts at the first gate",
 )
@@ -221,6 +226,8 @@ class App:
                 self.catch_mouse(not self.mouse_look)
             elif event.key in MODE_KEYS:
                 game.set_mode(MODE_KEYS[event.key])
+            elif event.key == pygame.K_t:
+                game.set_faster(not game.faster)
             elif event.key == pygame.K_v:
                 renderer.view_mode = CHASE if renderer.view_mode == FPV else FPV
             elif event.key == pygame.K_b:
@@ -282,6 +289,8 @@ class App:
             hud.append("AUTOPILOT" + ("" if self.demo else " (any flight key takes over)"))
         elif not self.demo:
             hud.append("mouse steers (M frees it)" if self.mouse_look else "click to steer with the mouse")
+        if game.faster_note:
+            hud.append(game.faster_note)
         if (self.auto or self.show_path or self.told > 0.0) and not self.race:
             hud.append(KNOWS_NOTES[game.knows] + ("" if self.demo else "  (I)"))
         if self.auto or self.show_path:
@@ -374,6 +383,12 @@ def main() -> None:
     )  # fmt: skip
     parser.add_argument("--laps", type=whole(1, 99), default=None, help="--race: how many laps a race is (as it comes: 3)")
     parser.add_argument(
+        "--faster", action="store_true",
+        help="start in the faster mode (the T key switches it). The EASY keys are twice as fast, and the autopilot "
+        "hurries along the straight stretches of its path. With --race: the racing pilot at F (and --demo) is in a "
+        "hurry, leaning up to 70 degrees instead of 55 and flying the line up to 1.4 times as fast as the line says",
+    )  # fmt: skip
+    parser.add_argument(
         "--network", type=saved_network, nargs="?", const=RACING_NETWORK, default=None, metavar="ZIP",
         help="--race: F (and --demo) hands the drone to a trained network instead of the racing pilot. "
         f"--network alone: the one that races best ({RACING_NETWORK}); or name another",
@@ -398,7 +413,7 @@ def main() -> None:
             if getattr(args, name) != usual:
                 parser.error(f"--{name} is for the delivery game, not for --race")
         mode = MODE_WORDS[args.mode or "fpv"]
-        game = RaceGame(args.seed, not args.no_noise, mode, LAPS if args.laps is None else args.laps, args.drain)
+        game = RaceGame(args.seed, not args.no_noise, mode, LAPS if args.laps is None else args.laps, args.drain, args.faster)
         if args.network is not None:
             from evaluate import NetworkPilot  # (here, not at the top: it brings in PyTorch, which the game does not need)
 
@@ -409,7 +424,7 @@ def main() -> None:
     else:
         game = Game(
             args.seed, args.obstacles, not args.no_noise, MODE_WORDS[args.mode or "easy"], args.drones, args.terrain,
-            args.drain, knows=KNOWS_WORDS[args.knows], room=args.room, kinds=terrain.ALL_STYLES,
+            args.drain, knows=KNOWS_WORDS[args.knows], room=args.room, kinds=terrain.ALL_STYLES, faster=args.faster,
         )  # fmt: skip
     view = {"third": CHASE, "first": FPV, "room": ROOM}[args.view]
     app = App(game, view, demo=args.demo, mouse_turn=args.mouse, scale=args.scale)

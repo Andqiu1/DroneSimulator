@@ -20,7 +20,9 @@ room it has been told nothing about, using only its camera.
   course of gates at up to 15 m/s, leaning as far as 55°, nose first. A
   ninth, practice with a reminder of everything it could already do, made it
   3.5% faster: level with the racing pilot that flies the game's own races,
-  and hovering, landing and finding its way as it did before. See
+  and hovering, landing and finding its way as it did before. A tenth, from
+  a teacher in a hurry, took a sixth off its races: three laps in 33
+  seconds where they had taken 40, leaning 70° and reaching 17 m/s. See
   [Results](#results).
 - **Obstacle courses grown from a seed number**: pillars, walls with doorways,
   hills. The same number always builds the same course. See
@@ -44,6 +46,10 @@ room it has been told nothing about, using only its camera.
   stops it going right over. See [FPV](#fpv-flown-like-a-racing-drone).
 - **A race.** Seven to ten gates round the room, three laps against the
   clock, flown by you or by a racing pilot. See [The race](#the-race).
+- **A faster mode.** `T`, in either game: a held key flies twice as fast,
+  the autopilot hurries along the straight parts of its path, and the
+  racing pilot flies its line as fast as its battery lets it. See
+  [The faster mode](#the-faster-mode).
 
 **[Play it in your browser](https://andqiu1.github.io/DroneSimulator/play/)**:
 nothing to install. It is this simulator, running in the page. See
@@ -184,6 +190,7 @@ moves on to the next one.
 | `V` | Switch between third person and first person |
 | `B` | Room view: stand outside and look in. `[` and `]` walk around the room |
 | `1` / `2` / `3` | Easy / Sport / FPV flying (see below) |
+| `T` | [The faster mode](#the-faster-mode), on and off |
 | `F` | Autopilot: the computer plans a path, flies it and lands, and goes to charge when the battery is low. Any flight key takes over again, in the mode you had chosen |
 | `I` | What the autopilot is allowed to know: everything, only a map it draws for itself, or no map at all and just the direction of the pad (see below). The screen says which for a few seconds, also when the autopilot is off |
 | `P` | Show or hide the planned path to the pad (the yellow line) |
@@ -200,8 +207,9 @@ balance the drone yourself.
 
 - **Easy** (the default): the keys ask for a direction. Let go and the drone
   brakes, levels out and stays exactly where it stops. Knock it (`K`) and it
-  flies back to where it was. A held key is 6 m/s (2.5 m/s in the two smaller
-  rooms).
+  flies back to where it was. A held key asks for 6 m/s, and against the air
+  the drone settles at 5.3 (in the two smaller rooms it asks for 2.5 and
+  flies 2.2). `T` doubles that: see [The faster mode](#the-faster-mode).
 - **Sport**: the keys lean the drone, up to 50° (25° in the two smaller
   rooms). Let go and it levels out, but it keeps drifting until the air slows
   it down.
@@ -252,6 +260,159 @@ the 16 x 12 x 5 m room the game used to have, and `--room small` in the
 8 x 6 x 4 m practice room: the one the network was trained in, and the one
 most of the measurements further down this page were made in (those made in
 the big room say so).
+
+### The faster mode
+
+`T` switches it on and off: in the delivery game and in the race, in the
+window and on the page, on the ground or in the middle of a flight.
+`--faster` starts with it on (`play/?faster=1` on the page), and the screen
+says so for as long as it is on. It makes three pilots faster: you, on the
+Easy keys; the delivery game's autopilot; and the race's racing pilot.
+
+**Your Easy keys fly twice as fast.** A held key asks for 12 m/s and not 6
+(5 and not 2.5 in the two smaller rooms), and the drone may lean 55° to get
+there and to stop again, where it usually leans 30° at most. Measured with
+one key held for a few seconds and then let go ("stopped" is slower than
+0.3 m/s):
+
+| A key held, then let go | Settles at | Most it leans | Stopped after | ...this much further on |
+| --- | --- | --- | --- | --- |
+| The huge room, as usual | 5.3 m/s | 29° | 1.2 s | 3.5 m |
+| The huge room, **faster** | **10.5 m/s** | 52° | 1.2 s | 6.7 m |
+| ...on a battery 20% full | 10.3 m/s | 45° | 1.5 s | 7.2 m |
+| The smaller rooms, as usual | 2.2 m/s | 26° | 0.7 s | 1.0 m |
+| The smaller rooms, **faster** | **4.4 m/s** | 42° | 0.8 s | 2.1 m |
+
+Everything else about the Easy way is as it was: let go and the drone
+brakes, levels out and stays where it stops, only from twice the speed, so
+it needs about twice the room. A battery that is running down cannot hold
+the drone up leaning 55°, so the lean it is allowed comes down with the
+voltage (to 47° on a battery a fifth full): it goes a little slower and
+keeps its height. Sport and FPV are not changed. A key there is a lean or
+a turn, not a speed, and they are already as fast as they are leant.
+
+One thing had to be put right to fly the Easy way this fast. The keys are
+measured from the nose: `W` is "the way the nose points". But lean a
+quadcopter forward and sideways at once and its nose swings round on the
+map, by 27° at a 55° lean, though the drone has not turned at all. At the
+usual 30° that is 8° and it does no harm. At 55°, with a diagonal key held,
+"forward" swung with the nose, the lean followed it, and the two chased each
+other: the speed wandered between 9 and 10.5 m/s and the drone flew up to
+37° off the way the keys said. So in the faster mode forward is measured
+from the heading the flight controller is holding, which a lean does not
+move. With that, every one of seven key combinations settles at 10.5 m/s,
+within 2° of where the keys point.
+
+**The autopilot hurries where its path is straight**, when it knows the
+whole room (the "fully aware" level). The usual way to follow a path needs
+no thought about speed: a point runs along the path 4.8 m ahead of the
+drone and waits at every corner, and the drone flies at it, so it cruises
+at 4.8 m/s and slows for each corner by itself. In a hurry it works out, at
+every moment, how fast it may go:
+
+- no faster than can still be braked off, at 4 m/s², in the path there is
+  left before that point will stop at the next corner. From there on the
+  usual way takes over, so every corner, every landing and the charging
+  station are flown the way they always were;
+- never more than 12 m/s, and less on a low battery, which may not lean as
+  far;
+- not until it is flying the stretch it is on: within 0.6 m of it (in the
+  huge room), no longer drifting across it, its nose within 20° of the way
+  it goes;
+- up and down at the rate it always uses (3 m/s in the huge room). A
+  stretch there that is steeper than one in two cannot be kept up with
+  any faster than usual, so it does not hurry on it;
+- and when it wants a different path (it has strayed from the one it has,
+  or its battery says go and charge) it first gets back to its usual speed
+  along the path it has. A path is planned from where the drone is, and at
+  10 m/s it is somewhere else by the time it has turned.
+
+It also looks further ahead: steering at a point 4.8 m in front at 10 m/s is
+steering at something half a second away, and it weaves. In a hurry it
+aims a whole second ahead along the stretch.
+
+Flown with the autopilot at the controls from the first tick, the usual
+way and in a hurry, on the same courses (a drone is lost when it crashes;
+"nearest" is the closest any part of it came to a wall or an obstacle,
+leaving out landings and take-offs, and whatever was less than a metre
+under it):
+
+| | Deliveries | Drones lost | Charges | Top speed | Nearest to anything |
+| --- | --- | --- | --- | --- | --- |
+| The huge room, courses 101 to 130, six minutes each: as usual | 709 | 0 | 90 | 4.9 m/s | 0.48 m |
+| ...**in a hurry** | **808** | 0 | 90 | 9.6 m/s | 0.12 m |
+| ...with `T` pressed at odd moments | 756 | 0 | 90 | 9.3 m/s | 0.49 m |
+| The huge room, courses 201 to 224, four minutes each, the battery running down six times as fast: as usual | 343 | 0 | 114 | 4.9 m/s | 0.98 m |
+| ...**in a hurry** | **394** | 0 | 144 | 9.6 m/s | 0.45 m |
+| ...with `T` pressed at odd moments | 373 | 0 | 139 | 8.9 m/s | 0.98 m |
+| The big room (`--room big`), courses 301 to 320, two and a half minutes each: as usual | 338 | 0 | 60 | 2.0 m/s | 0.06 m |
+| ...**in a hurry** | **363** | 0 | 60 | 4.3 m/s | 0.23 m |
+| ...with `T` pressed at odd moments | 355 | 0 | 60 | 4.3 m/s | 0.17 m |
+| The small room (`--room small`), the same: as usual | 502 | 0 | 60 | 1.9 m/s | 0.18 m |
+| ...**in a hurry** | **511** | 0 | 60 | 3.0 m/s | 0.24 m |
+| ...with `T` pressed at odd moments | 509 | 0 | 60 | 3.0 m/s | 0.23 m |
+
+("At odd moments": the first press between half a second and five seconds
+in, and each one after that between 0.2 and 6 seconds after the last.)
+
+In the huge room that is 14% more deliveries, and 15% more with the
+battery running down fast: more on 29 of the first thirty courses, and the
+same number on the other one. It hurried for three tenths of the time it
+was flying. The rest is corners, landings, take-offs and steep stretches,
+which take as long as they ever did, and that is why twice the speed on the
+straights is a seventh more deliveries and not twice as many. Few stretches
+are long enough to get to 12 m/s and brake again: 7 to 9 m/s is usual, and
+9.6 m/s was the most. In the big room it gains 7% and in the small one 2%.
+The stretches there are short, and it hurried for 14% and 3% of its flying.
+
+**No drone was lost** in any of these flights: twelve and a half hours of
+the game, in a hurry or with `T` being pressed. But in a hurry, in the huge
+room, it came nearer to things than the usual way did on the same courses,
+and each of those passes was traced:
+
+- Leaving aside one pass that the usual way makes too (0.48 m, on course
+  110, in both), every pass nearer than 0.55 m was the same manoeuvre. The
+  battery gets down to 30% in the middle of a flight, the drone is sent
+  back the way it came to the charging station, and turning round it swings
+  up to two and a half metres wide of its new path: 0.12 m from an obstacle
+  on course 130, 0.45 m and 0.52 m on two of the courses flown on a
+  fast-draining battery. Each time it was flying at 3 m/s or less and
+  leaning its usual 30°, two seconds or more after it had last hurried.
+- The usual way turns back in exactly the same manner, and has near passes
+  of its own: in the big room one of its drones, on its way to the
+  charging station and half a metre off its path, brushed past an obstacle
+  (the 0.06 m in the table). So this is the weakest thing the autopilot
+  does in either mode, and not something the faster mode does: but in a
+  hurry the drone comes to that moment in other places, and on these
+  courses some of them were worse places. It has not been changed here.
+- The nearest it came while it was actually hurrying, on courses 101 to
+  130, was 0.59 m: a path had just been planned again, and it began to
+  hurry along the new stretch while it was still sinking onto it.
+
+One thing was taken out on this evidence. In a hurry the autopilot was at
+first allowed to climb and come down twice as fast as well. With `T`
+pressed at odd moments, a drone going up at 4.6 m/s was given a new path
+that turned out to be level, went 2 m past it and passed 0.36 m from an
+obstacle. Going up and down as it always does costs 1% of the deliveries
+(808 where it had made 816).
+
+**On its own map, or kept to its sensors, the autopilot never hurries**,
+and the screen says so (`FASTER MODE (T): the easy keys, not this
+autopilot`). On its own map it must not outrun what its camera has seen,
+and kept to its sensors it has no path to hurry along. Both fly tick for
+tick as they do with the mode off.
+
+**In the race, `T` gives the `F` key to the racing pilot in a hurry**: the
+same pilot on the same line, leaning up to 70° and flying each bend as fast
+as that lean can take it (see [Racing](#racing) for what that gains). It
+can be switched in the middle of a lap. Over courses 201 to 230 the racing
+pilot took 40.5 s for three laps on average, in a hurry 32.9 s, and with
+`T` pressed at odd moments all the way round (383 presses in the thirty
+races) 36.2 s. All thirty races were finished each way, and it was never
+nearer than 1.0 m to a gate's frame (1.14 m, 1.00 m and 1.04 m). Your own
+Easy keys are twice as fast in a race as well. A network at the `F` key
+(`--network`) flies the way it was taught, whatever `T` says: the one
+supplied for racing was taught by the pilot in a hurry.
 
 ### FPV: flown like a racing drone
 
@@ -319,8 +480,11 @@ screen keeps your best lap and your best race on this course.
 - The battery runs down as a real one does, so it lasts the race.
 - `F` hands the drone to the **racing pilot**, and `P` shows the line it
   flies. Any flight key takes it back.
+- `T` is [the faster mode](#the-faster-mode): the racing pilot in a hurry,
+  and your own Easy keys twice as fast. `--faster` starts with it on.
 
-`--race --demo` watches the racing pilot fly course after course.
+`--race --demo` watches the racing pilot fly course after course, and
+`--race --demo --faster` watches it in a hurry.
 
 `--race --network` gives the `F` key to the **neural network** instead (add
 `--demo` to watch it from the start):
@@ -332,10 +496,12 @@ screen keeps your best lap and your best race on this course.
 It is told what the racing pilot is told, a point to fly at and a speed, and
 what it does with the four motors is its own: nothing of the flight
 controller is in between. `--network` alone is the network that races best,
-`checkpoints/lessons/9_practice.zip`; any other can be named after it
-(`--network checkpoints/lessons/8_fast.zip`). One from before the racing
-lesson can be given the key as well. It gets round, in its own time: it was
-never told how fast to fly.
+`checkpoints/lessons/10_faster.zip`; any other can be named after it
+(`--network checkpoints/lessons/9_practice.zip`). One from before the
+racing lessons can be given the key as well. It gets round, in its own
+time: it was never told how fast to fly. (`T` does nothing to a network:
+lesson 10's hurries whether it is asked to or not, and the others never
+learned to.)
 
 **The racing line** is a smooth closed curve through the middle of every
 gate, straight through each one, and a speed for every metre of it: as fast
@@ -348,6 +514,13 @@ of 30°. A guide walks a point along the line a little way ahead of the drone
 and tells the pilot the speed the line is flown at there; the pilot flies at
 that point at that speed and keeps its nose the way it is going. It knows
 nothing about gates. It goes through them because the line does.
+
+**The racing pilot in a hurry** (`T`) is the same pilot, allowed to lean
+70° on a full battery and quicker about changing its lean. Leaning
+further it can turn harder, so it flies the same line up to 1.4 times as
+fast as the line says. As the battery runs down it has less thrust to lean
+with, and hurries less. Lesson 10's network was taught by it: see
+[Racing](#racing) for both of their times.
 
 **Scoring.** Landing on the green pad scores 100, plus up to 50 each for a soft
 touchdown (full marks at 0.3 m/s or slower), for landing in the middle, and for
@@ -568,7 +741,8 @@ or `any`, the default), `--room big` or `--room small` (the two smaller rooms), 
 left out, 3 in the huge room, which is five minutes of flying, and 6 in the
 other two; 1 for a real one), `--no-noise` (perfect sensors), `--race` and
 `--laps 5` (see [The race](#the-race)),
-`--demo` (the autopilot flies from the start), `--knows map` or
+`--demo` (the autopilot flies from the start), `--faster` (starts in
+[the faster mode](#the-faster-mode)), `--knows map` or
 `--knows sensors` (the autopilot starts out on its own map, or kept to its
 sensors and the pad's direction), `--scale 2` (how big to draw the window,
 from 0.5 to 4: 1 is 1240 x 680; left out, the display's own scale). An option
@@ -617,6 +791,7 @@ mode. The address chooses the game:
 | `play/?demo=1` | the autopilot flies, and cannot be interrupted. If it loses a drone it brings out the next by itself a few seconds later, and after the last one it starts the next course |
 | `play/?seed=7` | course 7 |
 | `play/?race=1` | [the race](#the-race): gates, three laps, a clock. `&laps=5` for five, `&demo=1` to watch the racing pilot |
+| `play/?faster=1` | starts in [the faster mode](#the-faster-mode) (the `T` key), in either game: `play/?demo=1&faster=1` watches the autopilot in a hurry, `play/?race=1&demo=1&faster=1` the racing pilot |
 | `play/?room=big` or `small` | the 16 x 12 m room the game used to have, or the 8 x 6 m practice room |
 | `play/?terrain=city` | one kind of course (the names are under [Courses from a seed](#courses-from-a-seed)) |
 | `play/?knows=map` or `sensors` | what the autopilot starts out knowing (`I` changes it) |
@@ -949,6 +1124,7 @@ controllers/
   wayfinder.py           finds the pad with no map and no planner: only its senses
                          and the pad's direction (the game's "sensors only" level)
   racer.py               the racing pilot: the flight controller, leaning up to 55 degrees
+                         (and in a hurry: up to 70, as far as its battery can hold it)
 models/
   custom_drone_net.py    the network's CNN + MLP "front end"
 assets/
@@ -1308,7 +1484,7 @@ Three choices matter:
    it was switched off for real flying. Shrinking the jitter late in training
    lets the network re-learn the exact hover throttle.
 
-**Nine lessons.** The network is taught in stages, each carrying on from the
+**Ten lessons.** The network is taught in stages, each carrying on from the
 network the stage before produced. This is called a *curriculum*: learn the
 easy version first, then make it harder.
 
@@ -1323,6 +1499,7 @@ easy version first, then make it harder.
 | 7. `land` | Told to land, it comes down, stands on its legs with the rotors idling, and takes off again when it is told to. Taught by a teacher, like lesson 6 | `teach.py --lesson landing --student checkpoints/taught2_latest.zip --run-name land --rounds 6`, and two more runs (see below) |
 | 8. `fast` | Racing: round a course of gates in the huge room at up to 15 m/s, leaning as far as 55°, nose first. Taught by a teacher, like lessons 6 and 7, but this teacher is the racing pilot | `teach.py --lesson fast --student checkpoints/lessons/7_land.zip --run-name fast --rounds 12 --low-battery 0.3` |
 | 9. `practice` | Racing, faster than its teacher: practice again, for the race's reward, with a reminder after each round of how lesson 8's network flew everything else | `train.py --run-name race --resume checkpoints/lessons/8_fast.zip --racing 0.67 --critic-first 1000000 …`, the reminder, and `train.py … --racing 0.67 --remind 2 --remind-of checkpoints/lessons/8_fast.zip …` (see below) |
+| 10. `faster` | Racing in a hurry: the same line, flown up to 1.4 times as fast as the line says, leaning as far as 70° on a full battery and less on one that is running down. Taught, by the racing pilot in a hurry | `teach.py --lesson faster --student checkpoints/lessons/9_practice.zip --run-name faster --rounds 12 --low-battery 0.3` |
 
 Within a lesson the difficulty is also turned up gradually: the throws widen
 over the first quarter of the run, and the wind stays at zero for the first
@@ -1484,6 +1661,40 @@ and wore the racing away instead. Both stories, with their numbers, are
 under [How it learned](#how-it-learned), and what lesson 9's network can do
 is under [Racing](#racing).
 
+**Lesson 10 is taught again, by the racing pilot in a hurry**
+(`Racer(dyn, hurry=True)` in `controllers/racer.py`). It is given the same
+point on the same line and the same pace, and beats the pace. A bend can be
+taken faster by leaning further into it, so this pilot may lean 70° where
+the racing pilot leans 55°, and at 70° it flies 1.44 times as fast as the
+line says. How far it leans it works out from its battery. Leaning 70°, a
+drone needs 2.9 times its weight in thrust to stay up. A full battery gives
+this one 2.3 times, and a battery a fifth full 1.6 times. So it reads the
+voltage, leans as far as the thrust it has could all but hold (a bend does
+not last long, and the next straight gives back the height it cost), and
+hurries by as much as that lean is good for: on a battery a fifth full it
+leans 55 to 61° and is about a tenth faster than the line. Up and down it
+cannot hurry, so where the line climbs or drops steeply it flies no faster
+than keeps its climb or its sink to 4 m/s.
+
+The student is lesson 9's network, and it is told nothing new: the same
+point, the same pace. What it has to learn is that the pace is there to be
+beaten, and by how much, which depends on a battery it can see for itself
+(the charge is one of its inputs). Two simulators in three race, on
+batteries from 30% to full; the rest fly the earlier lessons, taught by
+lesson 9's network itself, as in lesson 8.
+
+```powershell
+.\.venv\Scripts\python.exe teach.py --lesson faster --student checkpoints/lessons/9_practice.zip --run-name faster --rounds 12 --low-battery 0.3
+```
+
+Twelve rounds of 120,000 steps took just under three hours, on a laptop
+that was measuring other things for part of that time.
+`teach.py --lesson faster --student checkpoints/lessons/9_practice.zip --try-teacher 20`
+races the teacher by itself. Practice on top of the taught network, as in
+lesson 9, was tried and found nothing more, so lesson 10 is the network as
+it was taught. How the teacher came to be what it is, and what practice
+did, is under [How it learned](#how-it-learned).
+
 The network each lesson ended with is kept in `checkpoints/lessons/`, together
 with the reward statistics `--resume` needs. So any lesson can be run again
 from the one before it, for example lesson 4 with
@@ -1529,12 +1740,14 @@ one run of each, on noisy sensors, with the same episodes for every pilot.
 The network as it was at the end of each lesson is kept in
 `checkpoints/lessons/` (`1_exact.zip`, `2_brake.zip`, `3_windy.zip`,
 `4_look.zip`, `5_steady.zip`, `6_taught.zip`, `7_land.zip`, `8_fast.zip`,
-`9_practice.zip`), so every row below can be flown again: put that file in
-place of `checkpoints/hover_latest.zip` in the command. The supplied network,
-`checkpoints/hover_latest.zip`, is the one from lesson 7, and every table
-here is about it unless it says otherwise. Lesson 8's network is lesson 7's
-taught to race, and lesson 9's is lesson 8's after practice at it: both are
-under [Racing](#racing), with how they do on everything else.
+`9_practice.zip`, `10_faster.zip`), so every row below can be flown again:
+put that file in place of `checkpoints/hover_latest.zip` in the command.
+The supplied network, `checkpoints/hover_latest.zip`, is the one from
+lesson 7, and every table here is about it unless it says otherwise.
+Lesson 8's network is lesson 7's taught to race, lesson 9's is lesson 8's
+after practice at it, and lesson 10's is lesson 9's taught to race in a
+hurry: all three are under [Racing](#racing), with how they do on
+everything else.
 
 **In short.** Each lesson added a skill. Lesson 4 paid for its new skill with
 precision, lesson 5 won most of that back, lesson 6 made all of it work on
@@ -2256,15 +2469,17 @@ and the thirteenth was still under way when that day's five minutes ran out.
 ### Racing
 
 Three laps from the pad, in the huge room, on courses nobody was trained on
-(`evaluate.py checkpoints/lessons/9_practice.zip --race --episodes 30 --seed 1`
-flies the racing pilot, the network and the PID controller round the same
-thirty):
+(`evaluate.py checkpoints/lessons/10_faster.zip --race --episodes 30 --seed 1`
+flies the racing pilot, the racing pilot in a hurry, the network and the
+PID controller round the same thirty):
 
 | | Finished, of 30 | A typical race | Typical lap | Best lap | Typical top speed | Furthest off the line | Nearest to a gate's frame |
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | The game's racing pilot | 30 | 40.6 s | 13.5 s | 12.2 s | 14.3 m/s | 1.1 m | 1.18 m |
-| Lesson 8's network (taught) | 30 | 41.7 s | 13.9 s | 12.5 s | 13.7 m/s | 1.3 m | 0.96 m |
-| **Lesson 9's network** (practised) | 30 | **39.9 s** | 13.3 s | 12.2 s | 13.9 m/s | 1.5 m | 1.14 m |
+| Lesson 8's network (taught by it) | 30 | 41.7 s | 13.9 s | 12.5 s | 13.7 m/s | 1.3 m | 0.96 m |
+| Lesson 9's network (practised) | 30 | 39.9 s | 13.3 s | 12.2 s | 13.9 m/s | 1.5 m | 1.14 m |
+| The racing pilot in a hurry (`T`) | 30 | 32.9 s | 11.0 s | 10.0 s | 17.1 m/s | 1.2 m | 1.07 m |
+| **Lesson 10's network** (taught by it) | 30 | **33.1 s** | 11.0 s | 10.1 s | 17.1 m/s | 1.3 m | 0.97 m |
 | PID controller | 0 inside the 150 s a race is given | | 65.4 s | 57.0 s | 2.4 m/s | 1.0 m | 1.01 m |
 
 Nobody crashed and nobody missed a gate. The PID controller is not shown
@@ -2275,7 +2490,22 @@ steps (see [How it learned](#how-it-learned)), laps in 14.0 s over sixty
 courses, and lesson 8's network flies as that teacher does. Flying the
 first twelve of these courses, lesson 9's network had its nose typically 13°
 off the way it was going, and less than 22° for nine tenths of the time
-(lesson 8's: 12° and 21°; the racing pilot's: typically 11°).
+(lesson 8's: 12° and 21°).
+
+**Lesson 10's network flies as its own teacher does**, the racing pilot in
+a hurry: 0.2 s behind it over a race, and 6.8 s ahead of lesson 9's
+network, a sixth of the race. It is not as tidy about it, and nor is its
+teacher. The four of them round the first twelve courses:
+
+| Courses 1 to 12 | Nose off the way it is going: typically; under, nine tenths of the time | Lean: typically; over, a tenth of the time; most | Speed: typically; most |
+| --- | --- | --- | --- |
+| The game's racing pilot | 13°; 22° | 46°; 54°; 59° | 10.6 m/s; 15.5 m/s |
+| Lesson 9's network | 13°; 22° | 45°; 54°; 66° | 10.7 m/s; 14.6 m/s |
+| The racing pilot in a hurry | 18°; 36° | 54°; 69°; 80° | 12.9 m/s; 18.0 m/s |
+| Lesson 10's network | 18°; 34° | 54°; 69°; 82° | 12.9 m/s; 18.1 m/s |
+
+(The pilot in a hurry is allowed 70°; it goes past that for a moment as it
+throws itself from one bend into the next, and so does the network.)
 
 **Is lesson 9 really faster?** It was picked from its run's checkpoints by
 its times on courses 1 to 12, which are among those thirty. So the racing
@@ -2301,44 +2531,76 @@ That is as far as this practice went: a second million steps with the same
 settings made the network slower again (see
 [How it learned](#how-it-learned)).
 
-**And everything else.** A network that has learned to race is only worth
-having if it still does what it did. The networks from lessons 7, 8 and 9
-on the tests of the sections above, all measured again with the code as it
-is today, and the PID controller beside them:
+**And lesson 10?** There was only the one network to pick, but its teacher's
+settings were chosen by racing it (on courses 201 to 330), so it was raced
+on the same thirty unused courses:
 
-| | Lesson 7 | Lesson 8 | Lesson 9 | PID |
-| --- | --- | --- | --- | --- |
-| Hover, 30 throws: reward | 1726 | 1705 | 1696 | 1876 |
-| the same: error over the last 5 s (worst episode) | 1.6 cm (9.2 cm) | 1.5 cm (8.8 cm) | 1.6 cm (8.1 cm) | 1.1 cm (1.6 cm) |
-| Hover on a battery at 60% / 20% / 5% | 1.3 cm / 1.4 cm / 1.3 cm | 1.5 cm / 1.4 cm / 1.9 cm | 1.3 cm / 1.4 cm / 1.7 cm | 1.1 cm / 1.1 cm / 1.0 cm |
-| Hover in a 4 m/s wind: stays within 15 cm; error | 11 of 20; 12.5 cm | 13 of 20; 10.9 cm | 13 of 20; 11.2 cm | 17 of 20; 7.2 cm |
-| Turning: faced it; heading error | 18 of 20; 4.6° | 19 of 20; 3.4° | 19 of 20; 3.5° | 20 of 20; 0.5° |
-| Knocked: back within 15 cm after (worst) | 0.9 s (1.4 s) | 0.8 s (1.4 s) | 0.8 s (1.4 s) | 1.3 s (1.5 s) |
-| Landing, 30: on the station; off its middle; back-up error | 30 of 30; 6.2 cm; 2.9 cm | 30 of 30; 8.4 cm; 3.2 cm | 30 of 30; 8.6 cm; 3.5 cm | 30 of 30; 2.0 cm; 1.2 cm |
-| Missions, 20: arrived; error at the goal | 20 of 20; 5.5 cm | 20 of 20; 5.8 cm | 20 of 20; 6.4 cm | 20 of 20; 2.5 cm |
-| the same: the nearest it came to anything | 2 cm | 25 cm | 24 cm | 32 cm |
-| Missions in a 4 m/s wind, 20: arrived; nearest | 18 of 20; 2 crashed | 20 of 20; 13 cm | 20 of 20; 13 cm | 20 of 20; 23 cm |
-| Big room, 40 missions from anywhere to anywhere: arrived; nearest | 39 of 40; 1 crashed | 40 of 40; 23 cm | 40 of 40; 23 cm | 40 of 40; 24 cm |
-| Exploring, 20: arrived; nearest to anything | 20 of 20; 7 cm | 20 of 20; 25 cm | 20 of 20; 30 cm | 20 of 20; 33 cm |
-| Five working days: places; charged; days ending in a crash | 384; 20 of 20; 0 | 394; 20 of 20; 0 | 398; 20 of 20; 0 | 365; 20 of 20; 0 |
-| A whole battery: furthest from its target | 4.2 cm | 4.2 cm | 4.6 cm | 3.1 cm |
-| The 205 courses, map known | 205 of 205, nearest 5 cm | 205 of 205, nearest 19 cm | 205 of 205, nearest 19 cm | 205 of 205, nearest 24 cm |
-| The 205 courses, exploring | 205 of 205, nearest 8 cm | 205 of 205, nearest 13 cm | 205 of 205, nearest 17 cm | 205 of 205, nearest 22 cm |
+| Courses 101 to 130 | Finished | A typical race | Typical lap | Best lap | Typical top speed | Furthest off the line | Nearest to a gate's frame |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| The game's racing pilot | 30 | 40.2 s | 13.4 s | 12.0 s | 14.3 m/s | 1.3 m | 1.18 m |
+| The racing pilot in a hurry | 30 | 32.9 s | 11.0 s | 9.7 s | 16.9 m/s | 1.3 m | 0.90 m |
+| **Lesson 10's network** | 30 | **33.0 s** | 11.0 s | 9.7 s | 16.9 m/s | 1.7 m | 0.88 m |
+
+On average a race took lesson 10's network 33.1 s there and lesson 9's
+40.2 s. It was the faster of the two on every one of the thirty, by
+between 5.3 and 9.1 s. It gives a little room for that: at its nearest it
+passed 0.88 m from a gate's frame, where lesson 9's network passed 0.98 m
+(the opening is 5 m across).
+
+**On a battery that is running down** the hurry goes out of it, as it
+should: there is less thrust to lean with. From the pad on fifteen more
+courses (401 to 415), lesson 10's network finished fifteen races of fifteen
+from a battery 30% full, in 40.0 s on average, and fifteen of fifteen from
+one 20% full, lower than anything in its lesson, in 41.5 s; it was never
+nearer than 1.17 m to a frame in either. Its teacher is less sure of
+itself down there than the network turned out to be: on thirty courses
+(301 to 330) it finished every race from 30% (41.2 s), from 20% (43.0 s,
+where the plain racing pilot of lesson 8 takes 46.2 s) and from 15%
+(44.0 s), but passed 0.58 m from a frame at 20% and 0.42 m at 15%. From 5%
+nobody gets round, in a hurry or not: the battery is flat before the race
+is over.
+
+**And everything else.** A network that has learned to race is only worth
+having if it still does what it did. The networks from lessons 7 to 10 on
+the tests of the sections above, and the PID controller beside them.
+(Lessons 7, 8 and 9 were measured together, with the code as it was after
+lesson 9. Lesson 10 was measured after its own lesson, with the same
+commands and the same seeds.)
+
+| | Lesson 7 | Lesson 8 | Lesson 9 | Lesson 10 | PID |
+| --- | --- | --- | --- | --- | --- |
+| Hover, 30 throws: reward | 1726 | 1705 | 1696 | 1688 | 1876 |
+| the same: error over the last 5 s (worst episode) | 1.6 cm (9.2 cm) | 1.5 cm (8.8 cm) | 1.6 cm (8.1 cm) | 1.5 cm (8.8 cm) | 1.1 cm (1.6 cm) |
+| Hover on a battery at 60% / 20% / 5% | 1.3 cm / 1.4 cm / 1.3 cm | 1.5 cm / 1.4 cm / 1.9 cm | 1.3 cm / 1.4 cm / 1.7 cm | 1.6 cm / 1.3 cm / 1.5 cm | 1.1 cm / 1.1 cm / 1.0 cm |
+| Hover in a 4 m/s wind: stays within 15 cm; error | 11 of 20; 12.5 cm | 13 of 20; 10.9 cm | 13 of 20; 11.2 cm | 14 of 20; 11.0 cm | 17 of 20; 7.2 cm |
+| Turning: faced it; heading error | 18 of 20; 4.6° | 19 of 20; 3.4° | 19 of 20; 3.5° | 20 of 20; 2.6° | 20 of 20; 0.5° |
+| Knocked: back within 15 cm after (worst) | 0.9 s (1.4 s) | 0.8 s (1.4 s) | 0.8 s (1.4 s) | 0.9 s (1.6 s) | 1.3 s (1.5 s) |
+| Landing, 30: on the station; off its middle; back-up error | 30 of 30; 6.2 cm; 2.9 cm | 30 of 30; 8.4 cm; 3.2 cm | 30 of 30; 8.6 cm; 3.5 cm | 30 of 30; 7.4 cm; 3.4 cm | 30 of 30; 2.0 cm; 1.2 cm |
+| Missions, 20: arrived; error at the goal | 20 of 20; 5.5 cm | 20 of 20; 5.8 cm | 20 of 20; 6.4 cm | 20 of 20; 5.7 cm | 20 of 20; 2.5 cm |
+| the same: the nearest it came to anything | 2 cm | 25 cm | 24 cm | 22 cm | 32 cm |
+| Missions in a 4 m/s wind, 20: arrived; nearest | 18 of 20; 2 crashed | 20 of 20; 13 cm | 20 of 20; 13 cm | 20 of 20; 12 cm | 20 of 20; 23 cm |
+| Big room, 40 missions from anywhere to anywhere: arrived; nearest | 39 of 40; 1 crashed | 40 of 40; 23 cm | 40 of 40; 23 cm | 40 of 40; 20 cm | 40 of 40; 24 cm |
+| Exploring, 20: arrived; nearest to anything | 20 of 20; 7 cm | 20 of 20; 25 cm | 20 of 20; 30 cm | 20 of 20; 25 cm | 20 of 20; 33 cm |
+| Five working days: places; charged; days ending in a crash | 384; 20 of 20; 0 | 394; 20 of 20; 0 | 398; 20 of 20; 0 | 398; 20 of 20; 0 | 365; 20 of 20; 0 |
+| A whole battery: furthest from its target | 4.2 cm | 4.2 cm | 4.6 cm | 5.2 cm | 3.1 cm |
+| The 205 courses, map known | 205 of 205, nearest 5 cm | 205 of 205, nearest 19 cm | 205 of 205, nearest 19 cm | 205 of 205, nearest 19 cm | 205 of 205, nearest 24 cm |
+| The 205 courses, exploring | 205 of 205, nearest 8 cm | 205 of 205, nearest 13 cm | 205 of 205, nearest 17 cm | 205 of 205, nearest 13 cm | 205 of 205, nearest 22 cm |
 
 (Each row is the test of that name in the sections above, with the same
 command and the same seeds; only the network's file changes. The 205 courses
 are the eighty of any kind and twenty-five of each of the five kinds. The
-PID controller flew every test three times over, once beside each network,
+PID controller flew every test four times over, once beside each network,
 and its numbers came out the same each time, as they should.)
 
-Lesson 8 kept what lesson 7 could do, and lesson 9 kept what lesson 8
-could. Where they differ from lesson 7's network it is mostly by the odd
-episode: two more hovers that settle in the wind, one more heading faced.
-Two differences are more than that. They land a little further from the
-middle of the station, about 8.5 cm instead of 6.2 (the station reaches
+Lesson 8 kept what lesson 7 could do, lesson 9 kept what lesson 8 could,
+and in still air lesson 10 kept what lesson 9 could. Where they differ
+from lesson 7's network it is mostly by the odd episode: two or three more
+hovers that settle in the wind, one or two more headings faced. Two
+differences are more than that. They land a little further from the
+middle of the station, 7.4 to 8.6 cm instead of 6.2 (the station reaches
 50 cm from its middle). And they keep their distance, which nobody had
 asked of them: on the twenty path missions lesson 7's network passes 2 cm
-from something and these two 24 and 25 cm; in a 4 m/s wind it crashes on
+from something and these three 22 to 25 cm; in a 4 m/s wind it crashes on
 two of the twenty and they on none; in the big room it crashes once in forty
 missions and they never; over the 205 known courses the nearest it comes to
 anything is 5 cm, and for them 19 cm. Racing is the first lesson in which
@@ -2347,30 +2609,44 @@ a planned path is flown by following a moving point. That is the likeliest
 reason, and it has not been tested.
 
 **In a 4 m/s wind** that distance is gone again. The same tests with
-`--wind 4`, for lesson 7's network and lesson 9's:
+`--wind 4`, for the networks of lessons 7, 9 and 10:
 
-| In a 4 m/s wind | Lesson 7 | Lesson 9 | PID |
-| --- | --- | --- | --- |
-| The 205 courses, map known | 201 arrived, 3 crashed, 1 not in time | 203 arrived, 2 crashed | 205 arrived, nearest 7 cm |
-| The 205 courses, exploring | 205 arrived, nearest under 1 cm | 203 arrived, 1 crashed, 1 not in time | 204 arrived, 1 crashed |
-| Big room, 40 missions from anywhere to anywhere | 39 arrived, 1 crashed | 40 arrived, nearest 4 cm | 40 arrived, nearest 13 cm |
-| Landing, 30: on the station | 29 | 30 | 30 |
-| Five working days: days ending in a crash; places; charged | 2; 231; 12 of 13 | 2; 235; 12 of 12 | 1; 273; 17 of 17 |
+| In a 4 m/s wind | Lesson 7 | Lesson 9 | Lesson 10 | PID |
+| --- | --- | --- | --- | --- |
+| The 205 courses, map known | 201 arrived, 3 crashed, 1 not in time | 203 arrived, 2 crashed | 202 arrived, 3 crashed | 205 arrived, nearest 7 cm |
+| The 205 courses, exploring | 205 arrived, nearest under 1 cm | 203 arrived, 1 crashed, 1 not in time | 203 arrived, 1 crashed, 1 not in time | 204 arrived, 1 crashed |
+| Big room, 40 missions from anywhere to anywhere | 39 arrived, 1 crashed | 40 arrived, nearest 4 cm | 37 arrived, 3 crashed | 40 arrived, nearest 13 cm |
+| Landing, 30: on the station | 29 | 30 | 30 | 30 |
+| Five working days: days ending in a crash; places; charged | 2; 231; 12 of 13 | 2; 235; 12 of 12 | 3; 236; 12 of 13 | 1; 273; 17 of 17 |
 
-There is nothing to choose between the two networks here: each crashes on
-two or three of the 205 known courses and on two working days in five, and
-lesson 9's crashed once while exploring (on a course of walls), where lesson
-7's passed within a centimetre of something. (Lesson 7's column is the one
-in the sections above, flown again; it came out the same.) What the racing lessons taught about
-staying on a line is a still-air skill. Roadmap items 3 and 4 hold for
-lesson 9's network as they do for lesson 7's.
+There is nothing to choose between lesson 7's network and lesson 9's here:
+each crashes on two or three of the 205 known courses and on two working
+days in five, and lesson 9's crashed once while exploring (on a course of
+walls), where lesson 7's passed within a centimetre of something. (Lesson
+7's column is the one in the sections above, flown again; it came out the
+same.) What the racing lessons taught about staying on a line is a
+still-air skill. Roadmap items 3 and 4 hold for these networks as they do
+for lesson 7's.
+
+Lesson 10's network is no better in wind, and in two places it is worse
+than lesson 9's: in the big room it crashed on three missions of forty,
+where lesson 9's network crashed on none, and three of its five working
+days ended in a crash, not two. One more crash in five days could be
+chance. Three in forty missions against none is less likely to be, and
+there was no wind in the faster lesson's races, only in the third of its
+simulators that went on with the earlier lessons. So the fair reading is
+that lesson 10 bought its speed in a race with a little of what the
+network could do in wind; how much has not been measured on more than
+these courses.
 
 The supplied network, `checkpoints/hover_latest.zip`, is still lesson 7's,
 and every other table in this README is about it. Lesson 9's does in still
 air what lesson 7's does, keeps further from things there, and can race;
-in wind it is no safer. It has not been flown with perfect instruments or
-with its camera blacked out, and putting it in lesson 7's place would mean
-measuring every table here again, so that has been left.
+in wind it is no safer. Lesson 10's does the same in still air and races a
+sixth faster, and in wind it is a little less safe than lesson 9's. Neither
+has been flown with perfect instruments or with its camera blacked out,
+and putting one in lesson 7's place would mean measuring every table here
+again, so that has been left.
 
 ### How it learned
 
@@ -2805,6 +3081,103 @@ itself, even when a third of the practice is the old things. And putting
 the old things back by showing the answers undoes the new, unless the new is
 held at the same time.
 
+**Lesson 10: a teacher in a hurry, and practice that found nothing.** Lesson
+9 had shown what practice adds to a taught racer: 3.5%, and then nothing.
+Its network flies its teacher's line at about its teacher's speeds, and
+those speeds come from the line: every bend is flown as fast as a sideways
+pull of 13 m/s² allows, which is what a drone leaning 55° has to spare. A
+faster network needed a faster teacher first.
+
+The first thing tried was to ask the same pilot for more: lesson 8's
+teacher, told to fly the line some share faster than the line says, on
+thirty courses (201 to 230), on a full battery:
+
+| Flies the line's speeds times | May lean | A race, on average | Furthest off the line | Nearest to a gate's frame | Crashed, of 30 |
+| --- | --- | --- | --- | --- | --- |
+| 1.0 | 55° | 41.9 s | 1.2 m | 1.13 m | 0 |
+| 1.2 | 55° | 38.4 s | 2.3 m | 0.98 m | 0 |
+| 1.3 | 55° | 38.3 s | 2.8 m | 0.25 m | 0 |
+| 1.4 | 55° | 38.5 s | 4.2 m | 0.06 m | 1 |
+| 1.3 | 65° | 35.3 s | 2.8 m | 0.73 m | 0 |
+| 1.4 | 65° | 34.8 s | 3.6 m | 0.28 m | 0 |
+| 1.4 | 70° | 34.3 s | 3.1 m | 0.36 m | 0 |
+
+At 55° there is nothing to be had past 1.2: asked for more, the drone cannot
+turn hard enough, runs wide, and is no quicker for it. Leaning further is
+what buys speed. But from a battery 30% full, the pilot that leans 65° and
+flies 1.3 times the line's speeds crashed in three races of thirty, and one
+that leans 60° and flies 1.2 times crashed in one. Leaning 65° takes 2.4
+times the drone's weight in thrust just to stay up, and at 30% the rotors
+have about 1.7 times.
+
+So the lean comes from the battery. The pilot reads its voltage, works out
+the thrust that leaves it, and leans as far as 1.1 times that thrust could
+hold, 70° at the very most; how much faster than the line it flies follows
+from the lean. Three more things then had to be put right, each found by
+looking at where it had gone widest:
+
+- **It was slow to lean.** With the sensors' noise switched on, the
+  battery-reading pilot came within 0.48 m of a frame (35.3 s a race). The
+  flight controller's usual settings bring a lean in gently, and at these
+  speeds the bend is half over by then. Asking for the lean nearly twice as
+  hard, and letting the drone roll and pitch faster to get there, kept it
+  1.12 m clear and took two seconds off the race (33.3 s).
+- **It was short of thrust.** On thirty fresh courses (301 to 330) it slid
+  3.0 m wide of the line on one, and passed 0.44 m from a frame. Leaning
+  costs lift, and the flight controller turns the thrust up to make up for
+  it: up to twice over, which covers a lean of 60°. Nothing had ever leant
+  further on purpose. At 70° it takes 2.9 times, so in its hardest bends
+  this pilot was flying a third short of the thrust it had asked for. Told
+  how far it leans (`Gains.lean_thrust`), it stayed within 2.0 m.
+- **It cannot fall faster than it falls.** Flown 1.4 times as fast, a
+  stretch of line that drops four metres in a second and a half drops them
+  in one, and all a drone can do to come down is let go of its thrust. On
+  one course it came to the next gate 2 m above the line and passed 0.2 m
+  under the frame's top bar. Now it hurries into a climb or a drop only as
+  far as keeps it to 4 m/s up or down.
+
+With all three, on those thirty fresh courses and with noisy sensors: thirty
+races of thirty, 33.6 s each on average (the game's racing pilot: 40.8 s),
+never more than 1.5 m off the line and never nearer than 1.05 m to a
+frame. From a battery 30% full it took 41.2 s (nearest 0.99 m); from 20%,
+43.0 s and one pass at 0.58 m; from 15%, one at 0.42 m. The lesson was given
+batteries from 30% up.
+
+Before any teaching, each pilot was flown through practice episodes as
+`train.py` runs them, to see what the race's reward makes of it: the reward
+paid lesson 8's teacher 34.4 a second and the pilot in a hurry 41.5 (38.6
+when it hurried a tenth less, 42.1 when it hurried a twentieth more). So
+practice after the lesson would be pulling the same way as the teacher, and
+there would be little left for it to find.
+
+The lesson was twelve rounds, from lesson 9's network. After the first, in
+which the teacher flies and the network watches, the network's throttles
+were 3.1% of full throttle from its teacher's on what it had been shown;
+after the second, in which it flies itself, it was racing at its teacher's
+speed (four races, 33.1 s each). The other ten rounds brought the
+difference down to 2.5%. On twelve courses used for nothing else (501 to
+512) the network after six, nine and twelve rounds raced in 33.4, 33.5 and
+33.5 s. Probed after rounds six and twelve, it hovered, landed and flew its
+missions as lesson 9's network does (after round twelve: 1.4 cm from its
+target, twelve landings and twelve missions out of twelve).
+
+Then practice, exactly as in lesson 9: two simulators in three racing for
+the reward, a million steps for the critic first, and the reminder after
+every round, this time of the taught network itself. Its checkpoints on the
+same twelve courses:
+
+| Practice by the whole network | A race, on average | Nearest to a gate's frame |
+| --- | --- | --- |
+| None (lesson 10) | 33.53 s | 1.13 m |
+| 0.5 million steps | 33.62 s | 1.22 m |
+| 1.0 million | 33.51 s | 1.19 m |
+| 1.5 million | 33.61 s | 1.17 m |
+
+A tenth of a second either way in a 33-second race is nothing, and the run
+was stopped there. Lesson 8's teacher played safe and left practice 3.5% to
+find. This one already flies at what the drone's thrust allows, and the
+reward had said beforehand how little lay beyond it.
+
 **Speed.** One simulator runs about 2,100 steps per second on one core.
 Training with 12 simulators managed 650 to 900 steps per second overall with
 the laptop to itself; the laptop slows to roughly 60% speed when hot. The five
@@ -2851,7 +3224,7 @@ explores (the mapper and the planner run too). Training draws nothing at all.
 
 ## Tests
 
-`pytest` runs 1408 checks (about thirty-five minutes on a laptop with nothing
+`pytest` runs 1455 checks (about thirty-five minutes on a laptop with nothing
 else to do). Some of what they pin down:
 
 - Free fall matches the textbook; a tumbling drone conserves angular momentum.
@@ -3330,6 +3703,8 @@ The race (`tests/test_race.py`):
   says so; `P` shows the racing line.
 - The `F` key can be given to another pilot, which is shown what a network is
   shown in training, and the window keeps the camera on for it.
+- `T` gives the `F` key to the racing pilot in a hurry and back, in the
+  middle of a race too, and `--faster` starts a race that way.
 - The window and the page play a race, turn down what a race is not, and a
   demonstration goes on to the next course by itself.
 
@@ -3344,10 +3719,10 @@ The racing lesson and the practice after it (`tests/test_fast_lesson.py`,
 - In the simulators that fly the earlier lessons the teacher is the network
   as it was, and a lesson with moments that have no answer for the critic
   is still learned from.
-- Lesson 8's network and lesson 9's each fly the first 25 seconds of a race
-  from the pad without a crash, at over 11 m/s, with their noses typically
-  less than 20° off the way they are going. Each still hovers within 4 cm,
-  lands on a charging station and takes off again.
+- The networks of lessons 8, 9 and 10 each fly the first 25 seconds of a
+  race from the pad without a crash, at over 11 m/s, with their noses
+  typically less than 20° off the way they are going. Each still hovers
+  within 4 cm, lands on a charging station and takes off again.
 - Over three laps of two courses neither was trained on, lesson 8's network
   takes 84.3 s and lesson 9's at least two seconds less.
 - In racing practice the race simulators come first and the rest go on with
@@ -3362,6 +3737,57 @@ The racing lesson and the practice after it (`tests/test_fast_lesson.py`,
   with no passes asked for, or while only the critic is learning, nothing is.
   It can be reminded of another network, but not of one that sees something
   else.
+
+The faster racing lesson (`tests/test_faster_lesson.py`):
+
+- In a hurry the racing pilot leans as far as its battery can hold it up,
+  70° at most and never less than the usual 55°, and the lean it may take
+  is set from the battery's voltage at every step as it flies.
+- It flies the line as fast as that lean can take a bend, and does not
+  hurry into a climb or a drop faster than 4 m/s.
+- Thrust is turned up for a lean by as much as the pilot's settings say
+  (`lean_thrust`), and for every other pilot by no more than twice, as ever.
+- A racing simulator of the faster lesson hands over what the pilot in a
+  hurry would do, and that pilot keeps nothing in its head either.
+- Over the same courses it gets round sooner than the racing pilot and as
+  safely, and on a battery that is running down it takes its time.
+- `evaluate.py --race` has the pilot in a hurry in its table, and
+  `teach.py --lesson faster` runs from the command line and can race its
+  teacher by itself.
+- Lesson 10's network takes at least an eighth less time over two courses
+  than lesson 9's, leans past 58° on a full battery as its teacher does,
+  and less on one 30% full.
+
+The faster mode (`tests/test_faster_mode.py`):
+
+- It is off until it is asked for, and it is the game's: another course or
+  a new drone and it is still on. Switched off again the Easy keys fly
+  exactly as they did, and with it on Sport and FPV are flown as they were.
+- With it on a held key is twice the speed, the drone leans further to get
+  there and to stop, and letting go still means "stop, and stay exactly
+  there". On a low battery it leans less and keeps its height.
+- Held keys fly where they say: four key combinations each settle at over
+  10 m/s within 3° of where the keys point, steady to half a metre a second.
+  The heading it steers by is the one the flight controller leans the drone
+  about, whatever the lean.
+- The autopilot hurries on a straight stretch and is back at its usual speed
+  for the corner. It does not hurry until it is flying the stretch it is on,
+  or on a slope any faster than it can climb at the rate it always climbs
+  at: on one steeper than one in two, not at all.
+- In a hurry it makes at least an eighth more deliveries over two courses,
+  loses no drone, comes no nearer to things and goes up and down no faster
+  than it ever does.
+- Only an autopilot that knows the whole room hurries: on its own map, or
+  kept to its sensors, it flies tick for tick as it does with the mode off.
+- `T` pressed every second or two through a flight loses no drone. Switched
+  off at 8 m/s the drone keeps the further lean until it has slowed down,
+  and sent to charge at 8 m/s it slows down along the path it has before it
+  turns onto another.
+- In the two smaller rooms it hurries where there is room, and never at
+  more than twice a held key's speed.
+- `T` is the key in the window and on the page, the screen says which
+  pilots it speeds up, both key lists name it, and `--faster` and
+  `?faster=1` start with it on.
 
 The page's own script (`tests/test_page.py`; these need Node.js and are
 skipped without it):
@@ -3404,14 +3830,15 @@ skipped without it):
 - **`play_manual.py` is a game** (take off, land on pads, score, recharge)
   with first and third person views, numbered courses and an autopilot, not
   only a test flight.
-- **Three lessons are not reinforcement learning.** Lessons 1 to 5 are PPO,
+- **Four lessons are not reinforcement learning.** Lessons 1 to 5 are PPO,
   as the brief asked. Lesson 6 (flying on a part-used battery), lesson 7
-  (landing) and lesson 8 (racing) are taught by imitation: practice alone
-  was far too slow at the first, for the second a good teacher was a few
-  lines away, and for the third the teacher was already flying the game's
-  races. Lesson 9 is PPO again, on top of lesson 8, with a reminder between
-  its rounds that is imitation: of lesson 8's network for everything but
-  racing.
+  (landing), lesson 8 (racing) and lesson 10 (racing in a hurry) are taught
+  by imitation: practice alone was far too slow at the first, for the
+  second a good teacher was a few lines away, for the third the teacher
+  was already flying the game's races, and for the fourth that teacher was
+  let lean further. Lesson 9 is PPO again, on top of lesson 8, with a
+  reminder between its rounds that is imitation: of lesson 8's network for
+  everything but racing.
 
 ## Roadmap
 
@@ -3437,7 +3864,9 @@ What could come next (there is no fixed schedule):
    none is safe on a path in it: lesson 5's crashed on 3 of 205 known courses,
    lesson 6's on 4, lesson 7's on 3 and lesson 9's on 2, and lesson 7's and
    lesson 9's each crashed on two of five working days in that wind. The
-   lessons practise hovering in wind, never following a path in it.
+   lessons practise hovering in wind, never following a path in it. (Lesson
+   10's network crashed on 3 of the 205, on three working days of five, and
+   on 3 of 40 missions in the big room: see [Racing](#racing).)
 4. **Exploring in wind.** The PID controller crashed once in 205 unknown
    courses in a 4 m/s wind. The lesson-5 and lesson-7 networks did not crash,
    but each passed within 3 cm of something, lesson 7's within half a
@@ -3467,17 +3896,19 @@ What could come next (there is no fixed schedule):
    teacher is the network itself with the picture blacked out. It would have
    to be checked on every other test first: so far only hovering has been
    flown blind.
-8. **A faster racer.** Practice took 3.5% off a race and then stopped
-   helping, and what the network flies is the racing pilot's line at about
-   the racing pilot's speed: banked turns, nose first. Two things have room
-   in them. The line is flown with a margin: told to fly it a fifth faster
-   than its speeds say, lesson 8's teacher still got round twenty courses of
-   twenty without a crash, in laps of 12.8 s instead of 14.1, though it then
-   passed 0.36 m from a gate's frame where it had passed 1.13 m. A network
-   taught by that teacher and then practised would start from there. And
-   nothing here flies the way an FPV pilot can when the angle limits are off
-   (key `3` in the game): no flips, no rolls, no dive through a gate from
-   above. That would need a line, a teacher and a reward of its own.
+8. **A racer that flies like an FPV pilot.** Lesson 10 took the first of
+   the two things that had room in them: a teacher that leans as far as its
+   battery can hold and flies the line up to 1.4 times as fast took a sixth
+   off the network's races. What is left on that road is small. Practice
+   after the lesson found nothing, and the reward itself pays only 2% more
+   for flying a twentieth faster again. The other thing is untouched: the
+   line is still the same smooth line through the middle of every gate,
+   and nothing here flies the way an FPV pilot can when the angle limits
+   are off (key `3` in the game): no flips, no rolls, no dive through a
+   gate from above, no line that cuts close to a frame to save a metre.
+   That would need a line, a teacher and a reward of its own. And the
+   faster racer is a little worse in wind than the one before it (item 3),
+   which a lesson that races in wind might put right.
 9. **Moving obstacles**, and a mapper that can forget.
 10. **An explorer that can look up.** Starting at the bottom of a hollow about
    a metre across, the exploring drone gives up, because its camera cannot
@@ -3494,3 +3925,14 @@ What could come next (there is no fixed schedule):
    window, or with a full 3D engine for real lighting and textures: the
    physics, the sensors and the training do not depend on how the picture is
    made.
+12. **Turning back to charge.** When the battery gets down to 30% in the
+   middle of a flight, the autopilot plans a path to the charging station
+   from where the drone is, and the drone, still moving the other way,
+   swings up to two and a half metres wide of it. No drone has been lost to
+   that, but in the huge room the nearest passes of
+   [the faster mode](#the-faster-mode)'s trials were of this kind (0.12 m
+   at the nearest). Slowing down along the path it has before it turns round, as
+   it already does when it is in a hurry, or planning from where the drone
+   will have stopped, should put it right. Either changes how the usual
+   autopilot flies, so every delivery figure on this page would have to be
+   measured again.

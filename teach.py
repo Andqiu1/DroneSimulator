@@ -8,6 +8,8 @@
     python teach.py --lesson landing --student checkpoints/lessons/6_taught.zip --try-teacher 20
 
     python teach.py --lesson fast --student checkpoints/lessons/7_land.zip --run-name fast --rounds 12
+    python teach.py --lesson faster --student checkpoints/lessons/9_practice.zip --run-name faster --rounds 12
+    python teach.py --lesson faster --student checkpoints/lessons/9_practice.zip --try-teacher 20     # the teacher's races
 
 Most lessons are *practice*: the network tries things, and whatever earns
 reward is kept (reinforcement learning, train.py). Practice turned out to be a
@@ -56,6 +58,16 @@ inputs: its own speed on a scale that does not run out at 5 m/s, and the pace
 to fly at. Two simulators in three race. The rest fly the earlier lessons,
 and there the teacher is the student as it was before this lesson
 (``Itself``): what it could already do is kept by going on doing it.
+
+The faster racing lesson (``--lesson faster``) is the same lesson with the
+racing pilot in a hurry for a teacher (controllers/racer.py, ``hurry``): on
+a full battery it leans up to 70 degrees and flies the line 1.4 times as
+fast as the line says, and on a battery that is running down it does as
+much of that as the battery has thrust for. The student is told nothing
+new. It is shown the same point and the same pace as in the first racing
+lesson, and learns that the pace is to be beaten, by as much as its
+battery allows. That it can see for itself: the charge is one of its
+inputs, and so is how fast its rotors are turning.
 """
 
 from __future__ import annotations
@@ -75,7 +87,7 @@ from controllers.racer import Racer, shown_gains
 from env import TELEMETRY_FIELDS, EnvConfig, RaceEnv
 from env.drone_env import DISTANCE_SCALE
 from env.factory import battery_boost, hover_throttle, make_env, make_race_env, to_action, to_throttle
-from evaluate import FACE, LAND, NetworkPilot, score, score_landings
+from evaluate import FACE, LAND, NetworkPilot, RacerPilot, score, score_landings, score_races
 from options import SEED, number, run_name, saved_network, whole
 from train import CHECKPOINTS, TERRAINS, env_factory, landing_env_factory, load_to_resume, reward_stats_file
 
@@ -191,12 +203,14 @@ class ShownHow(gym.Wrapper):
     (``controllers.racer.shown_gains``): what it says follows from what the
     drone senses at that moment, whoever has been flying. A student that
     remembers nothing either can learn exactly that, and nothing else.
+    That goes for the pilot in a hurry too (``hurried_gains``).
     """
 
-    def __init__(self, env: gym.Env):
+    def __init__(self, env: gym.Env, hurry: bool = False):
         super().__init__(env)
         base = env.unwrapped
-        self.racer = Racer(base.dyn, shown_gains()) if isinstance(base, RaceEnv) else None
+        # ``hurry``: the pilot that is asked is the racing pilot in a hurry (--lesson faster).
+        self.racer = Racer(base.dyn, None if hurry else shown_gains(), hurry=hurry) if isinstance(base, RaceEnv) else None
         self.hover = hover_throttle(base.dyn)
         self.observation_space = spaces.Dict(
             {**env.observation_space.spaces, "shown": spaces.Box(-1.0, 1.0, shape=(4,), dtype=np.float32)}
@@ -222,6 +236,11 @@ class ShownHow(gym.Wrapper):
 def racing_env_factory():
     """A racing simulator that shows what the racing pilot would do (--lesson fast)."""
     return ShownHow(make_race_env())
+
+
+def hurried_env_factory():
+    """A racing simulator that shows what the racing pilot in a hurry would do (--lesson faster)."""
+    return ShownHow(make_race_env(), hurry=True)
 
 
 def earlier_env_factory():
@@ -424,7 +443,7 @@ def teach(
 
 def default_run_name(lesson: str) -> str:
     """What a lesson's network is called when no --run-name is given."""
-    return {"landing": "land", "fast": "fast"}.get(lesson, "taught")
+    return {"landing": "land", "fast": "fast", "faster": "faster"}.get(lesson, "taught")
 
 
 def main() -> None:
@@ -438,14 +457,17 @@ def main() -> None:
         help="the network the teacher is made from (.zip), when that is not the student: "
         "to carry on teaching a student that has had this lesson before",
     )  # fmt: skip
-    parser.add_argument("--lesson", default="battery", choices=["battery", "landing", "fast"], help="what the teacher shows")
+    parser.add_argument(
+        "--lesson", default="battery", choices=["battery", "landing", "fast", "faster"],
+        help="what the teacher shows (faster: the race again, from the racing pilot in a hurry)",
+    )  # fmt: skip
     parser.add_argument(
         "--racing", type=share, default=RACING, metavar="SHARE",
-        help="--lesson fast: the share of the simulators that race (the rest fly the earlier lessons, to keep them)",
+        help="--lesson fast and faster: the share of the simulators that race (the rest fly the earlier lessons, to keep them)",
     )  # fmt: skip
     parser.add_argument(
         "--keep", type=whole(1), default=1_200_000, metavar="STEPS",
-        help="--lesson fast: learn from no more than this many steps, the newest (each is a picture: a million is 3 GB)",
+        help="--lesson fast and faster: learn from no more than this many steps, the newest (each is a picture: a million is 3 GB)",
     )  # fmt: skip
     parser.add_argument(
         "--landing", type=share, default=0.5, metavar="SHARE",
@@ -476,17 +498,25 @@ def main() -> None:
     parser.add_argument(
         "--try-teacher", type=whole(0), default=0, metavar="EPISODES",
         help="teach nothing: score the teacher over this many episodes "
-        "(battery: hovering at four battery levels; landing: the landing test, in still air and in wind)",
+        "(battery: hovering at four battery levels; landing: the landing test, in still air and in wind; "
+        "fast and faster: races, each on a course of its own)",
     )  # fmt: skip
     args = parser.parse_args()
     torch.set_num_threads(4)  # the simulators need the other CPU cores
     landing = args.lesson == "landing"
+    fast = args.lesson in ("fast", "faster")  # the two racing lessons: they differ in the pilot that is asked
     if args.run_name is None:  # (each lesson has a name of its own, so that one never overwrites the other's network)
         args.run_name = default_run_name(args.lesson)
 
     if args.try_teacher:
         from env import DroneEnv
 
+        if fast:  # (the racing lessons' teacher is a pilot, not a network: the student is not asked)
+            hurry = args.lesson == "faster"
+            pilot = RacerPilot(DroneEnv(), hurry=hurry, gains=None if hurry else shown_gains())
+            pilot.name = "teacher"
+            score_races([pilot], args.try_teacher, seed=1)
+            return
         pilot = TeacherPilot(args.teacher or args.student, DroneEnv(), args.lesson)
         if landing:
             for wind in (0.0, args.max_wind):
@@ -499,10 +529,10 @@ def main() -> None:
         return
 
     make_vec = SubprocVecEnv if args.n_envs > 1 else DummyVecEnv
-    fast = args.lesson == "fast"
     racing = min(args.n_envs, max(1, round(args.racing * args.n_envs))) if fast else 0
     if fast:
-        venv = make_vec([racing_env_factory] * racing + [earlier_env_factory] * (args.n_envs - racing))
+        races = hurried_env_factory if args.lesson == "faster" else racing_env_factory
+        venv = make_vec([races] * racing + [earlier_env_factory] * (args.n_envs - racing))
         venv.seed(args.seed)
         # (The student is built for what a plain simulator hands over: not for the teacher's answers.)
         plain = DummyVecEnv([landing_env_factory])
@@ -538,7 +568,7 @@ def main() -> None:
     teacher_from = PPO.load(args.teacher or args.student, device="cpu").policy
     teach(
         student.policy, venv, venv.get_attr("hover")[0], args.rounds, args.steps, args.epochs, args.lr, args.seed,
-        teacher_from, args.lesson, student_first=bool(args.teacher), after_round=save_round,
+        teacher_from, "fast" if fast else args.lesson, student_first=bool(args.teacher), after_round=save_round,
         racing=racing, most=args.keep if fast else None,
     )  # fmt: skip
     venv.close()

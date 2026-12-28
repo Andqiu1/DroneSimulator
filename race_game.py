@@ -2,7 +2,8 @@
 
     python play_manual.py --race                 # fly it yourself
     python play_manual.py --race --demo          # watch the racing pilot fly it
-    python play_manual.py --race --demo --network    # watch the neural network fly it (checkpoints/lessons/9_practice.zip)
+    python play_manual.py --race --demo --faster  # ...in a hurry: leaning up to 70 degrees, a fifth off the race
+    python play_manual.py --race --demo --network    # watch the neural network fly it (checkpoints/lessons/10_faster.zip)
 
 It is the delivery game's drone and the delivery game's keys (game.py), in the
 huge room, with a course of gates instead of pads to land on (env/race.py).
@@ -17,7 +18,10 @@ again, as often as you like. N is the next course.
 F hands the controls to the racing pilot (controllers/racer.py): the flight
 controller, leaning up to 55 degrees, chasing a point round the racing line
 at the line's speed (P shows the line). It is there to be watched, and to be
-beaten. With ``--network`` F hands them to a trained network instead
+beaten. In the faster mode (the T key, or ``--faster`` to start in it) it is
+the racing pilot in a hurry: it leans as far
+as its battery lets it, up to 70 degrees, and flies the line up to 1.4 times
+as fast as the line says. With ``--network`` F hands them to a trained network instead
 (``RaceGame.fly_with``): it is told what the racing pilot is told, a point to
 fly at and a speed, and what it does with the four motors is its own.
 
@@ -36,7 +40,7 @@ from env.race import LAPS
 from game import ACRO, AWARE, CRASH_REASONS, CRASHED, HOME_PAD, LANDED, PAD_RADIUS, RED, AutoPilot, Controls, Game
 
 RACER = "RACER"  # how the drone is being flown while the racing pilot has it
-RACING_NETWORK = "checkpoints/lessons/9_practice.zip"  # the trained network that races best: what --network alone means
+RACING_NETWORK = "checkpoints/lessons/10_faster.zip"  # the trained network that races best: what --network alone means
 NEXT_GATE, GATE_AFTER = TARGET, (235, 200, 70)  # the colours the next gate, and the one after it, are lit in
 RACE_DRAIN = 1.0  # the battery runs down as a real one does
 FLASH = 1.5  # s: how long "GATE 3" or a lap time stays on the screen
@@ -58,23 +62,37 @@ class RaceGame(Game):
         mode: str = ACRO,
         laps: int = LAPS,
         drain: float | None = None,
+        faster: bool = False,
     ):
         self.laps = laps
-        self.racer: Racer | None = None
+        self.racer: Racer | None = None  # the racing pilot at the F key. In the faster mode: the one in a hurry
         self.flier = None  # another pilot for the F key (`fly_with`); None: the racing pilot
         self.best_lap: float | None = None  # the best lap flown on this course, by anyone, since the game began
         self.best_race: float | None = None  # ...and the best whole race
         super().__init__(
             seed, obstacles=0, noise=noise, mode=mode, drones=1,
-            drain=RACE_DRAIN if drain is None else drain, knows=AWARE, room="huge",
+            drain=RACE_DRAIN if drain is None else drain, knows=AWARE, room="huge", faster=faster,
         )  # fmt: skip
 
     def _simulator(self, config: EnvConfig) -> RaceEnv:
         return RaceEnv(config, laps=self.laps)
 
     def _new_autopilot(self) -> "RaceAutoPilot":
-        self.racer = Racer(self.env.dyn)
+        self.racer = Racer(self.env.dyn, hurry=self.faster)
         return RaceAutoPilot(self)
+
+    def set_faster(self, on: bool) -> None:
+        """The faster mode (T) in a race: the racing pilot at the F key is the one in a hurry (controllers/racer.py).
+
+        (And the EASY keys are twice as fast, as in the delivery game. A network at the F key flies as it
+        was taught to, whatever the mode.) Switched while the racing pilot is flying, the other one takes
+        over from where the drone is: it begins with nothing in its head, as it does at the F key.
+        """
+        super().set_faster(on)
+        if self.racer is not None and self.racer.hurry != self.faster:
+            self.racer = Racer(self.env.dyn, hurry=self.faster)
+            if self._flying_as == RACER:
+                self._flying_as = None  # (the new pilot starts afresh, on the next tick)
 
     def fly_with(self, pilot, name: str = "the neural network") -> None:
         """Give the F key to another pilot. ``None`` gives it back to the racing pilot.
@@ -233,7 +251,17 @@ class RaceGame(Game):
 
     @property
     def auto_note(self) -> str:
-        return "AUTOPILOT: the racing pilot" if self.flier is None else f"AUTOPILOT: {self.flier_name}"
+        if self.flier is not None:
+            return f"AUTOPILOT: {self.flier_name}"
+        return "AUTOPILOT: the racing pilot, in a hurry" if self.faster else "AUTOPILOT: the racing pilot"
+
+    @property
+    def faster_note(self) -> str | None:
+        if not self.faster:
+            return None
+        if self.flier is not None:
+            return f"FASTER MODE (T): the easy keys, not {self.flier_name}"  # (which flies as it was taught to)
+        return "FASTER MODE (T): the easy keys and the racing pilot"
 
 
 class RaceAutoPilot(AutoPilot):

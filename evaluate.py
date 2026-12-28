@@ -196,15 +196,23 @@ class PidPilot:
 
 
 class RacerPilot:
-    """Flies a race with the racing pilot (controllers/racer.py): the flight controller, leaning up to 55 degrees."""
+    """Flies a race with the racing pilot (controllers/racer.py): the flight controller, leaning up to 55 degrees.
+
+    ``hurry``: the racing pilot in a hurry instead ("hurried" in the tables). It leans as far as its battery
+    lets it, up to 70 degrees, and flies the line faster than the line says: the teacher of the faster
+    racing lesson (teach.py --lesson faster). ``gains``: the flight controller's settings, when they are
+    not the pilot's usual ones.
+    """
 
     name = "racer"
     can_look = True
     can_land = False
     can_race = True
 
-    def __init__(self, env: DroneEnv):
-        self.racer = Racer(env.dyn)
+    def __init__(self, env: DroneEnv, hurry: bool = False, gains=None):
+        self.racer = Racer(env.dyn, gains, hurry=hurry)
+        if hurry:
+            self.name = "hurried"
 
     def reset(self) -> None:
         self.racer.reset()
@@ -1228,7 +1236,7 @@ def main() -> None:
         elif args.knock:
             score_knocks(pilots, args.episodes, seed)
         elif args.race:
-            score_races([RacerPilot(probe), *pilots], args.episodes, seed)
+            score_races([RacerPilot(probe), RacerPilot(probe, hurry=True), *pilots], args.episodes, seed)
         elif args.land:
             score_landings(pilots, args.episodes, seed, args.wind, 0.3 if args.charge is None else args.charge)
         else:

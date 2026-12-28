@@ -66,6 +66,7 @@ class Gains:
     wind_limit: float = 3.0  # m/s^2; never lean against more than this (the push of a 7 m/s wind)
     vel_lead: float = 0.1  # s; how far ahead the sideways speed is predicted (see fly_velocity)
     max_tilt: float = math.radians(30.0)
+    lean_thrust: float = 2.0  # leaning costs lift, so thrust is turned up to make up for it: by this much at most (see _thrust_for)
     # angle loop
     angle_p: float = 4.5  # rad/s of wanted roll/pitch rate per rad of lean error
     yaw_p: float = 4.0  # rad/s of wanted yaw rate per rad of heading error
@@ -447,13 +448,15 @@ class FlightController:
     def _thrust_for(self, s: SensorReadings, az: float) -> float:
         """Total thrust (N) for a vertical acceleration. Leaning costs lift, so divide by cos(tilt).
 
-        (By no more than 2, which is a lean of 60 degrees. And upside down there is no thrust that would lift:
+        (By no more than ``lean_thrust``: 2, which is a lean of 60 degrees. A pilot that leans further than
+        that on purpose sets it higher, or it would be short of thrust all the time it does: the racing
+        pilot in a hurry, controllers/racer.py. And upside down there is no thrust that would lift:
         every newton pushes the drone at the ground. So none is asked for until it has turned itself the right
         way up again, which the rotors can still do. It loses half as much height that way.)
         """
         if s.up[2] <= 0.0:
             return 0.0
-        return self.mass * (az + self.gravity) / max(0.5, s.up[2])
+        return self.mass * (az + self.gravity) / max(1.0 / self.gains.lean_thrust, s.up[2])
 
 
 def _clamp(value: float, limit: float) -> float:

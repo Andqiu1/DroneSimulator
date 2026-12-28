@@ -37,6 +37,7 @@ POST = 0.5  # m: how thick its posts and bars are
 EDGE = 7.0  # m: no gate's middle is nearer to a wall than this
 LAPS = 3  # a race is this many laps
 CLEAR = 2.0  # m: the racing line keeps this far from every gate's frame
+GRIP = 13.0  # m/s^2: the sideways acceleration the racing line's speeds ask for in a bend
 APART = 10.0  # m: and no two gates that follow one another are closer together than this
 TRIES = 60  # how many rings are drawn, at most, to find one like that
 COMPASS = ((1.0, 0.0, 0.0), (0.0, 1.0, 0.0), (-1.0, 0.0, 0.0), (0.0, -1.0, 0.0))  # east, north, west, south
@@ -200,7 +201,7 @@ class RaceLine:
         self,
         course: list[Gate],
         fastest: float = 20.0,
-        grip: float = 13.0,
+        grip: float = GRIP,
         push: float = 10.0,
         brake: float = 8.0,
         spacing: float = 0.5,

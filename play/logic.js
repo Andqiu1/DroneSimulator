@@ -3,7 +3,7 @@
 
 /**
  * What the address asks for: ?seed=7&room=small&knows=map&view=first&mode=fpv&terrain=hills&demo=1, or a race:
- * ?race=1&laps=5&seed=7&mode=sport&demo=1
+ * ?race=1&laps=5&seed=7&mode=sport&demo=1&faster=1
  * Returns the options for web_game.WebGame. A course that is not a number, or a demo that is neither yes nor
  * no, is an Error with words for the player: the page shows it instead of quietly starting some other game.
  * (Whether a room, a view or a kind of course exists is for the game itself to say: it knows the list.)
@@ -33,6 +33,13 @@ export function options(search) {
     if (["", "1", "true", "yes", "on"].includes(race)) out.race = true;
     else if (!["0", "false", "no", "off"].includes(race)) {
       throw new Error(`the address says race=${race}: it is ?race=1 for the race, and nothing at all for the delivery game`);
+    }
+  }
+  if (asked.has("faster")) {
+    const faster = asked.get("faster").toLowerCase();
+    if (["", "1", "true", "yes", "on"].includes(faster)) out.faster = true;
+    else if (!["0", "false", "no", "off"].includes(faster)) {
+      throw new Error(`the address says faster=${faster}: it is ?faster=1 to start in the faster mode (the T key), and nothing at all to start as usual`);
     }
   }
   if (asked.has("laps")) {
