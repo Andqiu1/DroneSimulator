@@ -307,7 +307,7 @@ within 2° of where the keys point.
 whole room (the "fully aware" level). The usual way to follow a path needs
 no thought about speed: a point runs along the path 4.8 m ahead of the
 drone and waits at every corner, and the drone flies at it, so it cruises
-at 4.8 m/s and slows for each corner by itself. In a hurry it works out, at
+at a little over 4 m/s (it asks for 4.8) and slows for each corner by itself. In a hurry it works out, at
 every moment, how fast it may go:
 
 - no faster than can still be braked off, at 4 m/s², in the path there is
@@ -340,36 +340,37 @@ under it):
 
 | | Deliveries | Drones lost | Charges | Top speed | Nearest to anything |
 | --- | --- | --- | --- | --- | --- |
-| The huge room, courses 101 to 130, six minutes each: as usual | 707 | 0 | 90 | 4.9 m/s | 0.48 m |
-| ...**in a hurry** | **807** | 0 | 90 | 9.6 m/s | 0.48 m |
-| ...with `T` pressed at odd moments | 755 | 0 | 90 | 9.3 m/s | 0.30 m |
-| The huge room, courses 201 to 224, four minutes each, the battery running down six times as fast: as usual | 343 | 0 | 109 | 4.9 m/s | 0.98 m |
-| ...**in a hurry** | **394** | 0 | 147 | 9.6 m/s | 0.98 m |
-| ...with `T` pressed at odd moments | 373 | 0 | 137 | 8.9 m/s | 0.98 m |
-| The big room (`--room big`), courses 301 to 320, two and a half minutes each: as usual | 337 | 0 | 60 | 1.8 m/s | 0.23 m |
-| ...**in a hurry** | **371** | 0 | 60 | 4.4 m/s | 0.23 m |
-| ...with `T` pressed at odd moments | 353 | 0 | 60 | 4.4 m/s | 0.23 m |
-| The small room (`--room small`), the same: as usual | 502 | 0 | 60 | 1.9 m/s | 0.28 m |
-| ...**in a hurry** | **511** | 0 | 60 | 3.0 m/s | 0.29 m |
-| ...with `T` pressed at odd moments | 507 | 0 | 60 | 3.0 m/s | 0.29 m |
+| The huge room, courses 101 to 130, six minutes each: as usual | 695 | 0 | 90 | 4.3 m/s | 0.87 m |
+| ...**in a hurry** | **800** | 0 | 93 | 9.6 m/s | 0.89 m |
+| ...with `T` pressed at odd moments | 746 | 0 | 91 | 9.2 m/s | 0.88 m |
+| The huge room, courses 201 to 224, four minutes each, the battery running down six times as fast: as usual | 349 | 0 | 99 | 4.2 m/s | 0.97 m |
+| ...**in a hurry** | **395** | 0 | 129 | 9.6 m/s | 0.99 m |
+| ...with `T` pressed at odd moments | 374 | 0 | 116 | 8.9 m/s | 0.98 m |
+| The big room (`--room big`), courses 301 to 320, two and a half minutes each: as usual | 334 | 0 | 60 | 1.8 m/s | 0.25 m |
+| ...**in a hurry** | **369** | 0 | 60 | 4.4 m/s | 0.23 m |
+| ...with `T` pressed at odd moments | 350 | 0 | 60 | 4.4 m/s | 0.25 m |
+| The small room (`--room small`), the same: as usual | 497 | 0 | 60 | 1.8 m/s | 0.35 m |
+| ...**in a hurry** | **502** | 0 | 60 | 3.1 m/s | 0.32 m |
+| ...with `T` pressed at odd moments | 502 | 0 | 60 | 3.0 m/s | 0.32 m |
 
 ("At odd moments": the first press between half a second and five seconds
 in, and each one after that between 0.2 and 6 seconds after the last.)
 
-In the huge room that is 14% more deliveries, and 15% more with the
+In the huge room that is 15% more deliveries, and 13% more with the
 battery running down fast: more on 29 of the first thirty courses, and the
 same number on the other one. It hurried for three tenths of the time it
 was flying. The rest is corners, landings, take-offs and steep stretches,
 which take as long as they ever did, and that is why twice the speed on the
 straights is a seventh more deliveries and not twice as many. Few stretches
 are long enough to get to 12 m/s and brake again: 7 to 9 m/s is usual, and
-9.6 m/s was the most. In the big room it gains 10% and in the small one 2%.
+9.6 m/s was the most. In the big room it gains 10% and in the small one 1%.
 The stretches there are short, and it hurried for 15% and 3% of its flying.
 
 **No drone was lost** in any of these flights: twelve and a half hours of
-the game, in a hurry or with `T` being pressed, and six more as usual. In a
-hurry it comes no nearer to things than it does as usual. Two faults had to
-be put right before that was so:
+the game, in a hurry or with `T` being pressed, and six more as usual. In the
+huge room it comes no nearer to things in a hurry than it does as usual, and
+in the smaller ones 2 or 3 cm nearer. Three faults had to be put right before
+that was so:
 
 - **It turned back to charge on the move**, in either mode, and in a hurry
   that took it to 0.12 m from an obstacle on course 130. Now it
@@ -389,12 +390,12 @@ be put right before that was so:
   7% more deliveries than the usual way before, and makes 10% more now. In
   the huge room, where its nose is nearly always on its line by the time it
   hurries, it makes next to no difference.
-
-On courses 101 to 130 there are two places left where it passes nearer than
-0.7 m: course 110 (0.48 m, at the same spot whichever way it flies) and
-course 128 (0.57 m in a hurry; 0.30 m on the flight with `T` being pressed,
-at a moment when it was off). All were traced, and they are one weakness of
-the usual way of flying: see [the roadmap](#roadmap), number 12.
+- **It got below a path that comes down**, in either mode, and planned a new
+  one from there while it was still sinking. On course 110 that took it to
+  0.48 m from an obstacle whichever way it flew, and on course 128 to 0.30 m
+  on the flight with `T` being pressed, at a moment when it was off. Now it
+  comes down [in step with getting along](#the-autopilot), and passes at
+  1.9 m in both places.
 
 One thing was taken out on what an earlier set of these flights showed. In a
 hurry the autopilot was at first allowed to climb and come down twice as fast
@@ -641,22 +642,51 @@ sends the drone to the station and off to the pad again, over and over.
 | --- | --- | --- | --- | --- | --- |
 | Turning on the move, the usual way | 481 | 1 | 0.03 m | 4 | 3.5 m |
 | ...in [a hurry](#the-faster-mode) | 478 | 3 | 0.02 m | 9 | 4.3 m |
-| **Stopping first**, the usual way | 479 | **0** | **0.96 m** | 0 | 1.4 m |
-| ...in a hurry | 480 | **0** | **0.99 m** | 0 | 1.4 m |
+| **Stopping first**, the usual way | 477 | **0** | **0.99 m** | 0 | 0.7 m |
+| ...in a hurry | 480 | **0** | **0.99 m** | 0 | 0.7 m |
 
-The 1.4 m that is left is mostly height: where the new path goes steeply
-down, a drone that starts from a standstill sinks before it gets going
-sideways. On its own map it stops first too (courses 401 to 412, about a
-hundred turns each way: nearest 0.68 m before and 0.99 m now, and no drone
-lost either way). Kept to its sensors it has no path to turn onto, and
-nothing changed. In the big room, on the same twelve courses, the furthest
-off its path went from 1.28 m to 0.37 m and the nearest pass from 14 cm to
-26 cm; in the small room from 0.72 m to 0.30 m, and from 10 cm to 29 cm.
-(Some of that, in a hurry, is thanks to its flying where it aims: see
-[the faster mode](#the-faster-mode).)
+On its own map it stops first too (courses 401 to 412: nearest 0.68 m before
+and 1.00 m now, and no drone lost either way). Kept to its sensors it has no
+path to turn onto, and nothing changed. In the big room, on the same twelve
+courses, the furthest off its path went from 1.28 m to 0.23 m and the nearest
+pass from 14 cm to 28 cm; in the small room from 0.72 m to 0.17 m, and from
+10 cm to 29 cm. (Part of all this is thanks to two later changes: in a hurry
+it [flies where it aims](#the-faster-mode), and it stays on a path that
+slopes, which is next. Stopping first left it 1.4 m off its new path in the
+huge room until then.)
 
-One more thing came out of this. A drone on its way round a corner may turn a
-little early, because its own speed carries it on toward the corner. One that
+**On a path that slopes** it climbs and comes down in step with getting
+along. It used to climb or sink at the full rate until it was as high as the
+point it was flying at, up to 4.8 m further on, and it was that long before
+it got there: below a path that comes down, and above one that climbs. More
+than 0.8 m off its path it plans again from where it is, and there it was
+still sinking, and went as far below the new path. Now it flies straight at
+the point: it goes up or down only as fast as takes it there in height when
+it is there on the map, and where that is faster than the climb key gives it
+gets along slower. Fourteen courses in each room (101 to 114 in the huge
+one, two and a half minutes each; 301 to 314 in the others, a minute and a
+half), flown the usual way before and after:
+
+| | Furthest below its path | Furthest above | Planned again for having strayed |
+| --- | --- | --- | --- |
+| The huge room, before | 1.31 m | 1.55 m | 116 times |
+| ...**now** | **0.77 m** | **0.88 m** | **never** |
+| The big room, before | 0.29 m | 0.35 m | never |
+| ...**now** | **0.11 m** | **0.17 m** | never |
+| The small room, before | 0.26 m | 0.34 m | never |
+| ...**now** | **0.12 m** | **0.16 m** | never |
+
+What is left is not the slopes: on them it is typically 7 cm off its path in
+the huge room, where it had been 35 cm below or 41 cm above. It is corners,
+which it rounds in height as it does on the map, and the take-off, whose
+climb carries it on up for a moment. On thirty courses of the huge room the
+nearest it comes to anything went from 0.48 m to 0.87 m, and on twenty of the
+small one from 28 cm to 35 cm. In most of these tests it costs 1 to 2% of the
+deliveries (707 before and 695 now on those thirty courses), probably
+because it no longer gets a head start on its climbs.
+
+One more thing came out of stopping first. A drone on its way round a corner
+may turn a little early, because its own speed carries it on toward the corner. One that
 has just stopped has no speed, and with a corner close by it flew straight
 across it. So a path planned from a stop is followed at least half the way to
 its first corner before it turns.
@@ -706,24 +736,25 @@ Over 20 four-minute games in the big room, on courses of every kind (courses
 
 | | Deliveries | of them up on a roof | Trips to charge | Lowest the battery got | Drones lost |
 | --- | --- | --- | --- | --- | --- |
-| Fully aware | 558 | 60 | 39 | 20% | 0 |
-| Own map | 492 | 55 | 40 | 22% | 0 |
+| Fully aware | 551 | 59 | 40 | 21% | 0 |
+| Own map | 482 | 54 | 39 | 22% | 0 |
 | Sensors only | 300 | 36 | 40 | 29% | 0 |
 
-Drawing its own map costs it 12% of its deliveries. Having no map and no
+Drawing its own map costs it 13% of its deliveries. Having no map and no
 planner, and not knowing how far away the pad is, costs it 46%: it
 makes 54% of the deliveries the fully aware autopilot makes. Each of them
-went to charge twice in every game (the fully aware one, in one of its games,
-only once). The 29% is one game, course 112, where a
+went to charge twice in every game (the one on its own map, in one of its
+games, only once). The 29% is one game, course 112, where a
 beam right beside the charging station holds the sensors-only autopilot up; in
 the other nineteen its battery never fell below 37%. On course 117, a room of
 walls, it had been on its way to one pad for nearly three minutes when the
 game ended; the longest wait that did end in a delivery was 75 seconds.
 
-(All three were flown again after the last change to the autopilot, which is
-that it stops before it turns back to charge. That costs the fully aware one
-four deliveries: turning on the move it made 562 on these courses, and 195 on
-those of the next table.)
+(The first two were flown again after the last change to the autopilot, which
+is that it stays on [a path that slopes](#the-autopilot). Before it they made
+558 and 492 deliveries on these courses, and 194 and 167 on those of the next
+table. The third has no path, and three of its games flown again came out the
+same.)
 
 **In the huge room** the same test, on courses 100 to 111 (twelve
 four-minute games each; the room is five times as long as the big one, so a
@@ -731,8 +762,8 @@ delivery is a longer flight):
 
 | | Deliveries | Fewest in a game | Most | Drones lost |
 | --- | --- | --- | --- | --- |
-| Fully aware | 194 | 10 | 20 | 0 |
-| Own map | 167 | 7 | 17 | 0 |
+| Fully aware | 192 | 10 | 20 | 0 |
+| Own map | 164 | 6 | 17 | 0 |
 | Sensors only | 105 | 2 | 12 | 0 |
 
 It did not start out like that. When the room was first built, only the
@@ -3272,7 +3303,7 @@ explores (the mapper and the planner run too). Training draws nothing at all.
 
 ## Tests
 
-`pytest` runs 1469 checks (about thirty-five minutes on a laptop with nothing
+`pytest` runs 1506 checks (about thirty-five minutes on a laptop with nothing
 else to do). Some of what they pin down:
 
 - Free fall matches the textbook; a tumbling drone conserves angular momentum.
@@ -3855,6 +3886,18 @@ Turning back (`tests/test_turning_back.py`):
 - It stops first in the two smaller rooms as well, and on its own map, where
   it goes by its own instruments to know that it has.
 
+Paths that slope (`tests/test_slopes.py`):
+
+- Up or down a slope of one in five or two in five, from a hover or already
+  flying, in a hurry or not, in the huge room and the small one, the
+  autopilot gets no more than 11 cm ahead of the slope (four times that in
+  the huge room) and never has to plan again. It did in every one of the
+  sixteen flights in the huge room before.
+- Where a path is steeper than it can climb, it gets along slower and stays
+  on it. Straight up or down it still goes at the full rate.
+- It passes the two places where it used to get too near to an obstacle at
+  more than 1.4 m.
+
 The page's own script (`tests/test_page.py`; these need Node.js and are
 skipped without it):
 
@@ -3991,11 +4034,3 @@ What could come next (there is no fixed schedule):
    window, or with a full 3D engine for real lighting and textures: the
    physics, the sensors and the training do not depend on how the picture is
    made.
-12. **Coming down onto a path.** Where its path slopes down, the autopilot
-   sinks at up to 2.5 m/s in the huge room before it has gathered speed along
-   it, and gets below it. Once it has been 0.8 m off for a second it plans
-   again from where it is, still sinking, and goes a metre below the new
-   path too. No drone has been lost to that, but the nearest passes left in
-   the huge room are all of this kind (0.30 m on course 128, 0.48 m on course
-   110). Coming down only as fast as it gets along the path should put it
-   right. That would change every flight, in a hurry or not.

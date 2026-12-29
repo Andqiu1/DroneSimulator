@@ -1096,6 +1096,7 @@ class AutoPilot:
     ARRIVE = 0.15  # m: this near the end of the path it is over the pad, and comes down (more where it is flown faster)
     REACH = 1.5  # m: carrot this far away (or more) = stick fully forward
     LOOKAHEAD = 1.2  # m: how far ahead of the drone the carrot runs
+    OVERHEAD = 0.25  # m: a carrot nearer than this on the map is straight above or below, and is climbed to at the full rate
     # Kept to its sensors it flies more carefully: it has to see things before it reaches them.
     CAREFUL_LOOKAHEAD = 1.0  # m
     CAREFUL_CORNER = 0.35  # m: and tighter round corners, where there may be more than it knows
@@ -1435,11 +1436,35 @@ class AutoPilot:
                 # degrees off the nose for 10. That pushed it up to half a metre off its path as it gathered speed.)
                 c.forward, c.right = toward(*aim, max(self.REACH * game.scale, math.dist(aim, (x, y))))
         c.up = max(-1.0, min(1.0, (cz - z) / 0.5))
+        self._in_step(c, (cx, cy, cz), (x, y, z), s.velocity)
         if facing is not None:
             bearing = math.atan2(math.sin(facing - yaw), math.cos(facing - yaw))  # + = to the left
             c.turn = max(-1.0, min(1.0, bearing / 0.5))
         return c
 
+
+    def _in_step(self, c: Controls, carrot, here, velocity) -> None:
+        """Climb and come down in step with getting along, so that the drone flies straight at its carrot.
+
+        The climb key changes the drone's height at one rate, however fast or slowly it is getting along. It used
+        to be held until the drone was as high as its carrot, which it was long before it got there: up to 1.3 m
+        below a path that comes down in the huge room, and as far above one that climbs. More than 0.8 m off, the
+        path was planned again from where the drone was, still sinking, and it went a metre below the new one
+        too: once to 0.30 m from an obstacle, on a path that keeps a metre and a half from them.
+        """
+        game = self.game
+        level = math.dist(carrot[:2], here[:2])
+        if level < self.OVERHEAD * game.scale:
+            return  # straight above or below: there is no getting along to keep in step with
+        slope = abs(carrot[2] - here[2]) / level  # metres up or down for every metre along
+        closing = sum((carrot[k] - here[k]) * velocity[k] for k in (0, 1)) / level
+        most = slope * max(0.0, closing) / game.climb_rate
+        c.up = max(-most, min(most, c.up))
+        # Where that is more than the climb key gives, it gets along slower. (In a hurry it has seen to that: FASTER_CLIMB.)
+        if c.speed is None:
+            steep = slope * game.easy_speed * min(1.0, math.hypot(c.forward, c.right)) / game.climb_rate
+            if steep > 1.0:
+                c.forward, c.right = c.forward / steep, c.right / steep
 
     def cruise(self, f: PathFollower) -> float:
         """The speed the usual way flies a path at (m/s): the carrot is this far ahead, and the stick is pushed by how far."""
@@ -1491,8 +1516,8 @@ class AutoPilot:
         if level < 1e-6:
             return "straight up or down"
         # How far off the stretch it is: to one side on the map, and in height. In height it may be anywhere
-        # between the stretch and its carrot, which is where the usual way flies: on a slope the drone is level
-        # with its carrot, further up the slope (or down it), and so ahead of the path. Behind it, it may not be.
+        # between the stretch and its carrot (further up the slope, or down it): taking off, it is still going
+        # straight up when it sets off along a path that climbs, and is carried on above it. Behind it, it may not be.
         x, y, z = game.position(aware=True)
         ux, uy = (b[0] - a[0]) / level, (b[1] - a[1]) / level
         near = min(FASTER_ON_PATH * game.scale, FASTER_STRAYED)

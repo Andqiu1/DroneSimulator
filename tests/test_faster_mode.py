@@ -357,8 +357,8 @@ def test_on_a_slope_it_flies_no_faster_than_it_can_climb(huge):
         hurry = pilot.hurried(f, cruise, flying_it(huge, here, velocity=(12.0, 0.0, 0.0)))
         assert hurry[0] == pytest.approx(braked if most is None else most), rise
         assert most is None or most < braked  # (it is the climbing that holds it back there, not the corner)
-        # On a slope the drone flies level with its carrot, which is further up it (or down): that is not being
-        # off its path. Further from its path than that is.
+        # As high as its carrot, which is further up the slope (or down it), is not being off its path: a drone that
+        # has just taken off is carried that far above it. Further from its path than that is.
         lead = f.lookahead * rise / math.hypot(20.0, rise)
         ahead = (14.0, 10.0, here[2] + lead)
         assert pilot.hurried(put(a_path(f.path, huge), ahead), cruise, flying_it(huge, ahead, velocity=(12.0, 0.0, 0.0))) is not None, rise
