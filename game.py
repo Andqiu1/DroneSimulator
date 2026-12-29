@@ -1102,6 +1102,7 @@ class AutoPilot:
     TRY_AGAIN = 4.0  # s: how long it hovers after finding no way, before it looks for one again
     TIGHT = 0.35  # m: with no way that keeps half a metre from everything, it takes one that keeps this far, slowly
     TIGHT_SPEED = 0.5  # of the stick: how hard it flies along such a way
+    TURN_AT = 0.25  # of its cruising speed: sent somewhere else in mid-air it first slows down to this, and only then turns
     SET_DOWN = 12.0  # s: with no way at all for this long, it comes down where it is and waits there
 
     def __init__(self, game: "Game"):
@@ -1120,7 +1121,8 @@ class AutoPilot:
         self._lost_for = 0.0  # s: how long it has been hovering with no way to go, since it last looked for one
         self._stuck_for = 0.0  # s: ...and since it last had one
         self.tight = False  # the path it has keeps less than half a metre from things: there was no other
-        self.slowing = False  # the faster mode: it wants another path, and is getting back to a usual speed first
+        self.stopping = False  # sent somewhere else in mid-air: it has let go of the keys, to turn when it has all but stopped
+        self.slowing = False  # the faster mode: it has strayed, and gets back to a usual speed before it plans again
         self.unhurried: str | None = None  # the faster mode: why it is not hurrying just now (None: it is)
         self.finder: Wayfinder | None = None  # SENSORS: feels its way, with no path at all
         self._finder_for = None  # the flight and the goal that Wayfinder is on
@@ -1208,8 +1210,13 @@ class AutoPilot:
         # (``flights``: stood back on its pad with R, the drone is somewhere else, and so the path starts somewhere else.)
         return (self.goal, self.goal_height, game.course, len(game.env.world.obstacles), game.knows, game.flights)
 
-    def plan(self) -> bool:
-        """Plan a path from where the drone is to just above where it will land. False if there is no way (yet)."""
+    def plan(self, from_a_stop: bool = False) -> bool:
+        """Plan a path from where the drone is to just above where it will land. False if there is no way (yet).
+
+        ``from_a_stop``: it hangs still in the air. A drone that flies up to a corner is carried on toward it by
+        its own speed as it turns, and so may turn half a metre early (more in a larger room). One that hangs
+        still that near to the first corner would fly straight across it: from there it goes half the way first.
+        """
         game = self.game
         goal = (*self.goal, self.goal_height + self.CRUISE)
         self.landing = False
@@ -1227,12 +1234,11 @@ class AutoPilot:
             self.tight = path is not None
         if path is None:
             self.follower = None
-        elif self.tight:
-            self.follower = PathFollower(
-                path, lookahead=self.CAREFUL_LOOKAHEAD * game.scale, corner=self.CAREFUL_CORNER * game.scale, arrive=self.arrive
-            )
         else:
-            self.follower = PathFollower(path, lookahead=self.LOOKAHEAD * game.scale, corner=0.5 * game.scale, arrive=self.arrive)
+            ahead, corner = (self.CAREFUL_LOOKAHEAD, self.CAREFUL_CORNER) if self.tight else (self.LOOKAHEAD, 0.5)
+            corner *= game.scale
+            first = min(corner, 0.5 * math.dist(path[0], path[1])) if from_a_stop and len(path) > 2 else corner
+            self.follower = PathFollower(path, lookahead=ahead * game.scale, corner=corner, arrive=self.arrive, first_corner=first)
         return path is not None
 
     @property
@@ -1286,6 +1292,7 @@ class AutoPilot:
             # No path to keep: it decides as it goes. (And the path it had is forgotten with what it was for.
             # Told the whole room again, it would otherwise seem to have asked for that way and been given none.)
             self.follower = self._planned_for = None
+            self.stopping = False
             return
         if not flying:
             self.landing = False  # the pilot took over on the way down: nobody is leaving the path on purpose now
@@ -1296,20 +1303,30 @@ class AutoPilot:
         )
         # (Knowing the whole room it asks again on the ground too: it is not waiting to see more, only for a way.)
         self._lost_for = self._lost_for + game.env.dt if self.lost and (self.aware or not landed) else 0.0
-        # In a hurry it does not turn onto another path. A path is planned from where the drone is, and at 10 m/s
-        # the drone is somewhere else by the time it has turned: metres off a path that keeps a metre and a
-        # half from things. So it first gets back to a usual speed, along the path it has (``controls``).
-        dyn = game.env.dyn
+        # A path is planned from where the drone is, and a drone that is moving is somewhere else by the time it has
+        # turned onto it. Sent back to charge at its usual 4.8 m/s, it used to swing two to three metres wide of a
+        # path that keeps a metre and a half from things, and about once in 500 times into one of them. So sent
+        # somewhere else in mid-air it first lets go of the keys (``controls``), which is the quickest way to stop,
+        # and plans when it has all but stopped: three quarters of a second later, a second and a half in a hurry.
+        elsewhere = self._wanted() != self._planned_for
+        under_way = flying and game.state == FLYING and self.follower is not None and not self._lifting
+        moving = (0.0, 0.0, 0.0)
+        if under_way and (elsewhere or strayed):
+            moving = (game.env.exact_readings() if self.aware else game.env.readings).velocity
+        self.stopping = under_way and elsewhere and math.hypot(*moving) > self.TURN_AT * self.cruise(self.follower)
+        if self.stopping:
+            return
+        # Strayed from its path in a hurry it plans the same way again, from where it is, but not at 10 m/s either.
+        # It first gets back to a usual speed, along the path it has.
         self.slowing = (
-            flying and self.aware and game.state == FLYING and self.follower is not None
+            under_way and strayed and self.aware and not elsewhere
             and (game.faster or game._hurried)
-            and math.hypot(dyn.vx, dyn.vy) > FASTER_SLOWED * self.cruise(self.follower)
-            and (self._wanted() != self._planned_for or strayed)
+            and math.hypot(moving[0], moving[1]) > FASTER_SLOWED * self.cruise(self.follower)
         )  # fmt: skip
         if self.slowing:
             pass
-        elif self._wanted() != self._planned_for or (landed and not self._on_floor) or self._lost_for > self.TRY_AGAIN:
-            self.plan()
+        elif elsewhere or (landed and not self._on_floor) or self._lost_for > self.TRY_AGAIN:
+            self.plan(from_a_stop=elsewhere and under_way)
         elif (strayed and self.aware) or (self.tight and self._since_plan > self.TRY_AGAIN):
             self.plan()  # (on a tight path it keeps asking: as soon as there is a way with room to spare, it takes that)
         elif strayed:
@@ -1337,6 +1354,9 @@ class AutoPilot:
         self.refresh(flying=True)
         if self.feeling:
             return self._feel_the_way(c)
+        if self.stopping:
+            self.unhurried = "wants another path"
+            return c  # no key at all: the drone brakes, and holds where it stops
         f = self.follower
         if f is None:
             if self.set_down and game.state == FLYING:

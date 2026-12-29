@@ -428,8 +428,8 @@ def test_t_in_the_middle_of_a_flight_loses_no_drone():
     assert leans[-1][0] < 6.0 and not game._hurried
 
 
-def test_in_a_hurry_it_slows_down_before_it_turns_onto_another_path():
-    """A path is planned from where the drone is. Sent to charge at 8 m/s, it first gets back to a usual speed along the path it has."""
+def test_in_a_hurry_it_stops_before_it_turns_onto_another_path():
+    """A path is planned from where the drone is. Sent to charge at 8 m/s, it first lets go of the keys and all but stops."""
     game = Game(102, 4, True, EASY, 3, "any", None, room="huge", kinds=terrain.ALL_STYLES, faster=True)  # (15 s in, it is at 8 m/s)
     game.env.use_camera(False)
     pilot = game.autopilot
@@ -446,13 +446,14 @@ def test_in_a_hurry_it_slows_down_before_it_turns_onto_another_path():
         c = pilot.controls()
         if pilot.follower is not path:
             break
-        assert pilot.to_charger and pilot.slowing and c.speed is None and pilot.unhurried == "wants another path"
+        assert pilot.to_charger and pilot.stopping and c.speed is None and pilot.unhurried == "wants another path"
         waited += 1
         game.update(c)
     speed = math.hypot(game.env.dyn.vx, game.env.dyn.vy)
-    assert pilot.follower is not path and 5 <= waited <= 90  # (it did wait, and not for long)
-    assert speed <= rules.FASTER_SLOWED * pilot.cruise(path) + 0.2  # the new path begins at a speed the usual way flies at
-    # The usual way never waits: it is never going that fast.
+    assert pilot.follower is not path and 5 <= waited <= 100  # (it did wait, and not for long)
+    assert speed <= pilot.TURN_AT * pilot.cruise(path) + 0.2
+    # Strayed from its path it does not stop: it gets back to a usual speed, along the path it has. The usual way
+    # never has to: it is never going faster than that.
     usual = Game(102, 4, True, EASY, 3, "any", None, room="huge", kinds=terrain.ALL_STYLES)
     usual.env.use_camera(False)
     for _ in range(60 * 20):

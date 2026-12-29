@@ -322,10 +322,11 @@ every moment, how fast it may go:
 - up and down at the rate it always uses (3 m/s in the huge room). A
   stretch there that is steeper than one in two cannot be kept up with
   any faster than usual, so it does not hurry on it;
-- and when it wants a different path (it has strayed from the one it has,
-  or its battery says go and charge) it first gets back to its usual speed
-  along the path it has. A path is planned from where the drone is, and at
-  10 m/s it is somewhere else by the time it has turned.
+- and when it has strayed from its path and wants to plan it again, it first
+  gets back to its usual speed along the path it has. A path is planned from
+  where the drone is, and at 10 m/s it is somewhere else by the time it has
+  turned. (Sent to charge it stops altogether, as it does out of a hurry:
+  see [The autopilot](#the-autopilot).)
 
 It also looks further ahead: steering at a point 4.8 m in front at 10 m/s is
 steering at something half a second away, and it weaves. In a hurry it
@@ -339,18 +340,18 @@ under it):
 
 | | Deliveries | Drones lost | Charges | Top speed | Nearest to anything |
 | --- | --- | --- | --- | --- | --- |
-| The huge room, courses 101 to 130, six minutes each: as usual | 709 | 0 | 90 | 4.9 m/s | 0.48 m |
-| ...**in a hurry** | **808** | 0 | 90 | 9.6 m/s | 0.12 m |
-| ...with `T` pressed at odd moments | 756 | 0 | 90 | 9.3 m/s | 0.49 m |
-| The huge room, courses 201 to 224, four minutes each, the battery running down six times as fast: as usual | 343 | 0 | 114 | 4.9 m/s | 0.98 m |
-| ...**in a hurry** | **394** | 0 | 144 | 9.6 m/s | 0.45 m |
-| ...with `T` pressed at odd moments | 373 | 0 | 139 | 8.9 m/s | 0.98 m |
-| The big room (`--room big`), courses 301 to 320, two and a half minutes each: as usual | 338 | 0 | 60 | 2.0 m/s | 0.06 m |
-| ...**in a hurry** | **363** | 0 | 60 | 4.3 m/s | 0.23 m |
-| ...with `T` pressed at odd moments | 355 | 0 | 60 | 4.3 m/s | 0.17 m |
-| The small room (`--room small`), the same: as usual | 502 | 0 | 60 | 1.9 m/s | 0.18 m |
-| ...**in a hurry** | **511** | 0 | 60 | 3.0 m/s | 0.24 m |
-| ...with `T` pressed at odd moments | 509 | 0 | 60 | 3.0 m/s | 0.23 m |
+| The huge room, courses 101 to 130, six minutes each: as usual | 707 | 0 | 90 | 4.9 m/s | 0.48 m |
+| ...**in a hurry** | **808** | 0 | 90 | 9.6 m/s | 0.48 m |
+| ...with `T` pressed at odd moments | 755 | 0 | 90 | 9.3 m/s | 0.49 m |
+| The huge room, courses 201 to 224, four minutes each, the battery running down six times as fast: as usual | 343 | 0 | 109 | 4.9 m/s | 0.98 m |
+| ...**in a hurry** | **394** | 0 | 144 | 9.6 m/s | 0.98 m |
+| ...with `T` pressed at odd moments | 373 | 0 | 137 | 8.9 m/s | 0.98 m |
+| The big room (`--room big`), courses 301 to 320, two and a half minutes each: as usual | 337 | 0 | 60 | 1.8 m/s | 0.23 m |
+| ...**in a hurry** | **362** | 0 | 60 | 4.3 m/s | 0.23 m |
+| ...with `T` pressed at odd moments | 354 | 0 | 60 | 4.3 m/s | 0.20 m |
+| The small room (`--room small`), the same: as usual | 502 | 0 | 60 | 1.9 m/s | 0.28 m |
+| ...**in a hurry** | **509** | 0 | 60 | 3.0 m/s | 0.24 m |
+| ...with `T` pressed at odd moments | 505 | 0 | 60 | 3.0 m/s | 0.24 m |
 
 ("At odd moments": the first press between half a second and five seconds
 in, and each one after that between 0.2 and 6 seconds after the last.)
@@ -362,39 +363,34 @@ was flying. The rest is corners, landings, take-offs and steep stretches,
 which take as long as they ever did, and that is why twice the speed on the
 straights is a seventh more deliveries and not twice as many. Few stretches
 are long enough to get to 12 m/s and brake again: 7 to 9 m/s is usual, and
-9.6 m/s was the most. In the big room it gains 7% and in the small one 2%.
+9.6 m/s was the most. In the big room it gains 7% and in the small one 1%.
 The stretches there are short, and it hurried for 14% and 3% of its flying.
+(How much of the time it hurried was measured before it was made to stop
+before turning back to charge. The rest was flown again since.)
 
 **No drone was lost** in any of these flights: twelve and a half hours of
-the game, in a hurry or with `T` being pressed. But in a hurry, in the huge
-room, it came nearer to things than the usual way did on the same courses,
-and each of those passes was traced:
+the game, in a hurry or with `T` being pressed, and six more as usual. In the
+huge room it now comes no nearer to things in a hurry than it does as usual.
+Before it [stopped to turn back](#the-autopilot) it did, and every pass
+nearer than 0.55 m but one was that manoeuvre: 0.12 m from an obstacle on
+course 130, and 0.45 m and 0.52 m on two of the courses flown on a
+fast-draining battery (0.98 m now). In the big room the usual way brushed
+past an obstacle at 0.06 m on its way to the charging station (0.23 m now).
+On courses 101 to 130 two places are left where it passes nearer than 0.7 m,
+and both were traced:
 
-- Leaving aside one pass that the usual way makes too (0.48 m, on course
-  110, in both), every pass nearer than 0.55 m was the same manoeuvre. The
-  battery gets down to 30% in the middle of a flight, the drone is sent
-  back the way it came to the charging station, and turning round it swings
-  up to two and a half metres wide of its new path: 0.12 m from an obstacle
-  on course 130, 0.45 m and 0.52 m on two of the courses flown on a
-  fast-draining battery. Each time it was flying at 3 m/s or less and
-  leaning its usual 30°, two seconds or more after it had last hurried.
-- The usual way turns back in exactly the same manner, and has near passes
-  of its own: in the big room one of its drones, on its way to the
-  charging station and half a metre off its path, brushed past an obstacle
-  (the 0.06 m in the table). So this is the weakest thing the autopilot
-  does in either mode, and not something the faster mode does: but in a
-  hurry the drone comes to that moment in other places, and on these
-  courses some of them were worse places. It has not been changed here.
-- The nearest it came while it was actually hurrying, on courses 101 to
-  130, was 0.59 m: a path had just been planned again, and it began to
-  hurry along the new stretch while it was still sinking onto it.
+- 0.48 m on course 110, at the same spot whichever way it flies, the usual
+  way included.
+- 0.60 m on course 128, in a hurry: a path had just been planned again, and
+  it began to hurry along the new stretch while it was still sinking onto
+  it.
 
-One thing was taken out on this evidence. In a hurry the autopilot was at
-first allowed to climb and come down twice as fast as well. With `T`
-pressed at odd moments, a drone going up at 4.6 m/s was given a new path
-that turned out to be level, went 2 m past it and passed 0.36 m from an
-obstacle. Going up and down as it always does costs 1% of the deliveries
-(808 where it had made 816).
+One thing was taken out on what an earlier set of these flights showed. In a
+hurry the autopilot was at first allowed to climb and come down twice as fast
+as well. With `T` pressed at odd moments, a drone going up at 4.6 m/s was
+given a new path that turned out to be level, went 2 m past it and passed
+0.36 m from an obstacle. Going up and down as it always does cost 1% of the
+deliveries (808 where it had made 816).
 
 **On its own map, or kept to its sensors, the autopilot never hurries**,
 and the screen says so (`FASTER MODE (T): the easy keys, not this
@@ -606,13 +602,55 @@ simulator, and the camera picture: it is drawn at 128 x 128 pixels so that you
 can make out what the camera is looking at. That is for your eyes only. The
 drone gets a 32 x 32 picture, as it always has, and `X` shows you that one.
 
-**The autopilot** (`F`) uses the planner described under
+### The autopilot
+
+The autopilot (`F`) uses the planner described under
 [Finding a path](#finding-a-path): it takes off, follows the yellow line round
 the obstacles and lands on the pad, steering with the same forward, sideways,
 climb and turn controls as your keys. When the battery falls below 30% it
 breaks off, flies to the charging station, lands there, waits the five seconds
 for a full battery and goes back to work. How it does over twenty games is in
 the table further down.
+
+**Sent somewhere else in mid-air**, as it is when the battery gets down to
+30% on the way to a pad, it first lets go of the keys, which is the quickest
+way to stop, and plans its new path when it has all but stopped (at a quarter
+of its cruising speed: 1.2 m/s in the huge room). The same goes for `I`,
+which has it plan again on what it knows from then on. It used to plan from
+where it was and turn on the move, and by the time it had turned it was
+somewhere else: two to three metres wide of a path that keeps a metre and a
+half from things. In the nineteen hours of ordinary play that
+[the faster mode](#the-faster-mode) was tried over, that led to near passes
+and no crash, but it happens at most once a battery. So it was made to happen
+all the time: on 36 courses of the huge room (401 to 436, a minute each) the
+battery was switched between low and full every two to six seconds, which
+sends the drone to the station and off to the pad again, over and over.
+
+| | Turns | Drones lost | Nearest to anything | Passes nearer than 80 cm | Furthest off its new path |
+| --- | --- | --- | --- | --- | --- |
+| Turning on the move, the usual way | 481 | 1 | 0.03 m | 4 | 3.5 m |
+| ...in [a hurry](#the-faster-mode) | 478 | 3 | 0.02 m | 9 | 4.3 m |
+| **Stopping first**, the usual way | 479 | **0** | **0.96 m** | 0 | 1.4 m |
+| ...in a hurry | 482 | **0** | **0.99 m** | 0 | 1.4 m |
+
+The 1.4 m that is left is mostly height: where the new path goes steeply
+down, a drone that starts from a standstill sinks before it gets going
+sideways. On its own map it stops first too (courses 401 to 412, about a
+hundred turns each way: nearest 0.68 m before and 0.99 m now, and no drone
+lost either way). Kept to its sensors it has no path to turn onto, and
+nothing changed. In the big room, on the same twelve courses, the furthest
+off its path went from 1.28 m to 0.37 m and the nearest pass from 14 cm to
+22 cm. In the small room it went from 0.72 m to 0.30 m, but the nearest pass
+is still 8 cm (10 cm before): on course 407, in a hurry, three seconds after
+the turn, where the drone flies along a straight stretch at 3 m/s and is
+27 cm off it. That is the faster mode in a small room, not the turn, and it
+has not been changed.
+
+One more thing came out of this. A drone on its way round a corner may turn a
+little early, because its own speed carries it on toward the corner. One that
+has just stopped has no speed, and with a corner close by it flew straight
+across it. So a path planned from a stop is followed at least half the way to
+its first corner before it turns.
 
 The planner keeps half a metre from everything, and a pilot can fly through
 a gap narrower than that. Given the controls in a place the planner has no
@@ -659,23 +697,24 @@ Over 20 four-minute games in the big room, on courses of every kind (courses
 
 | | Deliveries | of them up on a roof | Trips to charge | Lowest the battery got | Drones lost |
 | --- | --- | --- | --- | --- | --- |
-| Fully aware | 562 | 61 | 40 | 20% | 0 |
-| Own map | 490 | 54 | 40 | 22% | 0 |
+| Fully aware | 558 | 60 | 39 | 20% | 0 |
+| Own map | 492 | 55 | 40 | 22% | 0 |
 | Sensors only | 300 | 36 | 40 | 29% | 0 |
 
-Drawing its own map costs it 13% of its deliveries. Having no map and no
-planner, and not knowing how far away the pad is, costs it 47%: it
-makes 53% of the deliveries the fully aware autopilot makes. Each of them
-went to charge twice in every game. The 29% is one game, course 112, where a
+Drawing its own map costs it 12% of its deliveries. Having no map and no
+planner, and not knowing how far away the pad is, costs it 46%: it
+makes 54% of the deliveries the fully aware autopilot makes. Each of them
+went to charge twice in every game (the fully aware one, in one of its games,
+only once). The 29% is one game, course 112, where a
 beam right beside the charging station holds the sensors-only autopilot up; in
 the other nineteen its battery never fell below 37%. On course 117, a room of
 walls, it had been on its way to one pad for nearly three minutes when the
 game ended; the longest wait that did end in a delivery was 75 seconds.
 
-(Two of the huge room's fixes, below, change how the autopilot plans and takes
-off in every room. Flown again with them, the own-map autopilot made 491
-deliveries on the same twenty courses and the fully aware one 169 on the
-first six, which is its share of 562; nobody lost a drone.)
+(All three were flown again after the last change to the autopilot, which is
+that it stops before it turns back to charge. That costs the fully aware one
+four deliveries: turning on the move it made 562 on these courses, and 195 on
+those of the next table.)
 
 **In the huge room** the same test, on courses 100 to 111 (twelve
 four-minute games each; the room is five times as long as the big one, so a
@@ -683,8 +722,8 @@ delivery is a longer flight):
 
 | | Deliveries | Fewest in a game | Most | Drones lost |
 | --- | --- | --- | --- | --- |
-| Fully aware | 195 | 10 | 20 | 0 |
-| Own map | 168 | 8 | 17 | 0 |
+| Fully aware | 194 | 10 | 20 | 0 |
+| Own map | 167 | 7 | 17 | 0 |
 | Sensors only | 105 | 2 | 12 | 0 |
 
 It did not start out like that. When the room was first built, only the
@@ -3224,7 +3263,7 @@ explores (the mapper and the planner run too). Training draws nothing at all.
 
 ## Tests
 
-`pytest` runs 1455 checks (about thirty-five minutes on a laptop with nothing
+`pytest` runs 1465 checks (about thirty-five minutes on a laptop with nothing
 else to do). Some of what they pin down:
 
 - Free fall matches the textbook; a tumbling drone conserves angular momentum.
@@ -3781,13 +3820,27 @@ The faster mode (`tests/test_faster_mode.py`):
   kept to its sensors, it flies tick for tick as it does with the mode off.
 - `T` pressed every second or two through a flight loses no drone. Switched
   off at 8 m/s the drone keeps the further lean until it has slowed down,
-  and sent to charge at 8 m/s it slows down along the path it has before it
-  turns onto another.
+  and sent to charge at 8 m/s it all but stops before it turns onto another
+  path.
 - In the two smaller rooms it hurries where there is room, and never at
   more than twice a held key's speed.
 - `T` is the key in the window and on the page, the screen says which
   pilots it speeds up, both key lists name it, and `--faster` and
   `?faster=1` start with it on.
+
+Turning back (`tests/test_turning_back.py`):
+
+- Sent to charge in mid-air, and off to the pad again, the autopilot presses
+  no key and keeps the path it had until it has all but stopped, and then
+  turns. It stays within 1.6 m of its new path and 80 cm clear of
+  everything on three flights where it used to hit an obstacle, or swing
+  two and three metres wide.
+- A path planned from a stop is not cut short at its first corner, and only
+  such a path: every other corner is flown as it always was.
+- A take-off is not broken off when the battery turns out to be low, and with
+  a person at the keys the yellow line changes at once.
+- It stops first in the two smaller rooms as well, and on its own map, where
+  it goes by its own instruments to know that it has.
 
 The page's own script (`tests/test_page.py`; these need Node.js and are
 skipped without it):
@@ -3925,14 +3978,3 @@ What could come next (there is no fixed schedule):
    window, or with a full 3D engine for real lighting and textures: the
    physics, the sensors and the training do not depend on how the picture is
    made.
-12. **Turning back to charge.** When the battery gets down to 30% in the
-   middle of a flight, the autopilot plans a path to the charging station
-   from where the drone is, and the drone, still moving the other way,
-   swings up to two and a half metres wide of it. No drone has been lost to
-   that, but in the huge room the nearest passes of
-   [the faster mode](#the-faster-mode)'s trials were of this kind (0.12 m
-   at the nearest). Slowing down along the path it has before it turns round, as
-   it already does when it is in a hurry, or planning from where the drone
-   will have stopped, should put it right. Either changes how the usual
-   autopilot flies, so every delivery figure on this page would have to be
-   measured again.

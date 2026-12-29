@@ -39,12 +39,15 @@ from env.world import World
 
 
 class PathFollower:
-    def __init__(self, path: list[Point], lookahead: float = 1.5, corner: float = 0.5, arrive: float = 0.15):
+    def __init__(
+        self, path: list[Point], lookahead: float = 1.5, corner: float = 0.5, arrive: float = 0.15, first_corner: float | None = None
+    ):
         if len(path) < 1:
             raise ValueError("a path needs at least one point")
         self.path = [tuple(float(c) for c in p) for p in path]
         self.lookahead = lookahead  # m: how far ahead of the drone the carrot runs
         self.corner = corner  # m: how close the drone must be to a corner before the carrot goes round it
+        self.first_corner = corner if first_corner is None else first_corner  # m: ...and to the first one
         self.arrive = arrive  # m: "there" means this close to the end of the path
         # Distance along the path at which each of its points sits.
         self.marks = [0.0]
@@ -106,8 +109,8 @@ class PathFollower:
         # The carrot runs `lookahead` ahead, but stops at the next corner until
         # the drone is within `corner` of it.
         ahead = self.along + self.lookahead
-        for mark in self.marks[1:-1]:
-            if mark - self.along >= self.corner:
+        for i, mark in enumerate(self.marks[1:-1]):
+            if mark - self.along >= (self.corner if i else self.first_corner):
                 ahead = min(ahead, mark)
                 break
         self.carrot_along = min(ahead, self.length)

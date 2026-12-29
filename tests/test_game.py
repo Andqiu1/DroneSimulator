@@ -840,7 +840,9 @@ def test_what_the_autopilot_knows_can_be_changed_in_mid_flight():
     known = pilot.follower
     game.set_knows(OWN_MAP)
     game.update(pilot.controls())
-    assert pilot.mapper is not None and pilot.follower is not known  # it planned again, on its own map
+    assert pilot.stopping and pilot.follower is known  # on the move: it stops before it turns onto another path
+    autoplay(game, 1.0)
+    assert pilot.mapper is not None and pilot.follower is not known  # and it has planned again, on its own map
     autoplay(game, 40.0)
     delivered = game.deliveries
     assert delivered >= 2
@@ -2060,7 +2062,7 @@ def test_with_no_way_at_all_it_says_so_asks_again_and_comes_down_to_wait(monkeyp
     assert game.state == FLYING and dyn.z > 0.8
     plans = []
     real = pilot.plan
-    monkeypatch.setattr(pilot, "plan", lambda: plans.append(dyn.time) or real())
+    monkeypatch.setattr(pilot, "plan", lambda **how: plans.append(dyn.time) or real(**how))
     press(app, pygame.K_f, frames=2)
     release(app, pygame.K_f)
     assert app.auto and pilot.lost and pilot.follower is None and not pilot.tight and not pilot.set_down

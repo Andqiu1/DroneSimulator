@@ -844,7 +844,7 @@ def _refreshing(monkeypatch, knows, state, gave_up=False, off_path=0.0):
     )
     pilot.follower, pilot._on_floor = follower, False
     pilot._planned_for = pilot._wanted()
-    monkeypatch.setattr(pilot, "plan", lambda: calls.append("plan"))
+    monkeypatch.setattr(pilot, "plan", lambda **how: calls.append("plan"))
     return pilot, calls
 
 
