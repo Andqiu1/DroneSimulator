@@ -341,17 +341,17 @@ under it):
 | | Deliveries | Drones lost | Charges | Top speed | Nearest to anything |
 | --- | --- | --- | --- | --- | --- |
 | The huge room, courses 101 to 130, six minutes each: as usual | 707 | 0 | 90 | 4.9 m/s | 0.48 m |
-| ...**in a hurry** | **808** | 0 | 90 | 9.6 m/s | 0.48 m |
-| ...with `T` pressed at odd moments | 755 | 0 | 90 | 9.3 m/s | 0.49 m |
+| ...**in a hurry** | **807** | 0 | 90 | 9.6 m/s | 0.48 m |
+| ...with `T` pressed at odd moments | 755 | 0 | 90 | 9.3 m/s | 0.30 m |
 | The huge room, courses 201 to 224, four minutes each, the battery running down six times as fast: as usual | 343 | 0 | 109 | 4.9 m/s | 0.98 m |
-| ...**in a hurry** | **394** | 0 | 144 | 9.6 m/s | 0.98 m |
+| ...**in a hurry** | **394** | 0 | 147 | 9.6 m/s | 0.98 m |
 | ...with `T` pressed at odd moments | 373 | 0 | 137 | 8.9 m/s | 0.98 m |
 | The big room (`--room big`), courses 301 to 320, two and a half minutes each: as usual | 337 | 0 | 60 | 1.8 m/s | 0.23 m |
-| ...**in a hurry** | **362** | 0 | 60 | 4.3 m/s | 0.23 m |
-| ...with `T` pressed at odd moments | 354 | 0 | 60 | 4.3 m/s | 0.20 m |
+| ...**in a hurry** | **371** | 0 | 60 | 4.4 m/s | 0.23 m |
+| ...with `T` pressed at odd moments | 353 | 0 | 60 | 4.4 m/s | 0.23 m |
 | The small room (`--room small`), the same: as usual | 502 | 0 | 60 | 1.9 m/s | 0.28 m |
-| ...**in a hurry** | **509** | 0 | 60 | 3.0 m/s | 0.24 m |
-| ...with `T` pressed at odd moments | 505 | 0 | 60 | 3.0 m/s | 0.24 m |
+| ...**in a hurry** | **511** | 0 | 60 | 3.0 m/s | 0.29 m |
+| ...with `T` pressed at odd moments | 507 | 0 | 60 | 3.0 m/s | 0.29 m |
 
 ("At odd moments": the first press between half a second and five seconds
 in, and each one after that between 0.2 and 6 seconds after the last.)
@@ -363,27 +363,38 @@ was flying. The rest is corners, landings, take-offs and steep stretches,
 which take as long as they ever did, and that is why twice the speed on the
 straights is a seventh more deliveries and not twice as many. Few stretches
 are long enough to get to 12 m/s and brake again: 7 to 9 m/s is usual, and
-9.6 m/s was the most. In the big room it gains 7% and in the small one 1%.
-The stretches there are short, and it hurried for 14% and 3% of its flying.
-(How much of the time it hurried was measured before it was made to stop
-before turning back to charge. The rest was flown again since.)
+9.6 m/s was the most. In the big room it gains 10% and in the small one 2%.
+The stretches there are short, and it hurried for 15% and 3% of its flying.
 
 **No drone was lost** in any of these flights: twelve and a half hours of
-the game, in a hurry or with `T` being pressed, and six more as usual. In the
-huge room it now comes no nearer to things in a hurry than it does as usual.
-Before it [stopped to turn back](#the-autopilot) it did, and every pass
-nearer than 0.55 m but one was that manoeuvre: 0.12 m from an obstacle on
-course 130, and 0.45 m and 0.52 m on two of the courses flown on a
-fast-draining battery (0.98 m now). In the big room the usual way brushed
-past an obstacle at 0.06 m on its way to the charging station (0.23 m now).
-On courses 101 to 130 two places are left where it passes nearer than 0.7 m,
-and both were traced:
+the game, in a hurry or with `T` being pressed, and six more as usual. In a
+hurry it comes no nearer to things than it does as usual. Two faults had to
+be put right before that was so:
 
-- 0.48 m on course 110, at the same spot whichever way it flies, the usual
-  way included.
-- 0.60 m on course 128, in a hurry: a path had just been planned again, and
-  it began to hurry along the new stretch while it was still sinking onto
-  it.
+- **It turned back to charge on the move**, in either mode, and in a hurry
+  that took it to 0.12 m from an obstacle on course 130. Now it
+  [stops first](#the-autopilot).
+- **It did not fly quite where it aimed.** The autopilot flies by pressing
+  the same keys as you do, so far forward and so far sideways, and neither
+  can be pressed further than all the way. In a hurry it aims at a point too
+  far off for that, "forward" was cut off at full and "sideways" was not,
+  and so a point 10° off its nose was flown at as if it were more than 20°
+  off. In the big room that pushed it up to half a metre off its path as it
+  gathered speed, and in the small one (course 407, sent to charge and back
+  over and over) 27 cm, to within 8 cm of an obstacle. It now
+  presses the two in proportion. On courses 301 to 312, a minute each, the
+  furthest it got to the side of a stretch it hurried along went from 51 cm
+  to 15 cm in the big room, and it broke off a hurry for having strayed 23
+  times before and never since. That is most of what it gains there: it made
+  7% more deliveries than the usual way before, and makes 10% more now. In
+  the huge room, where its nose is nearly always on its line by the time it
+  hurries, it makes next to no difference.
+
+On courses 101 to 130 there are two places left where it passes nearer than
+0.7 m: course 110 (0.48 m, at the same spot whichever way it flies) and
+course 128 (0.57 m in a hurry; 0.30 m on the flight with `T` being pressed,
+at a moment when it was off). All were traced, and they are one weakness of
+the usual way of flying: see [the roadmap](#roadmap), number 12.
 
 One thing was taken out on what an earlier set of these flights showed. In a
 hurry the autopilot was at first allowed to climb and come down twice as fast
@@ -631,7 +642,7 @@ sends the drone to the station and off to the pad again, over and over.
 | Turning on the move, the usual way | 481 | 1 | 0.03 m | 4 | 3.5 m |
 | ...in [a hurry](#the-faster-mode) | 478 | 3 | 0.02 m | 9 | 4.3 m |
 | **Stopping first**, the usual way | 479 | **0** | **0.96 m** | 0 | 1.4 m |
-| ...in a hurry | 482 | **0** | **0.99 m** | 0 | 1.4 m |
+| ...in a hurry | 480 | **0** | **0.99 m** | 0 | 1.4 m |
 
 The 1.4 m that is left is mostly height: where the new path goes steeply
 down, a drone that starts from a standstill sinks before it gets going
@@ -640,11 +651,9 @@ hundred turns each way: nearest 0.68 m before and 0.99 m now, and no drone
 lost either way). Kept to its sensors it has no path to turn onto, and
 nothing changed. In the big room, on the same twelve courses, the furthest
 off its path went from 1.28 m to 0.37 m and the nearest pass from 14 cm to
-22 cm. In the small room it went from 0.72 m to 0.30 m, but the nearest pass
-is still 8 cm (10 cm before): on course 407, in a hurry, three seconds after
-the turn, where the drone flies along a straight stretch at 3 m/s and is
-27 cm off it. That is the faster mode in a small room, not the turn, and it
-has not been changed.
+26 cm; in the small room from 0.72 m to 0.30 m, and from 10 cm to 29 cm.
+(Some of that, in a hurry, is thanks to its flying where it aims: see
+[the faster mode](#the-faster-mode).)
 
 One more thing came out of this. A drone on its way round a corner may turn a
 little early, because its own speed carries it on toward the corner. One that
@@ -3263,7 +3272,7 @@ explores (the mapper and the planner run too). Training draws nothing at all.
 
 ## Tests
 
-`pytest` runs 1465 checks (about thirty-five minutes on a laptop with nothing
+`pytest` runs 1469 checks (about thirty-five minutes on a laptop with nothing
 else to do). Some of what they pin down:
 
 - Free fall matches the textbook; a tumbling drone conserves angular momentum.
@@ -3813,6 +3822,10 @@ The faster mode (`tests/test_faster_mode.py`):
   for the corner. It does not hurry until it is flying the stretch it is on,
   or on a slope any faster than it can climb at the rate it always climbs
   at: on one steeper than one in two, not at all.
+- In a hurry the keys it presses point exactly at the point it is flying at,
+  wherever its nose points. On four courses, in all three rooms, it never
+  has to break off a hurry for having strayed, and gets no further off its
+  line than 12 cm more than when it began (four times that in the huge room).
 - In a hurry it makes at least an eighth more deliveries over two courses,
   loses no drone, comes no nearer to things and goes up and down no faster
   than it ever does.
@@ -3978,3 +3991,11 @@ What could come next (there is no fixed schedule):
    window, or with a full 3D engine for real lighting and textures: the
    physics, the sensors and the training do not depend on how the picture is
    made.
+12. **Coming down onto a path.** Where its path slopes down, the autopilot
+   sinks at up to 2.5 m/s in the huge room before it has gathered speed along
+   it, and gets below it. Once it has been 0.8 m off for a second it plans
+   again from where it is, still sinking, and goes a metre below the new
+   path too. No drone has been lost to that, but the nearest passes left in
+   the huge room are all of this kind (0.30 m on course 128, 0.48 m on course
+   110). Coming down only as fast as it gets along the path should put it
+   right. That would change every flight, in a hurry or not.

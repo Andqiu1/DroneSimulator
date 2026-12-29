@@ -299,6 +299,38 @@ def test_it_does_not_hurry_until_it_is_flying_the_stretch_it_is_on(huge):
     assert pilot.hurried(up, cruise, flying_it(huge, (10.0, 10.0, 4.0))) is None and pilot.unhurried == "straight up or down"
 
 
+@pytest.mark.parametrize("room, seed, seconds", [("small", 407, 20.0), ("big", 302, 24.0), ("big", 306, 38.0), ("huge", 102, 20.0)])
+def test_in_a_hurry_it_keeps_to_its_line(room, seed, seconds):
+    """The stick points at the point it is flying at, wherever the nose points, and so it stays on its path."""
+    game = Game(seed, 4, True, EASY, 3, "any", None, room=room, kinds=terrain.ALL_STYLES, faster=True)
+    game.env.use_camera(False)
+    pilot, d = game.autopilot, game.env.dyn
+    hurrying = nose_off = 0
+    began = None
+    for _ in range(int(seconds * 60)):
+        c = pilot.controls()
+        assert not (began is not None and pilot.unhurried == "off its path"), (d.time, began)  # it never has to break off for that
+        if c.speed is None:
+            began = None
+        else:
+            hurrying += 1
+            aim, yaw = pilot._hurry[1], game.env.exact_readings().euler[2]
+            x, y, _ = game.position(aware=True)
+            wanted = math.atan2(aim[1] - y, aim[0] - x)
+            asked = yaw + math.atan2(-c.right, c.forward)
+            assert abs(math.remainder(asked - wanted, 2.0 * math.pi)) < 1e-6
+            nose_off += abs(math.remainder(yaw - wanted, 2.0 * math.pi)) > math.radians(4.0)
+            f = pilot.follower
+            leg = next(k for k in range(len(f.path) - 1) if f.marks[k + 1] > f.along + 1e-9)
+            (ax, ay, _), (bx, by, _) = f.path[leg], f.path[leg + 1]
+            beside = abs((bx - ax) * (y - ay) - (by - ay) * (x - ax)) / math.hypot(bx - ax, by - ay)
+            began = beside if began is None else began
+            assert beside < began + 0.12 * game.scale, (d.time, began, beside)  # it gets no further off than it began
+        game.update(c)
+        assert game.state not in (CRASHED, GAME_OVER)
+    assert hurrying > 25 and nose_off > 5  # (and the nose did point somewhere else, now and then)
+
+
 def test_on_a_slope_it_flies_no_faster_than_it_can_climb(huge):
     """Up and down it goes at a held key's rate, as ever: it flies no faster than needs four fifths of that."""
     pilot = huge.autopilot

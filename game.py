@@ -1430,7 +1430,10 @@ class AutoPilot:
             hurry = self.hurried(f, game.easy_speed * min(1.0, math.hypot(c.forward, c.right)), s)
             if hurry is not None:
                 c.speed, aim = hurry
-                c.forward, c.right = toward(*aim, self.REACH * game.scale)  # (which way: how fast is `speed`)
+                # (Only which way: how fast is `speed`. The point is further off than full stick reaches. A stick cut
+                # off at full forward, but not sideways, points further to the side than the point is: more than 20
+                # degrees off the nose for 10. That pushed it up to half a metre off its path as it gathered speed.)
+                c.forward, c.right = toward(*aim, max(self.REACH * game.scale, math.dist(aim, (x, y))))
         c.up = max(-1.0, min(1.0, (cz - z) / 0.5))
         if facing is not None:
             bearing = math.atan2(math.sin(facing - yaw), math.cos(facing - yaw))  # + = to the left
