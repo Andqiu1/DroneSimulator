@@ -2,11 +2,12 @@
 // browser: tests/test_page.py runs them with Node.js, when that is installed. Nothing here touches the page.
 
 /**
- * What the address asks for: ?seed=7&room=small&knows=map&view=first&mode=fpv&terrain=hills&demo=1, or a race:
- * ?race=1&laps=5&seed=7&mode=sport&demo=1&faster=1
+ * What the address asks for: ?seed=7&room=small&knows=map&view=first&mode=fpv&terrain=forest&mission=courier&demo=1,
+ * or a race:
+ * ?race=1&laps=5&seed=7&mode=sport&demo=1&faster=1&clear=1
  * Returns the options for web_game.WebGame. A course that is not a number, or a demo that is neither yes nor
  * no, is an Error with words for the player: the page shows it instead of quietly starting some other game.
- * (Whether a room, a view or a kind of course exists is for the game itself to say: it knows the list.)
+ * (Whether a room, a view, a mission or a kind of course exists is for the game itself to say: it knows the list.)
  */
 export function options(search) {
   const asked = new Map();
@@ -19,7 +20,7 @@ export function options(search) {
     }
     out.seed = Number(seed);
   }
-  for (const name of ["room", "knows", "view", "mode"]) if (asked.has(name)) out[name] = asked.get(name).toLowerCase();
+  for (const name of ["room", "knows", "view", "mode", "mission"]) if (asked.has(name)) out[name] = asked.get(name).toLowerCase();
   if (asked.has("terrain")) out.terrain_kind = asked.get("terrain").toLowerCase();
   if (asked.has("demo")) {
     const demo = asked.get("demo").toLowerCase();
@@ -40,6 +41,13 @@ export function options(search) {
     if (["", "1", "true", "yes", "on"].includes(faster)) out.faster = true;
     else if (!["0", "false", "no", "off"].includes(faster)) {
       throw new Error(`the address says faster=${faster}: it is ?faster=1 to start in the faster mode (the T key), and nothing at all to start as usual`);
+    }
+  }
+  if (asked.has("clear")) {
+    const clear = asked.get("clear").toLowerCase();
+    if (["", "1", "true", "yes", "on"].includes(clear)) out.clear = true;
+    else if (!["0", "false", "no", "off"].includes(clear)) {
+      throw new Error(`the address says clear=${clear}: it is ?race=1&clear=1 for a race with nothing between the gates, and nothing at all for one with obstacles`);
     }
   }
   if (asked.has("laps")) {

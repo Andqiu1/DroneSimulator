@@ -12,6 +12,11 @@ clock starts the first time the first gate is flown through, so there is no
 hurry over the take-off. A lap is every gate in order; a gate missed has to
 be gone back for. Three laps are a race.
 
+Between the gates there are things to fly round, over, under and through, and
+some of them move (env/hurdles.py): the O key takes them away and puts them
+back, and ``--clear-track`` starts without. The racing pilot's line leads round
+them.
+
 Hitting anything ends the race: R puts the drone back on its pad to start
 again, as often as you like. N is the next course.
 
@@ -63,8 +68,10 @@ class RaceGame(Game):
         laps: int = LAPS,
         drain: float | None = None,
         faster: bool = False,
+        obstacles: bool = False,
     ):
         self.laps = laps
+        self.with_obstacles = bool(obstacles)  # things to fly round between the gates (the O key)
         self.racer: Racer | None = None  # the racing pilot at the F key. In the faster mode: the one in a hurry
         self.flier = None  # another pilot for the F key (`fly_with`); None: the racing pilot
         self.best_lap: float | None = None  # the best lap flown on this course, by anyone, since the game began
@@ -93,6 +100,13 @@ class RaceGame(Game):
             self.racer = Racer(self.env.dyn, hurry=self.faster)
             if self._flying_as == RACER:
                 self._flying_as = None  # (the new pilot starts afresh, on the next tick)
+
+    def set_obstacles(self, on: bool) -> None:
+        """The obstacles between the gates, on or off (O). It is another track then: back to the pad, and the best times start again."""
+        if bool(on) != self.with_obstacles:
+            self.with_obstacles = bool(on)
+            self.best_lap = self.best_race = None
+            self._line_up()
 
     def fly_with(self, pilot, name: str = "the neural network") -> None:
         """Give the F key to another pilot. ``None`` gives it back to the racing pilot.
@@ -128,6 +142,7 @@ class RaceGame(Game):
 
     def _line_up(self) -> None:
         self.rng = np.random.default_rng(self.course)
+        self.env.obstacles = self.with_obstacles
         self.env.reset(seed=self.course, options={"start": "pad", "charge": 1.0})
         self.home = (self.env.dyn.x, self.env.dyn.y)
         self.home_height = 0.0
@@ -235,7 +250,9 @@ class RaceGame(Game):
 
     @property
     def course_note(self) -> str:
-        return f"race course {self.course}: {len(self.race.course)} gates, {self.laps} laps"
+        count = len(self.env.strewn.kinds)
+        between = f", {count} obstacle{'' if count == 1 else 's'} (O)" if self.with_obstacles else ", a clear track (O: obstacles)"
+        return f"race course {self.course}: {len(self.race.course)} gates, {self.laps} laps{between}"
 
     @property
     def gates_drawn(self) -> list[tuple]:

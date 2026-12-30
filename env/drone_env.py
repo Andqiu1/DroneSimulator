@@ -365,11 +365,14 @@ class DroneEnv(gym.Env):
                 if spot is not None:  # clear floor to land on, and a clear way down to it
                     keep_out.append((*spot, 0.0, clear))
                     keep_out.append(((spot[0] + self.target[0]) / 2, (spot[1] + self.target[1]) / 2, self.target[2] / 2, clear))
+            style = opt.get("terrain", self.terrain)
+            if on_ground and style in terrain.PLACES:  # nothing hangs over it: an island half a metre up would shut it in
+                keep_out.extend((position[0], position[1], z, clear) for z in np.arange(clear, az + clear, clear).tolist())
             course_seed = opt.get("terrain_seed", cfg.terrain_seed)
             self.terrain_built = terrain.generate(
                 self.world,
                 rng if course_seed is None else course_seed,  # the episode's own randomness, or a named course
-                opt.get("terrain", self.terrain),
+                style,
                 cfg.num_obstacles,
                 keep_out,
                 cfg.terrain_kinds,
@@ -651,7 +654,7 @@ class DroneEnv(gym.Env):
 
     def set_terrain(self, style: str) -> None:
         """From the next reset on, build courses of this style (see env/terrain.py)."""
-        if style != "any" and style not in terrain.ALL_STYLES:
+        if style != "any" and style not in terrain.EVERY_STYLE:
             raise ValueError(f"Unknown terrain style {style!r}")
         self.terrain = style
 

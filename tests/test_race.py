@@ -476,7 +476,7 @@ def test_a_race_game_starts_on_the_pad_in_fpv_mode_with_the_clock_stopped():
     assert game.state == LANDED and game.mode == ACRO and game.course == 3 and game.laps == 3
     assert game.race.clock is None and game.charger is None
     assert game.status == ("TIME --.--", "LAP 1/3   --.--", "GATE 1/8", "BEST LAP --.--")
-    assert game.course_note == "race course 3: 8 gates, 3 laps"
+    assert game.course_note == "race course 3: 8 gates, 3 laps, a clear track (O: obstacles)"
     headline, note, _ = game.banner()
     assert headline is None and "SPACE" in note and "first gate" in note
     lit = game.gates_drawn
@@ -664,10 +664,10 @@ def test_the_window_plays_a_race():
 
     game = RaceGame(seed=3)
     app = App(game, window=False, demo=True)
-    assert app.race and app.renderer.waypoint_name == "NEXT GATE"
     for _ in range(240):
         app.frame(1)
     renderer = app.renderer
+    assert app.race and renderer.waypoint_name == "NEXT GATE"
     assert renderer.gates == game.gates_drawn and renderer.aim == game.race.gate.centre and renderer.beacon is None
     assert len(renderer.pads) == 1 and renderer.path == game.autopilot.path
     # The compass marker and the panel point at the next gate, from where the drone's own instruments put it.
@@ -819,11 +819,11 @@ def test_a_network_asked_for_by_no_name_is_the_one_that_races_best():
 def test_the_page_plays_a_race():
     from web_game import RACE_HELP, WebGame
 
-    page = WebGame(seed=3, race=True, demo=True)
+    page = WebGame(seed=3, race=True, demo=True, clear=True)  # (with obstacles: tests/test_hurdles.py)
     for _ in range(240):
         state = json.loads(page.frame(1))
     assert state["mode"] == ACRO and state["auto"] and state["hud"][0] == "AUTOPILOT: the racing pilot"
-    assert state["hud"][2] == "race course 3: 8 gates, 3 laps" and state["status"][0].startswith("TIME ")
+    assert state["hud"][2] == "race course 3: 8 gates, 3 laps, a clear track (O: obstacles)" and state["status"][0].startswith("TIME ")
     assert len(state["gates"]) == 2 and state["gates"][0][6] == list(NEXT_GATE) and state["beacon"] is None
     assert state["aim_name"] == "NEXT GATE" and len(state["pads"]) == 1 and state["charger"] is None
     assert state["footer"] == list(RACE_HELP) and len(state["path"]) > 40

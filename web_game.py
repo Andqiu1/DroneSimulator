@@ -30,6 +30,7 @@ from game import (
     ACRO, ACRO_LOOK_UP, AWARE, CRASHED, EASY, FLYING, GAME_OVER, KNOWS, KNOWS_NOTES, KNOWS_WORDS, MODE_NOTES,
     MOUSE_PITCH, MOUSE_TURN, SPORT, TOLD_FOR, Controls, Game,
 )  # fmt: skip
+from missions import MISSIONS
 from race_game import RaceGame
 
 CHASE, FPV, ROOM = "chase", "fpv", "room"  # (the same words as env/rendering.py, which needs pygame and is not loaded here)
@@ -46,11 +47,11 @@ HELP = (
     "MOUSE turn   W/S forward/back   A/D left/right   SPACE up   SHIFT down   Q/E turn   K knock   M free the mouse",
     "V first/third person   B room view ([ ] walk round)   1 easy  2 sport  3 FPV   T faster mode   R to pad",
     "F autopilot   I what it knows (everything / own map / sensors only)   P show the path   H hide these lines",
-    f"N next course   C what the camera sees   X the camera's own 32 x 32 picture   yellow pad: recharge in {CHARGE_SECONDS:.0f} s",
+    f"N next course   G next place   J next mission   C, X what the camera sees   yellow pad: recharge in {CHARGE_SECONDS:.0f} s",
 )
 RACE_HELP = (
     "MOUSE turn (FPV: and nose up/down)   W/S nose down/up   A/D roll   SPACE more power   SHIFT less   Q/E turn",
-    "1 easy  2 sport  3 FPV   T faster mode   R start again   N next course   M free the mouse",
+    "1 easy  2 sport  3 FPV   T faster mode   R start again   N next course   O obstacles on/off   M free the mouse",
     "V first/third person   B room view ([ ] walk round)   F the racing pilot flies   P show the racing line   H hide",
     "through the green gate, then the yellow one: three laps. The clock starts at the first gate",
 )
@@ -85,11 +86,14 @@ class WebGame:
         race: bool = False,
         laps: int | None = None,
         faster: bool = False,
+        mission: str | None = None,
+        clear: bool = False,
     ):
         """``race``: the race (race_game.py) and not the delivery game. It starts in FPV mode unless ``mode`` says otherwise.
 
-        ``room``, ``knows`` and ``terrain_kind`` belong to the delivery game (left out: the huge room, an
-        autopilot that knows everything, any kind of course), and ``laps`` to the race (left out: three).
+        ``room``, ``knows``, ``terrain_kind`` and ``mission`` belong to the delivery game (left out: the huge room, an
+        autopilot that knows everything, any kind of course, and flying from pad to pad), and ``laps`` to the race (left out: three).
+        So does ``clear``: a track with nothing on it between the gates (the O key switches that).
         ``faster``: the game starts in the faster mode (the T key). The EASY keys are twice as fast; the delivery
         game's autopilot hurries along its path, and in a race the racing pilot at the F key is the one in a hurry.
         """
@@ -99,27 +103,35 @@ class WebGame:
             raise ValueError(f"mode must be one of {', '.join(MODE_WORDS)}, not {mode!r}")
         self.race = bool(race)  # gates and a clock, not pads and a score
         if self.race:
-            for name, given in (("room", room), ("knows", knows), ("terrain", terrain_kind)):
+            for name, given in (("room", room), ("knows", knows), ("terrain", terrain_kind), ("mission", mission)):
                 if given is not None:
                     raise ValueError(f"{name} is for the delivery game, not for a race")
             if laps is not None and not 1 <= int(laps) <= 99:
                 raise ValueError(f"laps must be from 1 to 99, not {laps!r}")
-            self.game = RaceGame(seed, noise, MODE_WORDS[(mode or "fpv").lower()], LAPS if laps is None else int(laps), drain, faster)
+            self.game = RaceGame(
+                seed, noise, MODE_WORDS[(mode or "fpv").lower()], LAPS if laps is None else int(laps), drain, faster,
+                obstacles=not clear,
+            )  # fmt: skip
         else:
             room = "huge" if room is None else room
             knows = "everything" if knows is None else knows
             terrain_kind = "any" if terrain_kind is None else terrain_kind
             if laps is not None:
                 raise ValueError("laps is for a race: ?race=1&laps=5")
+            if clear:
+                raise ValueError("clear is for a race: ?race=1&clear=1")
             if room not in ROOMS:
                 raise ValueError(f"room must be one of {sorted(ROOMS)}, not {room!r}")
             if knows not in KNOWS_WORDS:
                 raise ValueError(f"knows must be one of {sorted(KNOWS_WORDS)}, not {knows!r}")
-            if terrain_kind != "any" and terrain_kind not in terrain.ALL_STYLES:
-                raise ValueError(f"terrain must be any or one of {terrain.ALL_STYLES}, not {terrain_kind!r}")
+            if terrain_kind != "any" and terrain_kind not in terrain.EVERY_STYLE:
+                raise ValueError(f"terrain must be any or one of {terrain.EVERY_STYLE}, not {terrain_kind!r}")
+            if mission is not None and mission not in MISSIONS:
+                raise ValueError(f"mission must be one of {MISSIONS}, not {mission!r}")
             self.game = Game(
                 seed, obstacles, noise, MODE_WORDS[(mode or "easy").lower()], drones, terrain_kind, drain,
                 knows=KNOWS_WORDS[knows], room=room, kinds=terrain.ALL_STYLES, faster=faster,
+                mission=mission,
             )  # fmt: skip
         self.demo = demo  # the computer flies, and cannot be interrupted
         self.auto = demo  # the autopilot is flying (F)
@@ -165,6 +177,15 @@ class WebGame:
             self.trail += 1
         elif code == "KeyN":
             game.new_game()
+            self.trail += 1
+        elif code == "KeyG" and not self.race:  # (a race has its own room, with gates in it)
+            game.next_place()
+            self.trail += 1
+        elif code == "KeyJ" and not self.race:
+            game.next_mission()
+            self.trail += 1
+        elif code == "KeyO" and self.race:
+            game.set_obstacles(not game.with_obstacles)
             self.trail += 1
         elif code == "KeyK":
             game.knock()
@@ -292,6 +313,8 @@ class WebGame:
         game = self.game
         hud = [MODE_NOTES[game.mode], f"{game.state}   {VIEW_NAMES[self.view]}"]
         hud.append(game.course_note)
+        if game.mission_note:
+            hud.append(game.mission_note)
         if self.auto:
             hud[0] = game.auto_note  # whichever mode the pilot has chosen (it comes back with the controls)
             hud.append("AUTOPILOT" + ("" if self.demo else " (any flight key takes over)"))
@@ -360,6 +383,10 @@ class WebGame:
             "aim_name": game.aim_name,  # what the compass marker and the panel's "TO ..." point at
             "charger": None if game.charger is None else [*_round(game.charger), CHARGER_RADIUS],
             "path": self.path_drawn(),
+            # Where the boxes that move are now: which box of ``room()`` each is, and its low corner.
+            "movers": [[row, *_round(world.obstacles[row, :3])] for row, _ in world.movers],
+            "signal": None if game.signal is None else round(game.signal, 4),  # a lost beacon's radio (missions.py), 0 to 1
+            "parcels": game.parcels,  # how many are slung under the drone
             "sharp": self.sharp_camera,
         }
         if self.show_frustum:
@@ -442,8 +469,11 @@ class WebGame:
     # ------------------------------------------------------------------ what rarely changes
     def room_id(self) -> int:
         """A number that changes whenever the room is rebuilt: the page then asks for ``room()`` again."""
-        boxes = np.ascontiguousarray(self.game.env.world.obstacles, dtype=np.float64)
-        return zlib.crc32(boxes.tobytes(), int(self.game.course) & 0xFFFFFFFF) & 0x7FFFFFFF
+        world = self.game.env.world
+        boxes = np.array(world.obstacles, dtype=np.float64)
+        for row, mover in world.movers:
+            boxes[row] = mover.box[:6]  # (a box that moves is still the same box: `frame` says where it has got to)
+        return zlib.crc32(world.scene.encode(), zlib.crc32(boxes.tobytes(), int(self.game.course) & 0xFFFFFFFF)) & 0x7FFFFFFF
 
     def room(self) -> str:
         """The room and everything that stands in it, as JSON. It only changes with a new game."""
@@ -453,6 +483,10 @@ class WebGame:
                 "id": self.room_id(),
                 "size": _round(env.world.size),  # east-west, north-south, floor to ceiling (m)
                 "boxes": [_round(box) for box in env.world.obstacles.tolist()],  # x0, y0, z0, x1, y1, z1
+                # The colours of each of them, sides and then top; and of the room itself (env/palette.py).
+                "paints": [[*sides, *top] for sides, top in (palette.paint(look, box) for *box, look in env.world.boxes())],
+                "scene": palette.scene(env.world.scene),
+                "movers": [row for row, _ in env.world.movers],  # which of the boxes move (``frame`` says where they are)
                 "course": self.game.course,
                 "terrain": env.terrain_built,
             },
@@ -473,6 +507,7 @@ class WebGame:
                 "camera_fov": round(math.degrees(camera.fov), 3),
                 "tick": env.dt,
                 "charge_seconds": CHARGE_SECONDS,
+                "crate": list(palette.MATERIALS["crate"][0]),  # what a parcel is made of
             },
             separators=(",", ":"),
         )

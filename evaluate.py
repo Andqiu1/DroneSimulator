@@ -1138,7 +1138,7 @@ def main() -> None:
     )  # fmt: skip
     parser.add_argument("--mission", action="store_true", help="cross a seeded obstacle course on a planned path")
     parser.add_argument(
-        "--terrain", default=None, choices=terrain.ALL_STYLES + ("any",),
+        "--terrain", default=None, choices=terrain.EVERY_STYLE + ("any",),
         help="--mission, --charging: the kind of course (as it comes: any, one of the five kinds the network practised on)",
     )  # fmt: skip
     parser.add_argument("--room", default="small", choices=("big", "small"), help="missions: which room (big: 16 x 12 x 5 m)")

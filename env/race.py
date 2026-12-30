@@ -131,12 +131,16 @@ def build(size, seed: int, gates: int | None = None) -> list[Gate]:
     return best  # (none was as good as asked: the best of them)
 
 
+def gaps(boxes, points) -> np.ndarray:
+    """How far each of these points is from the nearest of these boxes (m; 0: inside one)."""
+    boxes, points = np.array(boxes, dtype=float), np.asarray(points, dtype=float)[:, None, :]
+    out = np.maximum(np.maximum(boxes[None, :, :3] - points, 0.0), points - boxes[None, :, 3:])
+    return np.linalg.norm(out, axis=2).min(axis=1)
+
+
 def clearance(course: list[Gate], line: "RaceLine") -> float:
     """How close the racing line comes to any gate's frame (m)."""
-    boxes = np.array(frames(course))
-    points = line.points[:, None, :]
-    gaps = np.maximum(np.maximum(boxes[None, :, :3] - points, 0.0), points - boxes[None, :, 3:])
-    return float(np.linalg.norm(gaps, axis=2).min())
+    return float(gaps(frames(course), line.points).min())
 
 
 def _ring(size, rng, gates: int | None = None) -> list[Gate]:
@@ -195,6 +199,10 @@ class RaceLine:
     keeps the sideways acceleration to ``grip``; before a bend it comes down
     no faster than ``brake``, and after it goes up no faster than ``push``
     (all three in m/s^2).
+
+    ``via`` are points it is led through on its way from one gate to the next,
+    to get round whatever stands there (env/hurdles.py): ``{2: [point, point]}``
+    is two of them between gate 2 and the one after it.
     """
 
     def __init__(
@@ -206,6 +214,7 @@ class RaceLine:
         brake: float = 8.0,
         spacing: float = 0.5,
         pull: float = 0.8,
+        via: dict[int, list[Point]] | None = None,
     ):
         if len(course) < 3:
             raise ValueError("a race line needs at least three gates")
@@ -221,12 +230,22 @@ class RaceLine:
             chord = chord / np.linalg.norm(chord)
             run = np.array(gate.normal) + 0.6 * chord
             runs.append(run / np.linalg.norm(run))
-        # A curve from each gate to the next that leaves the one and arrives at the other along those ways.
-        dense, starts = [], []
+        # Everything it goes through, in order: the gates, and between them the points it is led round by. (At one of
+        # those it runs the way from the thing before to the thing after.)
+        stops, ways, at_gate = [], [], []
         for k in range(count):
-            a, b = centres[k], centres[(k + 1) % count]
+            chain = [centres[k], *(np.array(point, dtype=float) for point in (via or {}).get(k, ())), centres[(k + 1) % count]]
+            at_gate.append(len(stops))
+            for i in range(len(chain) - 1):
+                chord = chain[i + 1] - chain[i - 1]
+                stops.append(chain[i])
+                ways.append(chord / np.linalg.norm(chord) if i else runs[k])
+        # A curve from each of them to the next that leaves the one and arrives at the other along those ways.
+        dense, starts = [], []
+        for k in range(len(stops)):
+            a, b = stops[k], stops[(k + 1) % len(stops)]
             reach = pull * float(np.linalg.norm(b - a))
-            ma, mb = reach * runs[k], reach * runs[(k + 1) % count]
+            ma, mb = reach * ways[k], reach * ways[(k + 1) % len(stops)]
             pieces = max(8, int(4.0 * np.linalg.norm(b - a) / spacing))
             t = np.linspace(0.0, 1.0, pieces, endpoint=False)[:, None]
             curve = (
@@ -245,7 +264,7 @@ class RaceLine:
         at = np.arange(points) * self.spacing
         closed = np.vstack([dense, dense[:1]])
         self.points = np.stack([np.interp(at, travelled, closed[:, k]) for k in range(3)], axis=1)
-        self.marks = [float(travelled[i]) for i in starts]  # m: how far round the line each gate is
+        self.marks = [float(travelled[starts[i]]) for i in at_gate]  # m: how far round the line each gate is
         # How sharply it bends at each point, from the point before and the point after.
         back, on = np.roll(self.points, 1, axis=0), np.roll(self.points, -1, axis=0)
         bend = np.linalg.norm(on - 2.0 * self.points + back, axis=1) / self.spacing**2

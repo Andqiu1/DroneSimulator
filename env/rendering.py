@@ -68,7 +68,7 @@ from .model import Model, PaintOrder
 from .palette import (  # noqa: F401  (other modules take their colours from here)
     BACKGROUND, FLOOR, WALL_NS, WALL_EW, CEILING, GRID, WALL_GRID, EDGE, SHADOW, OBSTACLE, HAZE, TARGET, TRAIL, PATH,
     CHARGER, FOG, BODY, FRONT_ROTOR, REAR_ROTOR, THRUST, NOSE, FRONT_LIGHT, REAR_LIGHT, PANEL_BG, WELL, FRAME, TEXT,
-    DIM, HUD, SKY, GROUND, CCW, CW,
+    DIM, HUD, SKY, GROUND, CCW, CW, MATERIALS, PARCEL, paint, scene,
 )
 from .rotations import quat_to_matrix
 from .world import FLOOR as FLOOR_KIND
@@ -466,8 +466,10 @@ class _Projection:
         whole, corners = whole.tolist(), corners.tolist()
         return [(corners[i], cam[i], spots[i] if whole[i] else None) if show[i] else None for i in range(len(boxes))]
 
-    def box(self, surveyed, colour, haze: float = 0.0) -> None:
-        """A solid box (one entry of ``survey``): paint only the faces turned toward the viewer."""
+    def box(self, surveyed, colour, haze: float = 0.0, top=None, fade=HAZE) -> None:
+        """A solid box (one entry of ``survey``): paint only the faces turned toward the viewer.
+
+        ``top``: the colour of its top, if that is another one. ``fade``: what far things fade towards (by ``haze``)."""
         if surveyed is None:
             return  # all of it is behind the viewer, or off the picture
         c, cam, spots = surveyed
@@ -489,9 +491,10 @@ class _Projection:
                 outline = self.pixels(clipped)
             length = math.sqrt(nx * nx + ny * ny + nz * nz) or 1.0
             light = 0.5 + 0.5 * max(0.0, (nx * LIGHT[0] + ny * LIGHT[1] + nz * LIGHT[2]) / length)
-            shade = (colour[0] * light, colour[1] * light, colour[2] * light)
+            own = colour if top is None or nz <= 0.0 else top
+            shade = (own[0] * light, own[1] * light, own[2] * light)
             if haze > 0.0:
-                shade = _mix(shade, HAZE, haze)
+                shade = _mix(shade, fade, haze)
             shade = (int(shade[0]), int(shade[1]), int(shade[2]))
             edge = (int(shade[0] * 0.55), int(shade[1] * 0.55), int(shade[2] * 0.55))
             self.fill(outline, shade, edge)
@@ -1149,6 +1152,8 @@ class Renderer:
         self.view_mode = ROOM  # where the viewer stands: ROOM, CHASE or FPV
         self.smooth = True  # anti-aliasing: edges that only partly cover a pixel only partly colour it
         self.sharp_camera = True  # the camera picture on the panel at FEED x FEED; off: the drone's own 32 x 32
+        self._paints: list = []  # the colours of every box, sides and top (see _box_paints) ...
+        self._paints_of = None  # ... and the boxes those are of
         self.keep_still = True  # room view: paint the room and its boxes once and keep the picture (see _draw_still)
         #: The faint grid lines on the floor, walls and ceiling drawn without smoothing, which takes a fifth off the
         #: time a frame takes. ``governor`` turns this on by itself when the computer is not keeping up with 60
@@ -1180,6 +1185,10 @@ class Renderer:
         #: What the compass marker and the panel's "TO ..." point at, when that is not the simulator's own
         #: waypoint: (x, y, z). Where the drone is, is taken from its own position fix, as ever.
         self.aim: tuple | None = None
+        #: How strong the radio of somebody who is lost is, 0 to 1 (missions.py). Then there is nothing for the compass
+        #: marker to point at: it is not drawn, and the panel shows the signal where it shows the way. None: as usual.
+        self.signal: float | None = None
+        self.parcels = 0  # how many parcels are slung under the drone
         self.azimuth = math.radians(-22.0)  # room view: where the viewer stands around the room
         self.elevation = math.radians(27.0)
         self._view_yaw = 0.0  # third person: the way the drone's nose points, on the map
@@ -1276,7 +1285,7 @@ class Renderer:
         self.trail.append(dyn.position)
         self._projection = proj = self._make_projection()
 
-        if self.view_mode == ROOM and self.keep_still:
+        if self.view_mode == ROOM and self.keep_still and not self.env.world.movers:  # (boxes that move cannot be kept)
             self._draw_still(proj)
         else:
             self.view.fill(BACKGROUND)
@@ -1323,19 +1332,19 @@ class Renderer:
             if phase == 0:
                 self._draw_panel()
             elif phase == 1 and self.sharp_camera:
-                shot = self._camera_shot()
-                if helper.ask("feed", 0, shot[0], (self._fine_camera().params, shot)):
-                    self._feed_of = shot[0]
+                room = self.env.world.obstacles
+                if helper.ask("feed", 0, room, (self._fine_camera().params, self._camera_shot())):
+                    self._feed_of = room
         elif phase == 0:
             self._draw_panel()
             self._feed = None  # shown: the next one is made afresh
         elif self.sharp_camera and phase == 1:
-            self._shot = self._camera_shot()
+            self._shot, self._shot_of = self._camera_shot(), self.env.world.obstacles
             self._feed_top = self._camera_rows(self._shot, 0, FEED // 2)
         elif self.sharp_camera and self._shot is not None:
             # (The room's boxes are a new list whenever one is added or the room is rebuilt: a picture half made
             # of a room that has changed since is dropped, and the panel makes one on the spot.)
-            if self._shot[0] is self.env.world.obstacles:
+            if self._shot_of is self.env.world.obstacles:
                 self._feed = np.concatenate((self._feed_top, self._camera_rows(self._shot, FEED // 2, FEED)))
             self._shot = None
         self._frame += 1
@@ -1442,28 +1451,37 @@ class Renderer:
         back = 12.0 * max(w / 8.0, d / 6.0, h / 4.0)
         return _Projection(self.view, centre + back * offset, -offset, focal=760.0 * s, **look)
 
+    def _box_paints(self) -> list:
+        """The colours of every box: ``(sides, top)`` each. (Looked up afresh only when the boxes change.)"""
+        world = self.env.world
+        if self._paints_of is not world.obstacles:
+            self._paints = [paint(look, box) for look, box in zip(world.looks, world.obstacles.tolist())]
+            self._paints_of = world.obstacles
+        return self._paints
+
     def _draw_room(self, proj: _Projection, moving: bool = True) -> None:
         w, d, h = self.env.world.size
+        tint = scene(self.env.world.scene)  # the room's own colours go with the kind of place it is
         ex, ey, ez = proj._eye
         # A wall is only painted when the viewer is on the room's side of it.
         # From outside, the near walls would hide everything; from inside,
         # every wall is seen from the room's side and all of them are painted.
         if ey > 0.0:
-            self._draw_wall(proj, (0, 0, 0), (w, 0, 0), h, WALL_NS)
+            self._draw_wall(proj, (0, 0, 0), (w, 0, 0), h, tint["WALL_NS"], tint["WALL_GRID"])
         if ey < d:
-            self._draw_wall(proj, (0, d, 0), (w, d, 0), h, WALL_NS)
+            self._draw_wall(proj, (0, d, 0), (w, d, 0), h, tint["WALL_NS"], tint["WALL_GRID"])
         if ex > 0.0:
-            self._draw_wall(proj, (0, 0, 0), (0, d, 0), h, WALL_EW)
+            self._draw_wall(proj, (0, 0, 0), (0, d, 0), h, tint["WALL_EW"], tint["WALL_GRID"])
         if ex < w:
-            self._draw_wall(proj, (w, 0, 0), (w, d, 0), h, WALL_EW)
-        for level, colour, seen in ((h, CEILING, ez < h), (0.0, FLOOR, ez > 0.0)):
+            self._draw_wall(proj, (w, 0, 0), (w, d, 0), h, tint["WALL_EW"], tint["WALL_GRID"])
+        for level, colour, seen in ((h, tint["CEILING"], ez < h), (0.0, tint["FLOOR"], ez > 0.0)):
             if not seen:
                 continue
             proj.polygon([(0, 0, level), (w, 0, level), (w, d, level), (0, d, level)], colour, edge=False)
             for x in range(int(w) + 1):
-                proj.line((x, 0, level), (x, d, level), GRID, plain=self.thrifty)
+                proj.line((x, 0, level), (x, d, level), tint["GRID"], plain=self.thrifty)
             for y in range(int(d) + 1):
-                proj.line((0, y, level), (w, y, level), GRID, plain=self.thrifty)
+                proj.line((0, y, level), (w, y, level), tint["GRID"], plain=self.thrifty)
 
         # Shadows straight down onto the floor make heights readable. (Only of what hangs or stands above the
         # floor: a box that stands on the floor hides its own shadow, from wherever it is looked at.)
@@ -1513,7 +1531,7 @@ class Renderer:
         if moving and self.view_mode != FPV and x0 <= dyn.x <= x1 and y0 <= dyn.y <= y1 and self.env.world.top_under(dyn.x, dyn.y, dyn.z) == top:
             self._draw_shadow(proj, top + 0.004)
 
-    def _draw_wall(self, proj: _Projection, a, b, height: float, colour) -> None:
+    def _draw_wall(self, proj: _Projection, a, b, height: float, colour, lines=WALL_GRID) -> None:
         """One wall, standing on the floor line from ``a`` to ``b``, with a one-metre grid on it."""
         (ax, ay, _), (bx, by, _) = a, b
         proj.polygon([(ax, ay, 0.0), (bx, by, 0.0), (bx, by, height), (ax, ay, height)], colour, edge=False)
@@ -1521,9 +1539,9 @@ class Renderer:
         length = math.hypot(bx - ax, by - ay)
         for i in range(1, int(length)):
             x, y = ax + (bx - ax) * i / length, ay + (by - ay) * i / length
-            proj.line((x, y, 0.0), (x, y, height), WALL_GRID, plain=plain)
+            proj.line((x, y, 0.0), (x, y, height), lines, plain=plain)
         for z in range(1, int(height)):
-            proj.line((ax, ay, z), (bx, by, z), WALL_GRID, plain=plain)
+            proj.line((ax, ay, z), (bx, by, z), lines, plain=plain)
         proj.line((ax, ay, 0.0), (bx, by, 0.0), EDGE)
 
     def _things(self) -> list[tuple[int, tuple]]:
@@ -1596,10 +1614,11 @@ class Renderer:
             return
         haze = self._hazes(self.env.world.obstacles, proj.eye)
         surveyed = proj.survey(self.env.world.obstacles)
+        paints, fade = self._box_paints(), scene(self.env.world.scene)["HAZE"]
         for i in paint_order(np.array([space for _, space in things]), proj.eye):
             kind, box = things[i]
             if kind == 0:
-                proj.box(surveyed[i], OBSTACLE, haze[i])
+                proj.box(surveyed[i], paints[i][0], haze[i], paints[i][1], fade)
                 self._draw_on_top(proj, box)
             else:
                 self._draw_moving(proj, kind)
@@ -1636,7 +1655,8 @@ class Renderer:
         env, view = self.env, self.view
         boxes = env.world.obstacles
         rows = boxes.tolist()
-        key = (proj._eye, proj._rows, proj.focal, proj.smooth, self.thrifty, view.get_size(), tuple(self.pads), self.charger, tuple(env.world.size))
+        key = (proj._eye, proj._rows, proj.focal, proj.smooth, self.thrifty, view.get_size(), tuple(self.pads), self.charger, tuple(env.world.size), env.world.scene)
+        paints, fade = self._box_paints(), scene(env.world.scene)["HAZE"]
         same = self._still_of is boxes and self._still_key == key
         surveyed = proj.survey(boxes)
         if not same or self._still is None:
@@ -1645,7 +1665,7 @@ class Renderer:
             self._draw_room(proj, moving=False)
             haze = self._hazes(boxes, proj.eye)
             for i in paint_order(boxes, proj.eye):
-                proj.box(surveyed[i], OBSTACLE, haze[i])
+                proj.box(surveyed[i], paints[i][0], haze[i], paints[i][1], fade)
                 self._draw_on_top(proj, rows[i], moving=False)
             if same:  # the second frame from here: worth keeping
                 self._still = view.copy()
@@ -1668,7 +1688,7 @@ class Renderer:
             view.set_clip(patch)
             for i in later:
                 if things[i][0] == 0 and spans[i] is not None and spans[i].colliderect(patch):
-                    proj.box(surveyed[i], OBSTACLE, haze[i])
+                    proj.box(surveyed[i], paints[i][0], haze[i], paints[i][1], fade)
                     self._draw_on_top(proj, rows[i], moving=False)
             view.set_clip(None)
 
@@ -1730,17 +1750,18 @@ class Renderer:
                 proj.line(wing, tip, colour, 2)
 
     def _draw_beacon(self, proj: _Projection) -> None:
-        """A column of light with rings sliding down it: "land here"."""
+        """A column of light with rings sliding down it: "land here". It has the colour of the pad it stands on."""
         x, y = self.beacon[:2]
+        shade = next((pad[3] for pad in reversed(self.pads) if tuple(pad[:2]) == (x, y)), TARGET)
         foot = self.beacon[2] if len(self.beacon) > 2 else 0.0  # the beacon stands on the pad, which may be on a roof
         top = min(2.4, self.env.world.size[2] - foot)
-        proj.line((x, y, foot), (x, y, foot + top), (40, 150, 70))
+        proj.line((x, y, foot), (x, y, foot + top), (40, 150, 70) if shade == TARGET else tuple(int(0.6 * c) for c in shade))
         slide = (self.env.dyn.time * 0.6) % 0.8
         for k in range(3):
             z = top - slide - 0.8 * k
             if z > 0.05:
                 size = 0.12 + 0.10 * z
-                proj.polygon(_UNIT_CIRCLE * size + (x, y, foot + z), None, TARGET)
+                proj.polygon(_UNIT_CIRCLE * size + (x, y, foot + z), None, shade)
 
     def _draw_closeup(self, main: _Projection) -> None:
         """A zoomed-in copy of the drone, seen from the same direction as the main view."""
@@ -1752,8 +1773,34 @@ class Renderer:
         self.inset.blit(self._cached("close-up", self.small, DIM), (self.u(8), self.u(6)))
 
     def _draw_drone(self, proj: _Projection) -> None:
+        """The drone, and whatever is slung under it: behind the drone from above, and in front of it from below."""
         dyn = self.env.dyn
         rotation = np.array(quat_to_matrix(dyn.quat)).reshape(3, 3)
+        from_above = float((np.asarray(proj.eye) - dyn.position) @ rotation[:, 2]) > 0.0
+        if self.parcels and from_above:
+            self._draw_parcels(proj, rotation)
+        self._draw_airframe(proj, rotation)
+        if self.parcels and not from_above:
+            self._draw_parcels(proj, rotation)
+
+    def _draw_parcels(self, proj: _Projection, rotation) -> None:
+        """The parcels a mission has put on board (missions.py): small boxes in a row under the body, tied up with tape."""
+        dyn = self.env.dyn
+        long, wide, top, low = PARCEL
+        for k in range(self.parcels):
+            x = (k - 0.5 * (self.parcels - 1)) * (long + 0.012)
+            corners = np.array([(x + sx * long / 2, sy * wide / 2, z) for z in (low, top) for sx, sy in ((-1, -1), (1, -1), (1, 1), (-1, 1))])
+            corners = corners @ rotation.T + dyn.position
+            for face in ((0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4), (1, 2, 6, 5), (2, 3, 7, 6), (3, 0, 4, 7)):
+                a, b, c = corners[face[0]], corners[face[1]], corners[face[2]]
+                out = np.cross(b - a, c - b)
+                if float((np.asarray(proj.eye) - a) @ out) <= 0.0:
+                    continue  # (the far side of it)
+                light = 0.55 + 0.45 * max(0.0, float(out @ LIGHT) / float(np.linalg.norm(out)))
+                proj.polygon(corners[list(face)], tuple(int(v * light) for v in MATERIALS["crate"][0]), (90, 62, 34))
+
+    def _draw_airframe(self, proj: _Projection, rotation) -> None:
+        dyn = self.env.dyn
         helper = self._helper
         if helper is None or not helper.ready:
             self._model.paint(proj, rotation, dyn.position, dyn.n, dyn.time)
@@ -1823,7 +1870,7 @@ class Renderer:
         # Which way the waypoint is (or whatever else is aimed for), as a green marker sliding along the compass.
         way = self.to_aim()
         flat = math.hypot(way[0], way[1])
-        if flat > 0.3:
+        if flat > 0.3 and self.signal is None:
             bearing = (90.0 - math.degrees(math.atan2(way[1], way[0]))) % 360.0
             offset = max(-half, min(half, _wrap_degrees(bearing - heading)))
             x = cx + offset * per_degree
@@ -1912,7 +1959,8 @@ class Renderer:
         env = self.env
         lens, basis = env.sensors.camera_pose(env.dyn)
         room = tuple(float(v) for v in env.world.size)
-        return env.world.obstacles, room, np.array(lens, dtype=np.float64), np.array(basis, dtype=np.float64), np.array(env.waypoint, dtype=np.float64)
+        boxes = env.world.obstacles.copy() if env.world.movers else env.world.obstacles  # (as they are now: some move on)
+        return boxes, room, np.array(lens, dtype=np.float64), np.array(basis, dtype=np.float64), np.array(env.waypoint, dtype=np.float64)
 
     def _camera_rows(self, shot: tuple, top: int, bottom: int) -> np.ndarray:
         """Rows ``top`` to ``bottom`` of the sharp camera picture taken at ``shot``: ``(bottom - top, FEED, 3)``."""
@@ -2014,7 +2062,14 @@ class Renderer:
         self._label("OPTICAL FLOW  (m/s)", left, y)
         self._text(f"east {r.velocity[0]:+5.2f}  north {r.velocity[1]:+5.2f}  up {r.velocity[2]:+5.2f}", left, y + u(17))
         y += u(42)
-        if self.direction_only:
+        if self.signal is not None:
+            self._label("RADIO SIGNAL  (somebody is lost)", left, y)
+            gauge = pygame.Rect(left, y + u(20), u(150), u(14))
+            pygame.draw.rect(screen, WELL, gauge)
+            pygame.draw.rect(screen, TARGET, (gauge.x, gauge.y, int(gauge.width * self.signal), gauge.height))
+            pygame.draw.rect(screen, FRAME, gauge, 1)
+            self._text(f"{100 * self.signal:3.0f}%", left + u(160), y + u(18))
+        elif self.direction_only:
             # Whoever is flying is told which way it is and nothing else, so that is all the panel says.
             bearing = (90.0 - math.degrees(math.atan2(way[1], way[0]))) % 360.0  # clockwise from north, like the compass
             slope = math.degrees(math.atan2(way[2], math.hypot(way[0], way[1])))
@@ -2069,16 +2124,16 @@ class Renderer:
                 shade = 0.35 + 0.65 * min(1.0, heights[i, j] / top)
                 rect = pygame.Rect(*spot(i * cell, (j + 1) * cell), cell * scale + 1, cell * scale + 1)
                 pygame.draw.rect(screen, (int(170 * shade), int(80 * shade), int(38 * shade)), rect)
-        for x0, y0, z0, x1, y1, z1 in sorted(env.world.obstacles.tolist(), key=lambda box: box[5]):
+        for (x0, y0, z0, x1, y1, z1), (_, colour) in sorted(zip(env.world.obstacles.tolist(), self._box_paints()), key=lambda pair: pair[0][5]):
             rect = pygame.Rect(*spot(x0, y1), (x1 - x0) * scale + 1, (y1 - y0) * scale + 1)
             if self.mapper is not None:  # what is really there, faintly: the drone has to find it for itself
                 pygame.draw.rect(screen, (70, 60, 60), rect, 1)
                 continue
             if z0 <= 0.0:  # stands on the floor: solid, and brighter the taller it is (so hills read like a map)
-                shade = 0.35 + 0.65 * min(1.0, z1 / top)
-                pygame.draw.rect(screen, (int(170 * shade), int(80 * shade), int(38 * shade)), rect)
+                shade = 0.72 * (0.35 + 0.65 * min(1.0, z1 / top))
+                pygame.draw.rect(screen, tuple(int(c * shade) for c in colour), rect)
             if z0 > 0.0 or z1 >= top:  # hanging, floating, or floor to ceiling: outlined
-                pygame.draw.rect(screen, OBSTACLE, rect, 1)
+                pygame.draw.rect(screen, colour, rect, 1)
         if len(self.path) > 1:
             route = [spot(px, py) for px, py, _ in self.path]
             if self.smooth:

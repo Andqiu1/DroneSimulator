@@ -25,6 +25,13 @@ is not told where the gates are. (Its camera can see them.)
     spin, jerk as ever: a little off for spinning, and for throttles that jump about
     crash      -100
 
+**Obstacles, if they are asked for** (``env.obstacles = True``, before a
+reset). Things stand between the gates, and some of them move
+(env/hurdles.py). The racing line is led round them, so whoever is given the
+guide's point and speed is told no more than before. Without being asked for
+there are none: the networks were taught, and all the measurements were made,
+on the clear track.
+
 Nothing is taken off for leaning or for speed, and going right over is not a
 crash here (``EnvConfig.flips``): only hitting something is.
 """
@@ -36,6 +43,7 @@ from dataclasses import replace
 
 import numpy as np
 
+from . import hurdles
 from . import race as rc
 from .camera import CameraParams
 from .drone_env import MAGNIFY, ROOMS, DroneEnv, EnvConfig
@@ -71,6 +79,9 @@ class RaceEnv(DroneEnv):
         self.race: rc.Race | None = None
         self.guide: rc.Guide | None = None
         self.course_number: int | None = None
+        self.obstacles = False  # things to fly round between the gates? (from the next reset on)
+        self.strewn = hurdles.Strewn()  # ...what there is of them
+        self._built: tuple | None = None  # which course that all is, and whether with obstacles
         self._was = (0.0, 0.0, 0.0)  # where the drone was a step ago
         self._along = 0.0  # m: how far round the line it had got a step ago
         self.in_the_air = IN_THE_AIR
@@ -92,15 +103,18 @@ class RaceEnv(DroneEnv):
         number = opt.pop("course", None)
         if number is None:
             number = seed if seed is not None else int(rng.integers(0, 1_000_000))
-        if number != self.course_number or self.line is None or opt.get("gates"):
-            self.course = rc.build(self.config.arena, number, opt.pop("gates", None))
-            self.line = rc.RaceLine(self.course)
+        gates = opt.pop("gates", None)
+        if self._built != (number, gates, self.obstacles):
+            self.course = rc.build(self.config.arena, number, gates)
+            self.strewn = hurdles.strew(self.config.arena, self.course, number) if self.obstacles else hurdles.Strewn()
+            self.line = rc.RaceLine(self.course, via=self.strewn.via)
             self.course_number = number
+            self._built = (number, gates, self.obstacles)
         line = self.line
         self.race = rc.Race(self.course, self.laps)
         self.guide = rc.Guide(line, self.race)
         start = opt.pop("start", None) or ("air" if rng.uniform() < self.in_the_air else "pad")
-        opt["obstacles"] = rc.frames(self.course)
+        opt["obstacles"] = rc.frames(self.course) + self.strewn.boxes
         if start == "pad":
             x, y, bearing = rc.start_spot(self.course, line)
             opt.update(on_ground=(x, y), euler=(0.0, 0.0, bearing))
@@ -119,12 +133,19 @@ class RaceEnv(DroneEnv):
             self.race.clock = self.race.lap_clock = 0.0
             self.guide.joined = True
         opt.setdefault("target", line.point(0.0))
-        observation, info = super().reset(seed=None, options=opt)
+        super().reset(seed=None, options=opt)
+        for mover in self.strewn.movers:
+            self.world.add_mover(mover)
         self._was = self.dyn.position
         self._lead(first=True)
         self.readings = self.sensors.read(self.dyn, self.world, self.waypoint, self.dt, rng)
         self._prev_distance = self.distance_to_waypoint()
         return self._observation(self.readings), self._info({})
+
+    def step(self, action):
+        if self.world.movers:
+            self.world.move((self.steps + 1) * self.dt)
+        return super().step(action)
 
     # ------------------------------------------------------------------ nothing of the other lessons' practice here
     def set_turning_practice(self, on: bool = True, share: float = 1.0) -> None:

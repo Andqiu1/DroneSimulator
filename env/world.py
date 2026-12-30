@@ -8,11 +8,33 @@ game's big room is 16 x 12 x 5 (``World(size)``). The floor is z = 0.
 from __future__ import annotations
 
 import math
+from dataclasses import dataclass
 
 import numpy as np
 
 # What a ray hit. The camera turns these into colours.
 NOTHING, OBSTACLE, WALL, FLOOR, TARGET = -1, 0, 1, 2, 3
+PLAIN = "box"  # what a box is made of when nobody says (env/palette.py: MATERIALS)
+
+
+@dataclass(frozen=True)
+class Mover:
+    """A box that slides to and fro, for ever, along one of the room's axes."""
+
+    box: tuple  # (xmin, ymin, zmin, xmax, ymax, zmax, look): where it is half-way along its slide, and what it is made of
+    axis: int  # 0: east and west, 1: north and south, 2: up and down
+    reach: float  # m: how far it goes from the middle of its slide, each way
+    period: float  # s: there and back
+    phase: float = 0.0  # where in that it begins (0 to 1)
+
+    def at(self, t: float) -> tuple[float, ...]:
+        """Where it is at this moment (six numbers)."""
+        off = self.reach * math.sin(2.0 * math.pi * (t / self.period + self.phase))
+        return tuple(float(v) + (off if k % 3 == self.axis else 0.0) for k, v in enumerate(self.box[:6]))
+
+    def swept(self) -> tuple[float, ...]:
+        """All the space it ever passes through, as one box."""
+        return tuple(float(v) + (0.0 if k % 3 != self.axis else -self.reach if k < 3 else self.reach) for k, v in enumerate(self.box[:6]))
 
 
 class World:
@@ -21,13 +43,44 @@ class World:
         self.width, self.depth, self.height = size
         self._hi = np.array(size, dtype=np.float64)
         self.obstacles = np.zeros((0, 6), dtype=np.float64)  # rows: xmin, ymin, zmin, xmax, ymax, zmax
+        self._looks: list[str] = []  # what each box is made of: only the pictures ask (see `looks`)
+        self.movers: list[tuple[int, Mover]] = []  # the boxes that move: which row of `obstacles` each is
+        self.scene = ""  # the kind of place it is, which decides the colours of the room itself (env/palette.py: SCENES)
 
     # ------------------------------------------------------------------ building
     def clear(self) -> None:
         self.obstacles = np.zeros((0, 6), dtype=np.float64)
+        self._looks = []
+        self.movers = []
 
-    def add_obstacle(self, xmin, ymin, zmin, xmax, ymax, zmax) -> None:
+    def add_obstacle(self, xmin, ymin, zmin, xmax, ymax, zmax, look: str = PLAIN) -> None:
+        """One more box. ``look`` is what it is made of ("brick", "leaves"): the pictures' business and nothing else's."""
+        self._looks = self.looks + [look]
         self.obstacles = np.vstack([self.obstacles, [xmin, ymin, zmin, xmax, ymax, zmax]])
+
+    def add_mover(self, mover: Mover) -> None:
+        """One more box, that moves. It is where it is at time 0 until `move` is called."""
+        self.add_obstacle(*mover.at(0.0), *mover.box[6:])
+        self.movers.append((len(self.obstacles) - 1, mover))
+
+    def move(self, t: float) -> None:
+        """Put every box that moves where it is at time ``t`` (s).
+
+        The array of boxes stays the same one and only the numbers in it change. (Whoever draws the room takes a new
+        array to mean a new room, and starts afresh.)
+        """
+        for row, mover in self.movers:
+            self.obstacles[row] = mover.at(t)
+
+    @property
+    def looks(self) -> list[str]:
+        """What each box is made of, in the order of ``obstacles``."""
+        count = len(self.obstacles)
+        return (self._looks + [PLAIN] * (count - len(self._looks)))[:count]
+
+    def boxes(self) -> list[tuple]:
+        """Every box as ``(xmin, ymin, zmin, xmax, ymax, zmax, look)``: what ``add_obstacle`` takes, to build the same room again."""
+        return [(*box, look) for box, look in zip(self.obstacles.tolist(), self.looks)]
 
     def randomize(
         self,

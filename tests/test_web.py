@@ -22,6 +22,7 @@ from env import palette, terrain
 from game import AWARE, CRASHED, EASY, FLYING, GAME_OVER, KNOWS_NOTES, LANDED, OWN_MAP, SENSORS, SPORT, TOLD_FOR, Controls, Game  # fmt: skip
 import play_manual
 from play_manual import App
+from race_game import RaceGame
 import web_game
 from web_game import WebGame
 
@@ -38,6 +39,7 @@ KEYS = {
     "Digit1": pygame.K_1, "Digit2": pygame.K_2, "Digit3": pygame.K_3, "KeyV": pygame.K_v, "KeyB": pygame.K_b, "KeyR": pygame.K_r,
     "KeyN": pygame.K_n, "KeyK": pygame.K_k, "KeyF": pygame.K_f, "KeyI": pygame.K_i, "KeyP": pygame.K_p,
     "KeyC": pygame.K_c, "KeyX": pygame.K_x, "KeyH": pygame.K_h, "KeyT": pygame.K_t,
+    "KeyG": pygame.K_g, "KeyJ": pygame.K_j, "KeyO": pygame.K_o,
     "BracketLeft": pygame.K_LEFTBRACKET, "BracketRight": pygame.K_RIGHTBRACKET,
 }  # fmt: skip
 
@@ -374,6 +376,36 @@ def test_the_keys_do_on_the_page_what_they_do_in_the_window():
     assert json.loads(page.frame(1))["orbit"] == 1
     page.let_go()  # the page lost the keyboard: no key-up will come
     assert not page.held and json.loads(page.frame(1))["orbit"] == 0
+
+
+def test_the_keys_for_places_missions_and_obstacles_do_the_same_in_the_window_and_on_the_page():
+    def alike(app, page):
+        """One frame of each, and then: is it the same game, in the same room, with the same thing to do?"""
+        app.frame(1)
+        state, a, b = json.loads(page.frame(1)), app.game, page.game
+        assert a.env.world.boxes() == b.env.world.boxes() and a.env.world.scene == b.env.world.scene
+        assert a.course == b.course and a.pad == b.pad and a.aim == b.aim and a.gates_drawn == b.gates_drawn
+        assert a.course_note in state["hud"] and (not a.mission_note or a.mission_note in state["hud"])
+
+    app, page = window(11), WebGame(seed=11)
+    places, missions = [], []
+    for code, said in ("KeyG", places), ("KeyJ", missions), ("KeyG", places), ("KeyJ", missions), ("KeyO", []):
+        trail = page.trail
+        press(app, page, code)
+        press(app, page, code, False)
+        alike(app, page)
+        assert page.trail == trail + (code != "KeyO")  # (a delivery game has no track to clear)
+        said.append((app.game.place, page.game.place) if code == "KeyG" else (app.game.mission, page.game.mission))
+    assert places == [("forest", "forest"), ("canyon", "canyon")] and missions == [("courier", "courier"), ("rings", "rings")]
+    app.close()
+
+    app, page = App(RaceGame(seed=3, obstacles=True), window=False), WebGame(seed=3, race=True)
+    for code, there in ("KeyO", False), ("KeyG", False), ("KeyJ", False), ("KeyO", True):
+        press(app, page, code)
+        press(app, page, code, False)
+        alike(app, page)
+        assert app.game.with_obstacles == page.game.with_obstacles == there
+    app.close()
 
 
 def test_a_flight_key_takes_the_controls_back_and_a_demonstration_cannot_be_interrupted():

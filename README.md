@@ -44,8 +44,15 @@ room it has been told nothing about, using only its camera.
 - **FPV flying.** Key `3` flies it the way a racing drone is flown: the keys
   roll and pitch it at up to 400° a second, nothing levels it, and nothing
   stops it going right over. See [FPV](#fpv-flown-like-a-racing-drone).
+- **Missions.** Carry fragile parcels, chase rings against the clock,
+  photograph marked walls, or find somebody who is lost by the strength of
+  their radio. See [Missions](#missions).
+- **Places.** A forest, a canyon, a town, a warehouse, ruins and floating
+  islands, each different for every seed. See
+  [Courses from a seed](#courses-from-a-seed).
 - **A race.** Seven to ten gates round the room, three laps against the
-  clock, flown by you or by a racing pilot. See [The race](#the-race).
+  clock, flown by you or by a racing pilot, with pillars, walls, tunnels and
+  things that move in between. See [The race](#the-race).
 - **A faster mode.** `T`, in either game: a held key flies twice as fast,
   the autopilot hurries along the straight parts of its path, and the
   racing pilot flies its line as fast as its battery lets it. See
@@ -196,6 +203,9 @@ moves on to the next one.
 | `P` | Show or hide the planned path to the pad (the yellow line) |
 | `R` | Put the drone back on its pad, with the battery as it is. After a crash: bring out the next drone, with a full one |
 | `N` | New game on the next course |
+| `G` | The next place: the same course number as a forest, a canyon, a town, a warehouse, ruins, islands, and back to what it was |
+| `J` | The next mission: delivery, courier, rings, inspect, rescue, campaign (see [Missions](#missions)) |
+| `O` | In a race: the obstacles between the gates, on and off |
 | `K` | Knock the drone: a shove and a spin |
 | `C` | Show what the camera can see |
 | `X` | The camera picture on the panel: sharp, or the drone's own 32 x 32 pixels |
@@ -253,13 +263,64 @@ screen says so, the column of light stands on the roof, and landing on the
 floor underneath does not count: you are told how far above you the pad is.
 
 **The room** is 80 m long, 60 m wide and 20 m high, and the pads turn up all
-over it. Its courses are the same ten kinds as ever, built four times larger
-than life: a doorway that was 1.5 m wide is 6 m wide here, so there is
-room to fly fast. The drone is the size it always was. `--room big` plays in
+over it. Its courses are built four times larger than life: a doorway that
+was 1.5 m wide is 6 m wide here, so there is room to fly fast. The drone is
+the size it always was. `--room big` plays in
 the 16 x 12 x 5 m room the game used to have, and `--room small` in the
 8 x 6 x 4 m practice room: the one the network was trained in, and the one
 most of the measurements further down this page were made in (those made in
 the big room say so).
+
+### Missions
+
+The game as it starts is **delivery**: land on the green pad, and the next one
+lights up. `J` goes on to something longer. (`--mission rescue` starts with
+one, and so does `play/?mission=rescue` in the browser.) A mission is a list
+of steps; the line at the top left says which one you are on and what to do.
+
+| Mission | What there is to do |
+| --- | --- |
+| `courier` | Land on the blue pad to pick up a parcel (two, then three, on later levels) and set each one down on its green pad. One parcel weighs a fifth of what the drone does, three weigh nearly a third, and you can see them hanging under it: it has to push harder, and it climbs and stops worse. And they are fragile: land faster than 1.2 m/s and what is on board is broken |
+| `rings` | Fly through a chain of lit rings in order, then land. More rings on every level |
+| `inspect` | Photograph the lit squares on the sides of things: come within reach of one with nothing in between, point the nose at it, and hold still for a second and a half. Then land |
+| `rescue` | Somebody is lost. Their radio says neither where they are nor which way, only how strong the signal is, and it gets stronger as you get nearer. Find them, land beside them, and bring them home |
+| `campaign` | All four, one after another, and harder each time round |
+
+Finishing one pays 100 points times its level, and up to 150 more for being
+quick, and starts the next, one level up. The battery still runs down, and
+the yellow pad still fills it. What a course asks for comes from its number,
+as the course does: `--seed 7 --mission campaign` is the same campaign for
+everybody.
+
+**The autopilot flies them all**, by the same rules as you. Where a step is
+in the air it flies there, turns its nose to a mark and waits for the picture;
+with parcels on board its flight controller is told what the drone now weighs.
+For somebody lost it does what you would do. It is told nothing but the
+strength of the signal, even in its "fully aware" mode (`game.py` does not
+let it look). It notes how strong the signal was in each place it has been,
+works out which spots in the room would fit all of that
+(`missions.Searcher`), flies to the likeliest, and thinks again as it hears
+more.
+
+It does them on its own map, and with its sensors only, as well: with no map
+it still finds a lost radio, because all that takes is remembering how far it
+has flown.
+
+How that goes, over 192 flights in the six places (each of the four missions,
+on two courses of each place; from 45 to 80 s a flight). Every flight finished at
+least one mission, and no drone was lost and no parcel broken in any of them:
+
+| What the autopilot knows | Room | Flights | Missions finished | The first one took: courier | rings | inspect | rescue |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| everything | huge, 60 s | 48 | 53 | 26 s | 34 s | 34 s | 31 s |
+| everything | big, 60 s | 48 | 110 | 14 s | 21 s | 20 s | 18 s |
+| everything | small, 45 s | 48 | 117 | 11 s | 16 s | 14 s | 12 s |
+| its own map | big, 80 s | 24 | 60 | 18 s | 27 s | 24 s | 20 s |
+| its sensors only | big, 80 s | 24 | 42 | 21 s | 34 s | 31 s | 24 s |
+
+(The last two were flown in the forest, the town and the ruins.) A campaign of
+four minutes gets through nine or ten missions in the big room and five or six
+in the huge one.
 
 ### The faster mode
 
@@ -483,6 +544,8 @@ screen keeps your best lap and your best race on this course.
 - Hit a gate's frame or a wall, or come down hard, and that drone is done:
   `R` starts the race again. There are no lives to lose and the game never
   ends.
+- **Things stand in the way** between the gates (see below). `O` takes them
+  away and brings them back, and so does `--clear-track` from the start.
 - `N` is the next course (courses are numbered, like the delivery game's:
   `--seed 7`). `--laps 5` for a longer race.
 - The battery runs down as a real one does, so it lasts the race.
@@ -510,6 +573,39 @@ racing lessons can be given the key as well. It gets round, in its own
 time: it was never told how fast to fly. (`T` does nothing to a network:
 lesson 10's hurries whether it is asked to or not, and the others never
 learned to.)
+
+**The obstacles** stand on the straightest way from one gate to the next,
+where they are most in the way. The course number says which and where:
+
+| | |
+| --- | --- |
+| Pylon | a pillar: left or right of it |
+| Slalom | two of them, one after the other: left of one and right of the next |
+| Hurdle | a wall across the way: over it |
+| Curtain | a slab hanging from the ceiling: under it |
+| Window | a wall with a hole in it, not quite where you would like it: through it |
+| Tunnel | a long square tube: through it, and straight |
+| Sweeper | a block that slides from side to side across the way: over or under it |
+| Piston | a tall block going up and down: round it |
+
+The last two really move: the drone's camera sees them where they are, and
+being hit by one is a crash like any other. A course has six or so (over
+courses 0 to 119, two at the least and eight at the most), and none stands
+within 5 m of a gate or before the first one. An obstacle is only put up if there is a way past it that the racing
+pilot can fly (`env/hurdles.py`): the racing line is drawn round it, and has
+to stay 2 m clear of everything, and of everywhere a moving one ever gets to.
+So the racing pilot itself had to learn nothing new. It follows its line, and
+the line knows.
+
+Courses 0 to 49 were raced with obstacles both ways, a hundred races: the
+racing pilot finished every one and hit nothing. It takes about 53 s over a race,
+and about 45 s in a hurry. The nearest it came to anything, a gate's frame
+included, was 90 cm, and 44 cm in a hurry. Lesson 10's network
+(`--network`), which never saw an obstacle in its lessons, was tried on
+courses 0 to 11 and finished all twelve, in 45 s on average, no nearer than
+84 cm to anything: it chases the same point along the same line.
+
+![A race with obstacles](docs/game_race.png)
 
 **The racing line** is a smooth closed curve through the middle of every
 gate, straight through each one, and a speed for every metre of it: as fast
@@ -814,12 +910,13 @@ the fully aware autopilot makes 10.
 
 Options: `--view first`, `--mode sport` or `--mode fpv`, `--mouse 0.3` (mouse sensitivity: degrees of turn per pixel, 0 for a mouse that does not steer),
 `--seed 7` (start on course 7), `--terrain hills` (what the courses are made
-of: any of the ten kinds listed under [Courses from a seed](#courses-from-a-seed),
-or `any`, the default), `--room big` or `--room small` (the two smaller rooms), `--obstacles 8` (how much to build, from 0, an empty room, to 40), `--drones 5`,
+of: any of the kinds and places listed under [Courses from a seed](#courses-from-a-seed),
+or `any`, the default: one of the first ten), `--mission courier` (see
+[Missions](#missions)), `--room big` or `--room small` (the two smaller rooms), `--obstacles 8` (how much to build, from 0, an empty room, to 40), `--drones 5`,
 `--drain 3` (how many times faster than a real battery the game's runs down:
 left out, 3 in the huge room, which is five minutes of flying, and 6 in the
-other two; 1 for a real one), `--no-noise` (perfect sensors), `--race` and
-`--laps 5` (see [The race](#the-race)),
+other two; 1 for a real one), `--no-noise` (perfect sensors), `--race`,
+`--laps 5` and `--clear-track` (see [The race](#the-race)),
 `--demo` (the autopilot flies from the start), `--faster` (starts in
 [the faster mode](#the-faster-mode)), `--knows map` or
 `--knows sensors` (the autopilot starts out on its own map, or kept to its
@@ -869,10 +966,11 @@ mode. The address chooses the game:
 | `play/` | a new course every time, you fly |
 | `play/?demo=1` | the autopilot flies, and cannot be interrupted. If it loses a drone it brings out the next by itself a few seconds later, and after the last one it starts the next course |
 | `play/?seed=7` | course 7 |
-| `play/?race=1` | [the race](#the-race): gates, three laps, a clock. `&laps=5` for five, `&demo=1` to watch the racing pilot |
+| `play/?mission=rescue` | one of the [missions](#missions): `courier`, `rings`, `inspect`, `rescue` or `campaign`. With `&demo=1` the autopilot does it |
+| `play/?race=1` | [the race](#the-race): gates, obstacles, three laps, a clock. `&laps=5` for five, `&clear=1` for a track with no obstacles, `&demo=1` to watch the racing pilot |
 | `play/?faster=1` | starts in [the faster mode](#the-faster-mode) (the `T` key), in either game: `play/?demo=1&faster=1` watches the autopilot in a hurry, `play/?race=1&demo=1&faster=1` the racing pilot |
 | `play/?room=big` or `small` | the 16 x 12 m room the game used to have, or the 8 x 6 m practice room |
-| `play/?terrain=city` | one kind of course (the names are under [Courses from a seed](#courses-from-a-seed)) |
+| `play/?terrain=forest` | one kind of course, or one of the places (the names are under [Courses from a seed](#courses-from-a-seed)) |
 | `play/?knows=map` or `sensors` | what the autopilot starts out knowing (`I` changes it) |
 | `play/?view=first` or `room` | the view to start in |
 | `play/?mode=sport` or `fpv` | sport mode, or [FPV](#fpv-flown-like-a-racing-drone) |
@@ -944,7 +1042,24 @@ two pilots fairly.
 | `gates` | gates and windows to fly through, beams to go over, under or between, tunnels |
 | `cave` | spikes and curtains hanging from the ceiling, columns, floating slabs |
 | `everything` | a wall or two, some hills, and as many of the pieces above as there is room for (about three in the small room, about nine in the big one) |
-| `any` | one of them, picked by the seed |
+| `any` | one of these ten, picked by the seed |
+
+Those are mixtures of loose pieces. A **place** is one whole scene, with
+colours, a floor and a sky of its own (`G` in the game goes round them):
+
+| Place | What it is |
+| --- | --- |
+| `forest` | broad trees and pines, boulders, stumps, a fallen trunk or two: fly between the trunks, or over the tops |
+| `canyon` | a winding gorge between cliffs of layered rock that step back as they rise, with arches across it |
+| `downtown` | streets in a grid, towers of glass, brick and concrete, bridges between them, a square with a tree |
+| `warehouse` | aisles between racks with crates on their shelves, stacks on the floor, and a load hanging from a crane |
+| `ruins` | rows of columns with beams across the ones that still stand, broken walls with an archway in them, square towers with battlements, an altar |
+| `islands` | islands of rock hanging in the air with grass and trees on top, and stepping stones between them |
+
+![The six places](docs/game_places.png)
+
+A place is picked by name only, never by `any`, so every course that had a
+number before is still exactly what it was.
 
 Everything is built from boxes, because boxes are what the rest of the
 simulator understands (collisions, the camera, the pictures). The later kinds
@@ -959,12 +1074,16 @@ from the pad before.
 
 The first five kinds are the ones the network practised on, and they build
 exactly what they always built. So `any` means "one of the first five" for
-training and for `evaluate.py`; the game offers all ten. A bigger room gets
-more of everything, in proportion to its floor.
+training and for `evaluate.py`; the game's `any` picks from all ten. A bigger
+room gets more of everything, in proportion to its floor.
+
+What a box is made of (rock, glass, leaves, crates) is only paint: a colour
+for the pictures you see, kept beside the boxes in `World.looks`. The
+physics, the sensors and the planner know nothing of it.
 
 Where seeds are used:
 
-- the game: `play_manual.py --seed 7 --terrain city`
+- the game: `play_manual.py --seed 7 --terrain canyon`
 - missions: `evaluate.py --pid --mission --seed 7 --terrain walls`
 - training: `train.py --terrain any` (a new course every episode)
 - your own code: `EnvConfig(terrain="walls", terrain_seed=7)` flies that one
@@ -1183,14 +1302,15 @@ env/
   dynamics.py      3D rigid-body physics: motors, thrust, drag, battery, landing legs
   rotations.py     quaternion helpers (how the drone's attitude is stored)
   wind.py          steady wind + gusts
-  world.py         the room, obstacles, collisions, ray casting
-  terrain.py       seeded obstacle courses: pillars, walls, hills
+  world.py         the room, obstacles (also ones that move), collisions, ray casting
+  terrain.py       seeded obstacle courses: pillars, walls, hills; and places: forest, canyon, downtown ...
   pathfinder.py    the map of blocked and free cells, and the A* search
   perception_mapper.py   builds that map from the camera's pictures
   camera.py        the 32x32 depth camera
   sensors.py       gyro, accelerometer, AHRS, optical flow, rangefinders, battery monitor
   drone_env.py     the Gymnasium environment: observations, reward, episode end
   race.py          the race: gates, a course of them from a seed, the racing line, the rules, the guide
+  hurdles.py       what stands and moves between the gates of a race, and the way past it
   race_env.py      the race as a Gymnasium environment: for the game, and for the network to practise in
   factory.py       how the network's outputs become throttles
   model.py         reads the drone's 3D model file, and works out which face is in front of which
@@ -1210,6 +1330,7 @@ assets/
   quadcopter.obj   the drone's 3D model: what you see flying (a Wavefront OBJ file) ...
   quadcopter.mtl   ... and its materials: colours, shine, glow, see-through
 game.py            the game's rules: pads, score, battery, crashes, and the autopilot (no window)
+missions.py        the missions: courier, rings, inspect, rescue; and how the autopilot finds a lost radio
 race_game.py       the race's rules: gates, laps, the clock, and the racing pilot at the F key (no window)
 play_manual.py     fly it yourself: the game's window, keys and mouse
 web_game.py        the same game for a web page: keys in, what to draw out
@@ -3303,7 +3424,7 @@ explores (the mapper and the planner run too). Training draws nothing at all.
 
 ## Tests
 
-`pytest` runs 1506 checks (about thirty-five minutes on a laptop with nothing
+`pytest` runs 1659 checks (roughly forty minutes on a laptop with nothing
 else to do). Some of what they pin down:
 
 - Free fall matches the textbook; a tumbling drone conserves angular momentum.
@@ -3886,6 +4007,51 @@ Turning back (`tests/test_turning_back.py`):
 - It stops first in the two smaller rooms as well, and on its own map, where
   it goes by its own instruments to know that it has.
 
+Places (`tests/test_places.py`):
+
+- The six places are never picked by `any`, for the game or for training, and
+  every older kind of course is box for box what it was.
+- In all three rooms every place is made of real boxes, inside the room, with
+  a way from the start to the pad for the planner, and is the same for the
+  same seed. A small room is not an empty one.
+- Each has its own materials, floor and light, in the window and on the page,
+  and keeps them when the drone is replaced after a crash.
+- `G` goes round all of them on the same course number and back to the very
+  same room it began with.
+- Nothing hangs over the start. (An island half a metre above it shut the
+  drone in on one course: the autopilot saw no way out and never took off.)
+- The autopilot delivers in each of them and loses no drone.
+
+Missions (`tests/test_missions.py`):
+
+- A course has the same missions for everybody, and they get harder. A
+  campaign does all four in turn.
+- A parcel makes the drone heavier, for the physics and for the flight
+  controller, and breaks when it is set down faster than 1.2 m/s.
+- A ring counts when it is flown through, not past. A photograph takes
+  standing still, near enough, facing the mark, with nothing in between.
+- Nothing on the screen gives away where a lost beacon is: no marker, no
+  path, no pad. It is not found through a wall except from right beside it.
+- The search finds it from its strength alone, and also when it does not know
+  where in the room it is.
+- The autopilot finishes each sort of mission: knowing everything, on its own
+  map, and with its sensors only.
+- The battery comes before the mission, and a crash costs a drone and not the
+  mission.
+
+Obstacles on the race track (`tests/test_hurdles.py`):
+
+- On 24 courses the racing line keeps 2 m from everything, and from
+  everywhere a moving obstacle ever gets to.
+- A line that is led round nothing is, number for number, the line it always
+  was, and the simulator the network trains in has no obstacles unless it is
+  asked for them.
+- A moving obstacle stays inside the space it says it sweeps, goes by the
+  clock, and starts again with the race. Flying into one ends the race.
+- The racing pilot gets round three courses with obstacles, in a hurry or not.
+- `O` takes them away and puts the same ones back. The window, the drone's
+  camera and the page all show the moving ones where they are.
+
 Paths that slope (`tests/test_slopes.py`):
 
 - Up or down a slope of one in five or two in five, from a hover or already
@@ -4018,7 +4184,10 @@ What could come next (there is no fixed schedule):
    That would need a line, a teacher and a reward of its own. And the
    faster racer is a little worse in wind than the one before it (item 3),
    which a lesson that races in wind might put right.
-9. **Moving obstacles**, and a mapper that can forget.
+9. **Moving things in the delivery game**, and a mapper that can forget. In a
+   race two kinds of obstacle move, and the racing pilot knows beforehand
+   everywhere they ever get to. An autopilot that draws its own map does
+   not: a box that has moved on would stay on its map for good.
 10. **An explorer that can look up.** Starting at the bottom of a hollow about
    a metre across, the exploring drone gives up, because its camera cannot
    see the air above it (5 of 1,200 courses of hills). The rangefinder on its

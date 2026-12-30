@@ -223,11 +223,19 @@ def test_the_address_can_ask_for_a_race_and_for_fpv(tmp_path):
         "?mode=fpv": dict(mode="fpv"),
         "?mode=FPV&seed=7": dict(mode="fpv", seed=7),
         "?laps=5": dict(laps=5),  # (the game itself says that laps are for a race)
+        "?race=1&clear=1": dict(race=True, clear=True),
+        "?race=1&Clear&demo=1": dict(race=True, clear=True, demo=True),
+        "?race=1&clear=no": dict(race=True),
+        "?clear=1": dict(clear=True),  # (and that a clear track is)
+        "?mission=Rescue&demo=1": dict(mission="rescue", demo=True),
+        "?terrain=Forest&mission=campaign&seed=3": dict(terrain_kind="forest", mission="campaign", seed=3),
+        "?race=1&mission=rings": dict(race=True, mission="rings"),  # (and that there are no missions in a race)
+        "?mission=picnic": dict(mission="picnic"),  # (and what missions there are)
     }
     bad = {
         "?race=maybe": "race", "?race=2": "race", "?race=1&laps=0": "laps", "?race=1&laps=100": "laps",
         "?race=1&laps=two": "laps", "?race=1&laps=": "laps", "?race=1&laps=-3": "laps", "?race=1&laps=2.5": "laps",
-        "?race=1&faster=very": "faster", "?faster=2": "faster",
+        "?race=1&faster=very": "faster", "?faster=2": "faster", "?race=1&clear=perhaps": "clear",
     }  # fmt: skip
     told = run_page(tmp_path, {"addresses": [*good, *bad], "asks": []})
     answers = dict(zip([*good, *bad], told["addresses"]))
@@ -249,6 +257,15 @@ def test_the_address_can_ask_for_a_race_and_for_fpv(tmp_path):
     delivering = WebGame(**answers["?demo=1&faster=yes&seed=7"]["options"])
     assert not delivering.race and delivering.game.faster and delivering.auto
     assert WebGame(**answers["?faster=1"]["options"]).game.faster and not WebGame(seed=7).game.faster
+    assert not WebGame(**answers["?race=1&Clear&demo=1"]["options"]).game.with_obstacles
+    assert WebGame(**answers["?race=1&clear=no"]["options"]).game.with_obstacles  # (they are there unless told otherwise)
+    lost = WebGame(**answers["?mission=Rescue&demo=1"]["options"])
+    assert lost.game.mission == "rescue" and json.loads(lost.frame(1))["signal"] is not None
+    woods = WebGame(**answers["?terrain=Forest&mission=campaign&seed=3"]["options"])
+    assert woods.game.mission == "campaign" and woods.game.place == "forest"
+    for address, words in {"?clear=1": "clear is for a race", "?race=1&mission=rings": "mission", "?mission=picnic": "mission"}.items():
+        with pytest.raises(ValueError, match=words):
+            WebGame(**answers[address]["options"])
 
 
 # ---------------------------------------------------------------- the page's clock

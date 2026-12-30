@@ -25,6 +25,7 @@ const SOURCES = [
   "web_game.py",
   "game.py",
   "race_game.py",
+  "missions.py",
   "controllers/__init__.py",
   "controllers/flight_controller.py",
   "controllers/navigator.py",
@@ -35,6 +36,7 @@ const SOURCES = [
   "env/camera.py",
   "env/drone_env.py",
   "env/dynamics.py",
+  "env/hurdles.py",
   "env/palette.py",
   "env/pathfinder.py",
   "env/perception_mapper.py",
@@ -200,7 +202,9 @@ insetCamera.layers.set(2);
 const drone = new THREE.Group(); // at the drone's centre of mass, turned as the drone is turned
 const rotors = []; // {still, blur, pivot, shaft, radius}
 let roomGroup = null, padGroup = null, walls = [];
+let movers = []; // the boxes that move: [which box of the room, its solid, its shadow on the floor]
 let shadows = [], dropLine = null, beacon = null, pathLine = null, trailLine = null, frustum = null, corners = [];
+const parcels = []; // what is slung under the drone
 let gateGroup = null, arrows = []; // a race's lit gates, and the arrowheads sliding through them
 let lineMaterials = [];
 let padsKey = "", pathKey = "", gatesKey = "", trailId = -1;
@@ -220,6 +224,16 @@ function dispose(group) {
     for (const material of [].concat(thing.material || [])) material.dispose();
   });
   group.removeFromParent();
+}
+
+/** The same colour at every corner of each thing in a list, for a geometry whose things are not all one colour. */
+function painted(geometry, shades, corners) {
+  const values = new Float32Array(3 * corners * shades.length);
+  shades.forEach((shade, i) => {
+    for (let k = 0; k < corners; k++) shade.toArray(values, 3 * (i * corners + k));
+  });
+  geometry.setAttribute("color", new THREE.BufferAttribute(values, 3));
+  return geometry;
 }
 
 function quads(list) {
@@ -315,6 +329,16 @@ function buildScene(model) {
     }
     rotors.push({ still, blur, pivot, shaft: shaft.clone().sub(centre), radius });
   }
+  // The parcels a mission puts on board, slung under the body: as many are shown as there are.
+  const [long, wide, top, low] = C.PARCEL;
+  for (let k = 0; k < 3; k++) {
+    const parcel = new THREE.Mesh(new THREE.BoxGeometry(long, wide, top - low), new THREE.MeshLambertMaterial({ color: colour(setup.crate) }));
+    parcel.add(new THREE.LineSegments(new THREE.EdgesGeometry(parcel.geometry), new THREE.LineBasicMaterial({ color: colour([90, 62, 34]) })));
+    parcel.position.z = (top + low) / 2;
+    parcel.visible = false;
+    parcels.push(parcel);
+    drone.add(parcel);
+  }
   drone.traverse((thing) => { thing.layers.set(1); thing.layers.enable(2); });
   scene.add(drone);
 
@@ -345,7 +369,7 @@ function buildScene(model) {
   frustum.visible = false;
   scene.add(frustum);
 
-  // The beacon over the green pad: a column of light with rings sliding down it.
+  // The beacon over the pad to land on: a column of light with rings sliding down it.
   beacon = new THREE.Group();
   const column = flat(new THREE.CylinderGeometry(0.008, 0.008, 1, 6), colour([40, 150, 70]));
   column.rotation.x = Math.PI / 2; // (a cylinder is made standing along y: stand it along z)
@@ -359,6 +383,7 @@ function buildRoom() {
   roomGroup = new THREE.Group();
   walls = [];
   const [w, d, h] = room.size;
+  const S = room.scene; // the room's own colours go with the kind of place it is
   const lift = 0.004;
 
   // The floor and the ceiling, each with a one-metre grid; the four walls. Each is only shown to a viewer on
@@ -376,8 +401,8 @@ function buildRoom() {
     for (let y = 0; y <= Math.floor(d); y++) lines.push([[0, y, z], [w, y, z]]);
     return lines;
   };
-  surface([[0, 0, 0], [w, 0, 0], [w, d, 0], [0, d, 0]], C.FLOOR, grid(0.002), C.GRID, (eye) => eye.z > 0);
-  surface([[0, 0, h], [0, d, h], [w, d, h], [w, 0, h]], C.CEILING, grid(h - 0.002), C.GRID, (eye) => eye.z < h);
+  surface([[0, 0, 0], [w, 0, 0], [w, d, 0], [0, d, 0]], S.FLOOR, grid(0.002), S.GRID, (eye) => eye.z > 0);
+  surface([[0, 0, h], [0, d, h], [w, d, h], [w, 0, h]], S.CEILING, grid(h - 0.002), S.GRID, (eye) => eye.z < h);
   const wall = (a, b, inward, shade, seen) => {
     const length = Math.hypot(b[0] - a[0], b[1] - a[1]);
     const at = (t, z) => [a[0] + (b[0] - a[0]) * t + inward[0] * lift, a[1] + (b[1] - a[1]) * t + inward[1] * lift, z];
@@ -387,21 +412,34 @@ function buildRoom() {
     const group = new THREE.Group();
     const face = flat(quads([[[a[0], a[1], 0], [b[0], b[1], 0], [b[0], b[1], h], [a[0], a[1], h]]]), colour(shade));
     face.material.side = THREE.DoubleSide;
-    group.add(face, segments(lines, colour(C.WALL_GRID)), segments([[at(0, lift), at(1, lift)]], colour(C.EDGE)));
+    group.add(face, segments(lines, colour(S.WALL_GRID)), segments([[at(0, lift), at(1, lift)]], colour(C.EDGE)));
     roomGroup.add(group);
     walls.push({ group, seen });
   };
-  wall([0, 0], [w, 0], [0, 1], C.WALL_NS, (eye) => eye.y > 0);
-  wall([0, d], [w, d], [0, -1], C.WALL_NS, (eye) => eye.y < d);
-  wall([0, 0], [0, d], [1, 0], C.WALL_EW, (eye) => eye.x > 0);
-  wall([w, 0], [w, d], [-1, 0], C.WALL_EW, (eye) => eye.x < w);
+  wall([0, 0], [w, 0], [0, 1], S.WALL_NS, (eye) => eye.y > 0);
+  wall([0, d], [w, d], [0, -1], S.WALL_NS, (eye) => eye.y < d);
+  wall([0, 0], [0, d], [1, 0], S.WALL_EW, (eye) => eye.x > 0);
+  wall([w, 0], [w, d], [-1, 0], S.WALL_EW, (eye) => eye.x < w);
   const frame = [[[0, 0, h], [w, 0, h]], [[w, 0, h], [w, d, h]], [[w, d, h], [0, d, h]], [[0, d, h], [0, 0, h]]];
   for (const [x, y] of [[0, 0], [w, 0], [w, d], [0, d]]) frame.push([[x, y, 0], [x, y, h]]);
   roomGroup.add(segments(frame, colour(C.EDGE)));
 
-  // The boxes: one solid for all of them, lit, with their edges drawn in.
-  const faces = [], edges = [], shade = [];
-  for (const [x0, y0, z0, x1, y1, z1] of room.boxes) {
+  // The boxes: one solid for all of them, lit, each in its own colours, with their edges drawn in.
+  // (One that moves is a solid of its own, made with its low corner at (0, 0, 0): moveBoxes puts it where it is.)
+  let faces = [], edges = [], shade = [], faceShades = [], edgeShades = [];
+  const solid = (into) => {
+    if (!faces.length) return;
+    into.add(new THREE.Mesh(painted(quads(faces), faceShades, 6), new THREE.MeshLambertMaterial({ vertexColors: true })));
+    const lines = segments(edges, 0xffffff);
+    painted(lines.geometry, edgeShades, 2);
+    lines.material.vertexColors = true;
+    into.add(lines);
+    faces = [], edges = [], faceShades = [], edgeShades = [];
+  };
+  const add = (i, x0, y0, z0, x1, y1, z1) => {
+    const sides = room.paints[i].slice(0, 3), top = room.paints[i].slice(3);
+    faceShades.push(...Array(5).fill(colour(sides)), colour(top)); // (in the order of the faces below: the top is the last)
+    edgeShades.push(...Array(12).fill(colour(sides, 0.42)));
     faces.push(
       [[x0, y0, z0], [x0, y0, z1], [x0, y1, z1], [x0, y1, z0]], [[x1, y0, z0], [x1, y1, z0], [x1, y1, z1], [x1, y0, z1]],
       [[x0, y0, z0], [x1, y0, z0], [x1, y0, z1], [x0, y0, z1]], [[x0, y1, z0], [x0, y1, z1], [x1, y1, z1], [x1, y1, z0]],
@@ -411,20 +449,40 @@ function buildRoom() {
       edges.push([[x0, y0, z], [x1, y0, z]], [[x1, y0, z], [x1, y1, z]], [[x1, y1, z], [x0, y1, z]], [[x0, y1, z], [x0, y0, z]]);
     }
     for (const [x, y] of [[x0, y0], [x1, y0], [x1, y1], [x0, y1]]) edges.push([[x, y, z0], [x, y, z1]]);
+  };
+  const moving = new Set(room.movers);
+  for (const [i, [x0, y0, z0, x1, y1, z1]] of room.boxes.entries()) {
+    if (moving.has(i)) continue;
+    add(i, x0, y0, z0, x1, y1, z1);
     // Shadows straight down onto the floor make heights readable (only of what hangs or stands above the floor).
     if (z0 > 0) shade.push([[x0, y0, lift], [x1, y0, lift], [x1, y1, lift], [x0, y1, lift]]);
   }
-  if (faces.length) {
-    roomGroup.add(new THREE.Mesh(quads(faces), new THREE.MeshLambertMaterial({ color: colour(C.OBSTACLE) })));
-    roomGroup.add(segments(edges, colour(C.OBSTACLE, 0.42)));
-  }
+  solid(roomGroup);
+  movers = room.movers.map((i) => {
+    const [x0, y0, z0, x1, y1, z1] = room.boxes[i], block = new THREE.Group(), w = x1 - x0, d = y1 - y0;
+    add(i, 0, 0, 0, w, d, z1 - z0);
+    solid(block);
+    const shadow = flat(quads([[[0, 0, lift], [w, 0, lift], [w, d, lift], [0, d, lift]]]), colour(C.SHADOW));
+    roomGroup.add(block, shadow);
+    return [i, block, shadow];
+  });
   if (shade.length) roomGroup.add(flat(quads(shade), colour(C.SHADOW)));
   scene.add(roomGroup);
 
   // Far things fade a little towards the haze, so that distance can be read.
   const far = Math.hypot(w, d, h);
-  scene.fog = new THREE.Fog(colour(C.HAZE), 2, 2 + (far - 2) / 0.3);
+  scene.fog = new THREE.Fog(colour(S.HAZE), 2, 2 + (far - 2) / 0.3);
   trail.length = 0;
+}
+
+/** Put the boxes that move where they are now (on the map on the panel too, which is drawn from room.boxes). */
+function moveBoxes(state) {
+  state.movers.forEach(([i, x, y, z], k) => {
+    const [, block, shadow] = movers[k], box = room.boxes[i];
+    block.position.set(x, y, z);
+    shadow.position.set(x, y, 0);
+    room.boxes[i] = [x, y, z, x + box[3] - box[0], y + box[4] - box[1], z + box[5] - box[2]];
+  });
 }
 
 function buildPads(state) {
@@ -493,6 +551,10 @@ function place(state) {
   const [x, y, z] = state.position, [qw, qx, qy, qz] = state.quat;
   drone.position.set(x, y, z);
   drone.quaternion.set(qx, qy, qz, qw);
+  parcels.forEach((parcel, k) => {
+    parcel.visible = k < state.parcels;
+    parcel.position.x = (k - 0.5 * (state.parcels - 1)) * (C.PARCEL[0] + 0.012);
+  });
   drone.updateMatrixWorld(true);
 
   // The propellers: one that is spinning is swapped for its blur, which (as under a strobe light) seems to
@@ -519,13 +581,17 @@ function place(state) {
   line.setXYZ(1, x, y, z);
   line.needsUpdate = true;
 
-  // The beacon stands on the green pad, which may be up on a roof. (A race has none: its gates are lit.)
+  // The beacon stands on the pad to land on, which may be up on a roof, and has its colour: green, or blue where a
+  // parcel is waiting. (A race has none: its gates are lit.)
   beacon.visible = Boolean(state.beacon);
   if (state.beacon) {
     const [px, py_, foot] = state.beacon, top = Math.min(2.4, room.size[2] - foot);
     beacon.position.set(px, py_, foot);
     beacon.children[0].position.z = top / 2;
     beacon.children[0].scale.y = top;
+    const under = state.pads.find((pad) => pad[0] === px && pad[1] === py_), shade = under ? under[3] : C.TARGET;
+    beacon.children[0].material.color.copy(colour(shade, 0.6));
+    for (const ring of beacon.children.slice(1)) ring.material.color.copy(colour(shade));
     const slide = (state.time * 0.6) % 0.8;
     for (let k = 0; k < 3; k++) {
       const ring = beacon.children[k + 1], height = top - slide - 0.8 * k;
@@ -737,7 +803,7 @@ function drawVisor(state) {
     words(hud, fmt(heading, 0, 3, false, true), cx, top + 36, TEXT, 15, false, "center");
     // Which way the pad is (in a race: the next gate), as a green marker sliding along the compass.
     const way = p.to_pad;
-    if (Math.hypot(way[0], way[1]) > 0.3) {
+    if (Math.hypot(way[0], way[1]) > 0.3 && state.signal === null) { // (somebody is lost: nothing to point at)
       const bearing = (((90 - degrees(Math.atan2(way[1], way[0]))) % 360) + 360) % 360;
       const x = cx + clamp(wrapDegrees(bearing - heading), -half, half) * perDegree;
       shape(hud, css(C.TARGET), [[x, top + 22], [x - 7, top + 8], [x + 7, top + 8]]);
@@ -860,7 +926,9 @@ function drawMap(x, y, width, height, state) {
     }
   }
   panel.lineWidth = 1;
-  for (const [x0, y0, z0, x1, y1, z1] of [...room.boxes].sort((a, b) => a[5] - b[5])) {
+  const order = room.boxes.map((_, i) => i).sort((a, b) => room.boxes[a][5] - room.boxes[b][5]);
+  for (const i of order) {
+    const [x0, y0, z0, x1, y1, z1] = room.boxes[i], shade = room.paints[i].slice(3);
     const [sx, sy] = spot(x0, y1), bw = (x1 - x0) * k + 1, bh = (y1 - y0) * k + 1;
     if (mapping) { // what is really there, faintly: the drone has to find it for itself
       panel.strokeStyle = "rgb(70,60,60)";
@@ -868,11 +936,11 @@ function drawMap(x, y, width, height, state) {
       continue;
     }
     if (z0 <= 0) { // stands on the floor: solid, and brighter the taller it is (so hills read like a map)
-      panel.fillStyle = orange(z1 / top);
+      panel.fillStyle = css(shade, 0.72 * (0.35 + 0.65 * Math.min(1, z1 / top)));
       panel.fillRect(sx, sy, bw, bh);
     }
     if (z0 > 0 || z1 >= top) { // hanging, floating, or floor to ceiling: outlined
-      panel.strokeStyle = css(C.OBSTACLE);
+      panel.strokeStyle = css(shade);
       panel.strokeRect(sx + 0.5, sy + 0.5, bw - 1, bh - 1);
     }
   }
@@ -999,7 +1067,16 @@ function drawPanel(state) {
   label("OPTICAL FLOW  (m/s)", left, y);
   text(`east ${fmt(p.velocity[0], 2, 5, true)}  north ${fmt(p.velocity[1], 2, 5, true)}  up ${fmt(p.velocity[2], 2, 5, true)}`, left, y + 17);
   y += 42;
-  if (p.direction_only) {
+  if (state.signal !== null) {
+    label("RADIO SIGNAL  (somebody is lost)", left, y);
+    panel.fillStyle = css(C.WELL);
+    panel.fillRect(left, y + 20, 150, 14);
+    panel.fillStyle = css(C.TARGET);
+    panel.fillRect(left, y + 20, Math.trunc(150 * state.signal), 14);
+    panel.strokeStyle = FRAME;
+    panel.strokeRect(left + 0.5, y + 20.5, 149, 13);
+    text(`${fmt(100 * state.signal, 0, 3)}%`, left + 160, y + 18);
+  } else if (p.direction_only) {
     // Whoever is flying is told which way it is and nothing else, so that is all the panel says.
     const bearing = (((90 - degrees(Math.atan2(way[1], way[0]))) % 360) + 360) % 360; // clockwise from north, like the compass
     const slope = degrees(Math.atan2(way[2], Math.hypot(way[0], way[1])));
@@ -1039,7 +1116,7 @@ function fit() {
   fitted = sized();
   // As big as the window allows, the whole picture always in view (on a narrow screen it is small, not cut off).
   const [wide, high] = space();
-  scale = Math.max(0.2, Math.min((wide - 8) / W, (high - 44) / H)); // (44: the line of words under the picture)
+  scale = Math.max(0.2, Math.min((wide - 8) / W, (high - 58) / H)); // (58: the lines of words under the picture)
   ratio = Math.min(2, window.devicePixelRatio || 1);
   stage.style.width = `${W * scale}px`;
   stage.style.height = `${H * scale}px`;
@@ -1071,7 +1148,7 @@ function catchMouse(on) {
 const GAME_KEYS = new Set([
   "KeyW", "KeyA", "KeyS", "KeyD", "KeyQ", "KeyE", "Space", "ShiftLeft", "ShiftRight", "ArrowLeft", "ArrowRight",
   "ArrowUp", "ArrowDown", "Digit1", "Digit2", "Digit3", "KeyV", "KeyB", "KeyR", "KeyN", "KeyK", "KeyF", "KeyI", "KeyP",
-  "KeyC", "KeyX", "KeyH", "KeyM", "KeyT", "BracketLeft", "BracketRight",
+  "KeyC", "KeyX", "KeyH", "KeyM", "KeyT", "KeyG", "KeyJ", "KeyO", "BracketLeft", "BracketRight",
 ]);
 
 /** What the page does when something happens (a key, the mouse). Python runs in here too (N builds a room), so
@@ -1134,6 +1211,7 @@ function loop(now) {
       buildRoom();
       padsKey = "";
     }
+    moveBoxes(state);
     const key = JSON.stringify([state.pads, state.charger]);
     if (key !== padsKey) {
       padsKey = key;

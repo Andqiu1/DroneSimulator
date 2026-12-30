@@ -56,6 +56,11 @@ falls.
     P            show / hide the planned path to the pad (the yellow line)
     R            put the drone back on its pad, with the battery as it is (after a crash: bring out the next drone)
     N            new game on the next course
+    G            the same course number, built as another place: forest, canyon, downtown, warehouse,
+                 ruins, islands, and then back to whatever the number says
+    J            the same course, with something else to do there: courier, rings, inspect, rescue,
+                 campaign (all four in turn, harder every time), and then back to flying from pad to pad
+    O            in a race: take away the obstacles between the gates, or put them back
     K            knock the drone (a shove and a spin)
     C            show what the camera can see       H  hide / show the key list       ESC  quit
     X            the camera picture on the panel: sharp (128 x 128), or the drone's own 32 x 32
@@ -74,7 +79,9 @@ Every room is a numbered course (shown at the top left). The same number always
 builds the same course, so `python play_manual.py --seed 7 --terrain hills` is the
 same game for everyone. `--terrain` picks what the course is made of: scatter,
 pillars, walls, hills, mixed, city, platforms, gates, cave, everything, or any
-(a different kind each time). `--room small` is the 8 x 6 m room the networks
+(a different one of those each time); or a whole place: forest, canyon,
+downtown, warehouse, ruins or islands. `--mission` picks what there is to do
+(see missions.py). `--room small` is the 8 x 6 m room the networks
 practise in; the game is played in one four times that size.
 
 The legs can stand on anything flat: the floor, a roof, a table, the top of a
@@ -105,6 +112,7 @@ from game import (  # noqa: F401  (the rules; the tests reach some of these thro
     RED, SENSORS, SPORT, TOLD_FOR, TURN_RATE, demo_pilot, Senses,
 )
 from env.race import LAPS
+from missions import DELIVERY, MISSIONS
 from options import SCALE, number, picture, saved_network, whole
 from race_game import RACING_NETWORK, RaceGame
 
@@ -114,11 +122,11 @@ HELP = (
     "MOUSE turn   W/S forward/back   A/D left/right   SPACE up   SHIFT down   Q/E turn   K knock   M free the mouse",
     "V first/third person   B room view ([ ] walk round)   1 easy  2 sport  3 FPV   T faster mode   R to pad",
     "F autopilot   I what it knows (everything / own map / sensors only)   P show the path   H hide these lines",
-    f"N next course   C what the camera sees   X the camera's own 32 x 32 picture   yellow pad: recharge in {CHARGE_SECONDS:.0f} s",
+    f"N next course   G next place   J next mission   C, X what the camera sees   yellow pad: recharge in {CHARGE_SECONDS:.0f} s",
 )
 RACE_HELP = (
     "MOUSE turn (FPV: and nose up/down)   W/S nose down/up   A/D roll   SPACE more power   SHIFT less   Q/E turn",
-    "1 easy  2 sport  3 FPV   T faster mode   R start again   N next course   M free the mouse",
+    "1 easy  2 sport  3 FPV   T faster mode   R start again   N next course   O obstacles on/off   M free the mouse",
     "V first/third person   B room view ([ ] walk round)   F the racing pilot flies   P show the racing line   H hide",
     "through the green gate, then the yellow one: three laps. The clock starts at the first gate",
 )
@@ -167,7 +175,6 @@ class App:
         self.renderer.view_mode = view
         self.renderer.show_hud = True
         self.renderer.show_waypoint = False  # the landing pad is the target here, not a ball in the air
-        self.renderer.waypoint_name = game.aim_name
         self.race = isinstance(game, RaceGame)  # gates and a clock, not pads and a score
         self.waited = 0.0  # s: a demonstration's race has been over for this long
         self.held: set[int] = set()  # keys that are down right now
@@ -238,6 +245,15 @@ class App:
             elif event.key == pygame.K_n:
                 game.new_game()
                 renderer.clear_trail()
+            elif event.key == pygame.K_g and not self.race:  # (a race has its own room, with gates in it)
+                game.next_place()
+                renderer.clear_trail()
+            elif event.key == pygame.K_j and not self.race:
+                game.next_mission()
+                renderer.clear_trail()
+            elif event.key == pygame.K_o and self.race:
+                game.set_obstacles(not game.with_obstacles)
+                renderer.clear_trail()
             elif event.key == pygame.K_k:
                 game.knock()
             elif event.key == pygame.K_f and not self.demo:
@@ -284,6 +300,8 @@ class App:
         headline, note, colour = game.banner()
         hud = [MODE_NOTES[game.mode], f"{game.state}   {VIEW_NAMES[renderer.view_mode]}"]
         hud.append(game.course_note)
+        if game.mission_note:
+            hud.append(game.mission_note)
         if self.auto:
             hud[0] = game.auto_note  # whichever mode the pilot has chosen (it comes back with the controls)
             hud.append("AUTOPILOT" + ("" if self.demo else " (any flight key takes over)"))
@@ -311,7 +329,8 @@ class App:
         renderer.charger = None if game.charger is None else (*game.charger, CHARGER_RADIUS)
         renderer.beacon = game.beacon
         renderer.gates = game.gates_drawn
-        renderer.aim = game.aim
+        renderer.aim, renderer.waypoint_name = game.aim, game.aim_name
+        renderer.signal, renderer.parcels = game.signal, game.parcels
         renderer.draw(
             hud=hud,
             status=game.status,
@@ -351,13 +370,19 @@ def main() -> None:
     parser.add_argument("--view", choices=["third", "first", "room"], default="third")
     parser.add_argument("--obstacles", type=whole(0, 40), default=4, help="how much to build, 0 to 40 (0 = an empty room)")
     parser.add_argument(
-        "--terrain", choices=terrain.ALL_STYLES + ("any",), default="any",
-        help="what the course is made of; with --seed, the same course every time",
+        "--terrain", choices=terrain.EVERY_STYLE + ("any",), default="any",
+        help="what the course is made of (the G key goes round the last six); with --seed, the same course every time",
     )  # fmt: skip
     parser.add_argument(
         "--room", choices=sorted(ROOMS), default="huge",
         help="huge = 80 x 60 x 20 m, its course built four times larger than life; big = 16 x 12 x 5 m; "
         "small = the 8 x 6 x 4 m room the networks practise in",
+    )  # fmt: skip
+    parser.add_argument(
+        "--mission", choices=MISSIONS, default=DELIVERY,
+        help="what there is to do (the J key goes round them): delivery = from pad to pad; courier = carry parcels; "
+        "rings = fly through a chain of rings; inspect = photograph marked spots; rescue = find somebody by how strong "
+        "their radio is, and bring them home; campaign = all of them in turn, harder every time",
     )  # fmt: skip
     parser.add_argument("--drones", type=whole(1), default=3, help="how many crashes before the game is over")
     parser.add_argument(
@@ -383,6 +408,10 @@ def main() -> None:
     )  # fmt: skip
     parser.add_argument("--laps", type=whole(1, 99), default=None, help="--race: how many laps a race is (as it comes: 3)")
     parser.add_argument(
+        "--clear-track", action="store_true",
+        help="--race: nothing to fly round between the gates (the O key takes the obstacles away and puts them back)",
+    )  # fmt: skip
+    parser.add_argument(
         "--faster", action="store_true",
         help="start in the faster mode (the T key switches it). The EASY keys are twice as fast, and the autopilot "
         "hurries along the straight stretches of its path. With --race: the racing pilot at F (and --demo) is in a "
@@ -404,16 +433,21 @@ def main() -> None:
     args = parser.parse_args()
     if args.laps is not None and not args.race:
         parser.error("--laps is for --race")
+    if args.clear_track and not args.race:
+        parser.error("--clear-track is for --race (for a delivery game in an empty room: --obstacles 0)")
     if args.network is not None and not args.race:
         parser.error("--network is for --race (the delivery game's autopilot is the flight controller, with a planner)")
 
     if args.race:
         # (What a race is not: a room of your choosing, things to deliver, drones to lose, an autopilot to brief.)
-        for name, usual in (("obstacles", 4), ("terrain", "any"), ("room", "huge"), ("drones", 3), ("knows", "everything")):
+        for name, usual in (("obstacles", 4), ("terrain", "any"), ("room", "huge"), ("drones", 3), ("knows", "everything"), ("mission", DELIVERY)):
             if getattr(args, name) != usual:
                 parser.error(f"--{name} is for the delivery game, not for --race")
         mode = MODE_WORDS[args.mode or "fpv"]
-        game = RaceGame(args.seed, not args.no_noise, mode, LAPS if args.laps is None else args.laps, args.drain, args.faster)
+        game = RaceGame(
+            args.seed, not args.no_noise, mode, LAPS if args.laps is None else args.laps, args.drain, args.faster,
+            obstacles=not args.clear_track,
+        )  # fmt: skip
         if args.network is not None:
             from evaluate import NetworkPilot  # (here, not at the top: it brings in PyTorch, which the game does not need)
 
@@ -425,6 +459,7 @@ def main() -> None:
         game = Game(
             args.seed, args.obstacles, not args.no_noise, MODE_WORDS[args.mode or "easy"], args.drones, args.terrain,
             args.drain, knows=KNOWS_WORDS[args.knows], room=args.room, kinds=terrain.ALL_STYLES, faster=args.faster,
+            mission=args.mission,
         )  # fmt: skip
     view = {"third": CHASE, "first": FPV, "room": ROOM}[args.view]
     app = App(game, view, demo=args.demo, mouse_turn=args.mouse, scale=args.scale)
